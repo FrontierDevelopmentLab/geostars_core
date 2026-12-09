@@ -1,0 +1,156 @@
+"""Integration tests for the interactive and shortcut Docker installer flow."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import subprocess
+import tomllib
+from pathlib import Path
+
+from geostars_core.installer.cli import main as installer_main
+from geostars_core.skills import validate_skill_dir
+
+
+def test_end_to_end_install_flow_interactive_and_shortcuts(
+    sample_component_repo: Path,
+    tmp_path: Path,
+) -> None:
+    fake_home = tmp_path / "fake_home"
+    project_dir = tmp_path / "my_project"
+    project_dir.mkdir()
+
+    # 1. --list works without prompting
+    assert installer_main(["--repo-root", str(sample_component_repo), "--list"]) == 0
+
+    # 2. --dry-run with non-interactive shortcut flags does not create target files
+    assert (
+        installer_main(
+            [
+                "--repo-root",
+                str(sample_component_repo),
+                "--dry-run",
+                "--agent",
+                "claude",
+                "--scope",
+                "local",
+                "--project-dir",
+                str(project_dir),
+            ],
+            home_dir=fake_home,
+        )
+        == 0
+    )
+    assert not (project_dir / ".claude").exists()
+    assert not (project_dir / ".mcp.json").exists()
+
+    # 3. Full interactive installation for Claude Code (project-local)
+    prompt_answers = iter(["2", "2", str(project_dir)])
+    exit_code = installer_main(
+        [
+            "--repo-root",
+            str(sample_component_repo),
+            "--no-build",
+        ],
+        input_fn=lambda _: next(prompt_answers),
+        home_dir=fake_home,
+        cwd=tmp_path,
+        prompt_out=io.StringIO(),
+    )
+    assert exit_code == 0
+
+    installed_skill_dir = project_dir / ".claude" / "skills" / "ndvi-demo"
+    validated = validate_skill_dir(installed_skill_dir)
+    assert validated.frontmatter.name == "ndvi-demo"
+
+    # Only agentskills.io payload + generated wrapper scripts are copied
+    # (no Dockerfile, container.toml, or src/)
+    assert (installed_skill_dir / "references" / "guide.md").is_file()
+    assert (installed_skill_dir / "assets" / "palette.json").is_file()
+    assert not (installed_skill_dir / "Dockerfile").exists()
+    assert not (installed_skill_dir / "container.toml").exists()
+    assert not (installed_skill_dir / "src").exists()
+
+    wrapper = installed_skill_dir / "scripts" / "compute"
+    assert wrapper.is_file()
+    assert bool(wrapper.stat().st_mode & stat.S_IXUSR)
+
+    # MCP config JSON is valid and mounts the chosen project directory as workspace
+    mcp_json = json.loads((project_dir / ".mcp.json").read_text(encoding="utf-8"))
+    entry = mcp_json["mcpServers"]["gee-demo"]
+    assert entry["command"] == "docker"
+    assert entry["args"][:4] == ["run", "-i", "--rm", "--init"]
+    assert f"{project_dir.resolve()}:/workspace" in entry["args"]
+
+    # 4. Non-interactive global installation for Codex CLI writes TOML MCP config
+    codex_exit = installer_main(
+        [
+            "--repo-root",
+            str(sample_component_repo),
+            "--no-build",
+            "--agent",
+            "codex",
+            "--scope",
+            "global",
+        ],
+        home_dir=fake_home,
+    )
+    assert codex_exit == 0
+    assert (fake_home / ".codex" / "skills" / "ndvi-demo" / "SKILL.md").is_file()
+    codex_toml = tomllib.loads((fake_home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    assert codex_toml["mcp_servers"]["gee-demo"]["command"] == "docker"
+
+
+def test_shell_install_script_runs_with_stdlib_only_host_python(
+    repo_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify scripts/install.sh works with plain host python3 (no virtualenv)."""
+    env = dict(os.environ)
+    env.pop("VIRTUAL_ENV", None)
+    env.pop("PYTHONPATH", None)
+
+    proc = subprocess.run(
+        [str(repo_root / "scripts" / "install.sh"), "--list"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload == {"skills": ["gee-analysis"], "mcp_servers": []}
+
+    # Also smoke-test interactive stdin piping in dry-run mode
+    dry_proc = subprocess.run(
+        [str(repo_root / "scripts" / "install.sh"), "--dry-run"],
+        input=f"1\n2\n{tmp_path}\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert dry_proc.returncode == 0, dry_proc.stderr
+    assert "agent=Antigravity" in dry_proc.stderr
+    assert str((tmp_path / ".agents" / "skills").resolve()) in dry_proc.stderr
+
+
+def test_installer_and_skills_import_with_stdlib_only(repo_root: Path) -> None:
+    """Confirm installer and skills subpackages load under ``python3 -S`` (no site-packages)."""
+    proc = subprocess.run(
+        [
+            "python3",
+            "-S",
+            "-c",
+            (
+                f"import sys; sys.path.insert(0, {str(repo_root / 'src')!r}); "
+                "import geostars_core.installer, geostars_core.skills, geostars_core.core"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
