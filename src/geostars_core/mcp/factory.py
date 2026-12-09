@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import argparse
 import importlib
-from collections.abc import Sequence
-from typing import Any, Literal
+from collections.abc import Callable, Sequence
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 from geostars_core.core.logging import configure_stderr_logging
 from geostars_core.mcp.config import MCPServerConfig, MCPTransport
@@ -17,6 +17,27 @@ from geostars_core.mcp.config import MCPServerConfig, MCPTransport
 _TransportLiteral = Literal["stdio", "sse", "streamable-http"]
 _LogLevelLiteral = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 _VALID_LOG_LEVELS: frozenset[str] = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+class MCPServerLike(Protocol):
+    """Typed protocol satisfied by both ``mcp`` 2.x ``MCPServer`` and 1.x ``FastMCP``."""
+
+    name: str
+    instructions: str | None
+    settings: Any
+
+    def tool(self, *args: Any, **kwargs: Any) -> Callable[[_F], _F]: ...
+
+    def resource(self, *args: Any, **kwargs: Any) -> Callable[[_F], _F]: ...
+
+    def prompt(self, *args: Any, **kwargs: Any) -> Callable[[_F], _F]: ...
+
+    def run(self, *args: Any, **kwargs: Any) -> Any: ...
+
+    async def list_tools(self) -> Sequence[Any]: ...
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
 def _load_server_class() -> tuple[Any, bool]:
@@ -38,23 +59,29 @@ def _normalize_log_level(level: str) -> _LogLevelLiteral:
     return upper  # type: ignore[return-value]
 
 
-def create_mcp_server(config: MCPServerConfig) -> Any:
+def create_mcp_server(config: MCPServerConfig) -> MCPServerLike:
     """Create a configured ``MCPServer`` (mcp 2.x) or ``FastMCP`` (mcp 1.x) with stderr logging."""
     log_level = _normalize_log_level(config.log_level)
     configure_stderr_logging(log_level)
     server_cls, is_v2 = _load_server_class()
     if is_v2:
-        return server_cls(
+        return cast(
+            MCPServerLike,
+            server_cls(
+                name=config.name,
+                instructions=config.instructions,
+                log_level=log_level,
+            ),
+        )
+    return cast(
+        MCPServerLike,
+        server_cls(
             name=config.name,
             instructions=config.instructions,
+            host=config.host,
+            port=config.port,
             log_level=log_level,
-        )
-    return server_cls(
-        name=config.name,
-        instructions=config.instructions,
-        host=config.host,
-        port=config.port,
-        log_level=log_level,
+        ),
     )
 
 

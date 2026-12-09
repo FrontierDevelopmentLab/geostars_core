@@ -149,7 +149,7 @@ def test_file_mounts_in_manifest_and_wrapper(tmp_path: Path) -> None:
 
 
 def test_agent_targets_and_interactive_prompt_resolution(tmp_path: Path) -> None:
-    assert AGENT_CHOICES == ("antigravity", "claude", "codex", "cursor", "generic")
+    assert AGENT_CHOICES == ("antigravity", "claude", "codex", "cursor", "opencode", "generic")
     assert "gemini" not in AGENT_CHOICES
 
     home = tmp_path / "home"
@@ -174,6 +174,18 @@ def test_agent_targets_and_interactive_prompt_resolution(tmp_path: Path) -> None
     assert codex_global.mcp_config == (home / ".codex/config.toml").resolve()
     assert codex_global.mcp_format == MCPConfigFormat.TOML
     assert codex_global.mcp_config_key == "mcp_servers"
+
+    oc_global = resolve_agent_targets("opencode", "global", home_dir=home)
+    assert oc_global.skills_dir == (home / ".config/opencode/skills").resolve()
+    assert oc_global.mcp_config == (home / ".config/opencode/opencode.json").resolve()
+    assert oc_global.mcp_format == MCPConfigFormat.OPENCODE_JSON
+    assert oc_global.mcp_config_key == "mcp"
+
+    oc_local = resolve_agent_targets("opencode", "local", project_dir=proj)
+    assert oc_local.skills_dir == (proj / ".opencode/skills").resolve()
+    assert oc_local.mcp_config == (proj / "opencode.json").resolve()
+    assert oc_local.mcp_format == MCPConfigFormat.OPENCODE_JSON
+    assert oc_local.mcp_config_key == "mcp"
 
     # Interactive prompt with retry on invalid input + default CWD acceptance
     answers = iter(["99", "2", "invalid", "2", ""])

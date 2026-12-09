@@ -23,6 +23,7 @@ class MCPConfigFormat(StrEnum):
     """Target MCP configuration persistence format."""
 
     JSON = "json"
+    OPENCODE_JSON = "opencode_json"
     TOML = "toml"
     STDOUT_JSON = "stdout_json"
 
@@ -95,6 +96,16 @@ AGENT_TARGETS: tuple[AgentTarget, ...] = (
         local_mcp_rel=".cursor/mcp.json",
         mcp_format=MCPConfigFormat.JSON,
         mcp_config_key="mcpServers",
+    ),
+    AgentTarget(
+        id="opencode",
+        display_name="OpenCode",
+        global_skills_rel=".config/opencode/skills",
+        local_skills_rel=".opencode/skills",
+        global_mcp_rel=".config/opencode/opencode.json",
+        local_mcp_rel="opencode.json",
+        mcp_format=MCPConfigFormat.OPENCODE_JSON,
+        mcp_config_key="mcp",
     ),
     AgentTarget(
         id="generic",

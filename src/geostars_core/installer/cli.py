@@ -37,6 +37,7 @@ from geostars_core.installer.manifest import (
 from geostars_core.installer.wrappers import render_skill_command_wrapper
 
 SKILL_PAYLOAD_DIRS = ("references", "assets")
+OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_SECTION_HEADER_RE = re.compile(r"^\s*\[(.+)\]\s*(?:#.*)?$")
 
@@ -94,6 +95,7 @@ def build_mcp_config_entries(
     *,
     workspace_dir: Path | None = None,
     check_host_paths: bool = True,
+    mcp_format: MCPConfigFormat = MCPConfigFormat.JSON,
 ) -> dict[str, dict[str, Any]]:
     """Build standard MCP server config entries executing each server inside Docker."""
     entries: dict[str, dict[str, Any]] = {}
@@ -102,14 +104,22 @@ def build_mcp_config_entries(
             raise ContainerError(
                 f"Expected an mcp_server manifest, got {manifest.kind.value!r}."
             )
-        entries[manifest.name] = {
-            "command": "docker",
-            "args": build_mcp_docker_args(
-                manifest,
-                workspace_dir=workspace_dir,
-                check_host_paths=check_host_paths,
-            ),
-        }
+        docker_args = build_mcp_docker_args(
+            manifest,
+            workspace_dir=workspace_dir,
+            check_host_paths=check_host_paths,
+        )
+        if mcp_format == MCPConfigFormat.OPENCODE_JSON:
+            entries[manifest.name] = {
+                "type": "local",
+                "command": ["docker", *docker_args],
+                "enabled": True,
+            }
+        else:
+            entries[manifest.name] = {
+                "command": "docker",
+                "args": docker_args,
+            }
     return entries
 
 
@@ -118,6 +128,7 @@ def merge_mcp_config(
     entries: Mapping[str, dict[str, Any]],
     *,
     config_key: str = "mcpServers",
+    schema_url: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Merge containerized MCP server entries into a JSON config file atomically."""
@@ -145,7 +156,10 @@ def merge_mcp_config(
 
     merged_servers = dict(servers)
     merged_servers.update(entries)
-    merged = dict(existing)
+    merged: dict[str, Any] = {}
+    if schema_url and "$schema" not in existing:
+        merged["$schema"] = schema_url
+    merged.update(existing)
     merged[config_key] = merged_servers
 
     if dry_run:
@@ -415,6 +429,7 @@ def main(
                 mcp_servers,
                 workspace_dir=effective_workspace,
                 check_host_paths=not args.dry_run,
+                mcp_format=targets.mcp_format,
             )
             if targets.mcp_config is not None:
                 if targets.mcp_format == MCPConfigFormat.TOML:
@@ -425,10 +440,16 @@ def main(
                         dry_run=args.dry_run,
                     )
                 else:
+                    schema_url = (
+                        OPENCODE_SCHEMA_URL
+                        if targets.mcp_format == MCPConfigFormat.OPENCODE_JSON
+                        else None
+                    )
                     merge_mcp_config(
                         targets.mcp_config,
                         entries,
                         config_key=targets.mcp_config_key,
+                        schema_url=schema_url,
                         dry_run=args.dry_run,
                     )
             else:

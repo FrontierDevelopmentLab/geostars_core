@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import json
 import logging
 import os
@@ -14,6 +16,10 @@ from geostars_core.pipelines.context import ExecutionContext
 logger = logging.getLogger(__name__)
 
 _INITIALIZED_PROJECT: str | None = None
+_GEE_SCOPES: tuple[str, ...] = (
+    "https://www.googleapis.com/auth/earthengine",
+    "https://www.googleapis.com/auth/cloud-platform",
+)
 
 
 @dataclass(frozen=True)
@@ -39,12 +45,14 @@ def initialize_gee(
 ) -> str:
     """Initialize Google Earth Engine using a 3-level headless fallback chain.
 
-    1. Explicit ``config.key_path`` service-account JSON key file.
-    2. Environment service-account key file (``GEE_PRIVATE_KEY_PATH`` or
-       ``GOOGLE_APPLICATION_CREDENTIALS``), with optional ``GEE_SERVICE_ACCOUNT``
-       / ``EE_SERVICE_ACCOUNT`` (falling back to ``client_email`` in the JSON).
-    3. Default user credentials (for example mounted ``~/.config/earthengine``)
-       paired with ``GEE_PROJECT`` or ``EARTHENGINE_PROJECT``.
+    1. Explicit ``config.key_path`` credential JSON file (supports both
+       ``service_account`` keys and ``authorized_user`` ADC files).
+    2. Environment credential JSON file (``GEE_PRIVATE_KEY_PATH`` or
+       ``GOOGLE_APPLICATION_CREDENTIALS``), supporting both ``service_account``
+       keys and ``authorized_user`` ADC files.
+    3. Mounted default user credentials (``~/.config/earthengine`` or
+       ``~/.config/gcloud`` ADC) paired with ``GEE_PROJECT``,
+       ``EARTHENGINE_PROJECT``, or ``quota_project_id`` from ADC.
     """
     global _INITIALIZED_PROJECT
     if _INITIALIZED_PROJECT is not None and not force:
@@ -64,46 +72,77 @@ def initialize_gee(
         or os.getenv("EE_SERVICE_ACCOUNT")
     )
 
-    # Level 1: explicit service-account key path
+    # Level 1: explicit credential file path
     if cfg.key_path is not None:
-        project = _init_with_key_file(ee, cfg.key_path, env_sa, env_project)
+        project = _init_with_key_file(
+            ee,
+            cfg.key_path,
+            env_sa,
+            env_project,
+            use_default_adc=(ee_module is not None),
+        )
         _INITIALIZED_PROJECT = project
         return project
 
-    # Level 2: environment service-account key file
+    # Level 2: environment credential file path
     env_key_raw = os.getenv("GEE_PRIVATE_KEY_PATH") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
     if env_key_raw:
         env_key_path = Path(env_key_raw).expanduser()
         if env_key_path.is_file():
             try:
-                project = _init_with_key_file(ee, env_key_path, env_sa, env_project)
+                is_gac = env_key_raw == os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+                project = _init_with_key_file(
+                    ee,
+                    env_key_path,
+                    env_sa,
+                    env_project,
+                    use_default_adc=(is_gac or ee_module is not None),
+                )
                 _INITIALIZED_PROJECT = project
                 return project
             except Exception as exc:
-                logger.warning("GEE service-account key initialization failed: %s", exc)
+                logger.warning("GEE credential file initialization failed: %s", exc)
         else:
-            logger.warning("Configured GEE key path does not exist: %s", env_key_path)
+            logger.warning("Configured GEE credential path does not exist: %s", env_key_path)
 
-    # Level 3: default user credentials (~/.config/earthengine)
-    if not env_project:
+    # Level 3: default user credentials (~/.config/earthengine or ~/.config/gcloud ADC)
+    resolved_project = env_project or _read_default_adc_quota_project()
+    if not resolved_project:
         raise RuntimeError(
             "Google Earth Engine project ID is required. Set GEE_PROJECT or "
-            "EARTHENGINE_PROJECT (or provide a service-account JSON key with project_id)."
+            "EARTHENGINE_PROJECT (or provide a service-account / gcloud ADC JSON with project ID)."
         )
 
     try:
-        ee.Initialize(project=env_project)
+        ee.Initialize(project=resolved_project)
     except Exception as exc:
         raise RuntimeError(
             "Failed to initialize Google Earth Engine with default credentials for project "
-            f"'{env_project}'. Authenticate on the host (`earthengine authenticate`) so "
-            "~/.config/earthengine is mounted, or provide GOOGLE_APPLICATION_CREDENTIALS / "
+            f"'{resolved_project}'. Authenticate on the host (`earthengine authenticate` or "
+            "`gcloud auth application-default login`) so ~/.config/earthengine or "
+            "~/.config/gcloud is mounted, or provide GOOGLE_APPLICATION_CREDENTIALS / "
             f"GEE_PRIVATE_KEY_PATH. Error: {exc}"
         ) from exc
 
-    logger.debug("Initialized GEE using default credentials for project=%s", env_project)
-    _INITIALIZED_PROJECT = env_project
-    return env_project
+    logger.debug("Initialized GEE using default credentials for project=%s", resolved_project)
+    _INITIALIZED_PROJECT = resolved_project
+    return resolved_project
+
+
+def _read_default_adc_quota_project() -> str | None:
+    """Read ``quota_project_id`` from default gcloud ADC if present on disk."""
+    adc_path = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
+    if not adc_path.is_file():
+        return None
+    with contextlib.suppress(Exception):
+        data = json.loads(adc_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            raw_qp = data.get("quota_project_id")
+            if isinstance(raw_qp, str):
+                quota_project = raw_qp.strip()
+                if quota_project:
+                    return quota_project
+    return None
 
 
 def _init_with_key_file(
@@ -111,10 +150,32 @@ def _init_with_key_file(
     key_path: Path,
     explicit_sa: str | None,
     explicit_project: str | None,
+    *,
+    use_default_adc: bool = False,
 ) -> str:
     if not key_path.is_file():
-        raise FileNotFoundError(f"GEE service-account key file not found: {key_path}")
+        raise FileNotFoundError(f"GEE credential file not found: {key_path}")
     key_data = json.loads(key_path.read_text(encoding="utf-8"))
+    cred_type = key_data.get("type")
+
+    if cred_type == "authorized_user":
+        project = explicit_project or key_data.get("quota_project_id")
+        if not project:
+            raise ValueError(
+                f"GEE project ID not found in authorized_user ADC file '{key_path}' "
+                "(quota_project_id) or GEE_PROJECT / EARTHENGINE_PROJECT."
+            )
+        if use_default_adc:
+            ee.Initialize(project=project)
+        else:
+            google_auth: Any = importlib.import_module("google.auth")
+            credentials, _ = google_auth.load_credentials_from_file(
+                str(key_path), scopes=_GEE_SCOPES
+            )
+            ee.Initialize(credentials, project=project)
+        logger.debug("Initialized GEE using authorized_user ADC for project=%s", project)
+        return str(project)
+
     sa_email = explicit_sa or key_data.get("client_email")
     project = explicit_project or key_data.get("project_id")
     if not sa_email:

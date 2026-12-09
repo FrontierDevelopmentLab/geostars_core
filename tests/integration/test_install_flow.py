@@ -102,6 +102,44 @@ def test_end_to_end_install_flow_interactive_and_shortcuts(
     codex_toml = tomllib.loads((fake_home / ".codex" / "config.toml").read_text(encoding="utf-8"))
     assert codex_toml["mcp_servers"]["gee-demo"]["command"] == "docker"
 
+    # 5. OpenCode project-local install writes native opencode.json schema and preserves settings
+    opencode_proj = tmp_path / "opencode_project"
+    opencode_proj.mkdir()
+    (opencode_proj / "opencode.json").write_text(
+        json.dumps(
+            {
+                "model": "anthropic/claude-sonnet-4-5",
+                "mcp": {"existing": {"type": "local"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    opencode_exit = installer_main(
+        [
+            "--repo-root",
+            str(sample_component_repo),
+            "--no-build",
+            "--agent",
+            "opencode",
+            "--scope",
+            "local",
+            "--project-dir",
+            str(opencode_proj),
+        ],
+        home_dir=fake_home,
+    )
+    assert opencode_exit == 0
+    assert (opencode_proj / ".opencode" / "skills" / "ndvi-demo" / "SKILL.md").is_file()
+    oc_cfg = json.loads((opencode_proj / "opencode.json").read_text(encoding="utf-8"))
+    assert oc_cfg["$schema"] == "https://opencode.ai/config.json"
+    assert oc_cfg["model"] == "anthropic/claude-sonnet-4-5"
+    assert "existing" in oc_cfg["mcp"]
+    oc_entry = oc_cfg["mcp"]["gee-demo"]
+    assert oc_entry["type"] == "local"
+    assert oc_entry["enabled"] is True
+    assert oc_entry["command"][:5] == ["docker", "run", "-i", "--rm", "--init"]
+    assert f"{opencode_proj.resolve()}:/workspace" in oc_entry["command"]
+
 
 def test_shell_install_script_runs_with_stdlib_only_host_python(
     repo_root: Path,
@@ -121,7 +159,18 @@ def test_shell_install_script_runs_with_stdlib_only_host_python(
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload == {"skills": ["gee-analysis"], "mcp_servers": []}
+    assert payload == {
+        "skills": ["gee-analysis", "geostars-validation"],
+        "mcp_servers": [
+            "geostars-compatibility",
+            "geostars-factuality",
+            "geostars-formulas",
+            "geostars-integrity",
+            "geostars-replication",
+            "geostars-sanity",
+            "geostars-sensitivity",
+        ],
+    }
 
     # Also smoke-test interactive stdin piping in dry-run mode
     dry_proc = subprocess.run(

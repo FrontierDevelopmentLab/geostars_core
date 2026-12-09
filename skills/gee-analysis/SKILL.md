@@ -11,7 +11,8 @@ description: >-
 license: Apache-2.0
 compatibility: >-
   Requires Docker on the host and Google Earth Engine credentials (GEE_PROJECT or
-  EARTHENGINE_PROJECT plus ~/.config/earthengine or a service-account JSON key).
+  EARTHENGINE_PROJECT plus ~/.config/earthengine, ~/.config/gcloud ADC, or a
+  service-account JSON key).
 metadata:
   version: "0.2.0"
   domain: earth-observation

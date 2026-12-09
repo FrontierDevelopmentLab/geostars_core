@@ -17,6 +17,20 @@ class ValidationStatus(StrEnum):
     ERROR = "error"
     SKIP = "skip"
 
+    @property
+    def rank(self) -> int:
+        """Numeric severity ordering: ``PASS < SKIP < WARN < FAIL < ERROR``."""
+        return _STATUS_RANK[self]
+
+
+_STATUS_RANK: dict[ValidationStatus, int] = {
+    ValidationStatus.PASS: 0,
+    ValidationStatus.SKIP: 1,
+    ValidationStatus.WARN: 2,
+    ValidationStatus.FAIL: 3,
+    ValidationStatus.ERROR: 4,
+}
+
 
 class QuestionSpec(BaseModel):
     """Open-ended container representing a geospatial question and its constraints.

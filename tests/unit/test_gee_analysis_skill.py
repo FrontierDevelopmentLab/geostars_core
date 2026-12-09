@@ -251,6 +251,9 @@ def test_gee_analysis_skill_passes_agentskills_and_manifest_and_has_no_llm_keys(
     assert manifest.name == "gee-analysis"
     assert "gee" in manifest.commands
     assert "GOOGLE_APPLICATION_CREDENTIALS" in manifest.env_file_mounts
+    mount_hosts = {m.host_path for m in manifest.mounts if m.optional and m.read_only}
+    assert "~/.config/earthengine" in mount_hosts
+    assert "~/.config/gcloud" in mount_hosts
 
     forbidden = ("GEMINI_API_KEY", "VERTEXAI_PROJECT", "VERTEXAI_LOCATION", "google-genai")
     for path in skill_dir.rglob("*"):
@@ -291,6 +294,26 @@ def test_initialize_gee_fallback_chain(tmp_path: Path, monkeypatch: pytest.Monke
     proj3 = initialize_gee(force=True, ee_module=fake_ee)
     assert proj3 == "p-default"
     assert fake_ee.init_calls[-1] == (None, "p-default")
+
+    # Level 2 with authorized_user ADC JSON reads quota_project_id without ServiceAccountCredentials
+    adc_file = tmp_path / "adc.json"
+    adc_file.write_text(
+        json.dumps(
+            {
+                "type": "authorized_user",
+                "client_id": "cid",
+                "client_secret": "csec",
+                "refresh_token": "tok",
+                "quota_project_id": "p-adc-quota",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("EARTHENGINE_PROJECT", raising=False)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc_file))
+    proj4 = initialize_gee(force=True, ee_module=fake_ee)
+    assert proj4 == "p-adc-quota"
+    assert fake_ee.init_calls[-1] == (None, "p-adc-quota")
     reset_gee_init_state()
 
 
