@@ -6,7 +6,7 @@ one comparative decision rubric (**`R7`**).
 ## Per-Arm Rubrics (`R1`–`R6`, Scale `0–5`)
 
 ### `R1` — Accuracy & Scope-Matched Correctness
-- **5**: All requested quantitative and factual claims match `final_qa.answer` (within 5% or stated `±` uncertainty / range) or verified cross-method consensus (for reference-free custom questions). Multiple attributed estimates across dates/sensors/methods are clearly scoped.
+- **5**: All requested quantitative and factual claims match the reference `answer` (within 5% or stated `±` uncertainty / range) or verified cross-method consensus (for reference-free custom questions). Multiple attributed estimates across dates/sensors/methods are clearly scoped.
 - **4**: Primary values match within 5–15% with minor secondary omissions, or clearly attributed multi-source range brackets ground truth.
 - **3**: Partially accurate (captures direction/mechanism or subset of targets; 15–35% relative error, or unattributed multi-result list containing a close figure).
 - **2**: Major numeric/unit discrepancy (>35% error or wrong spatial/temporal scope) despite partial topical relevance.
@@ -48,8 +48,8 @@ Every `(question, arm)` receives **one mutually exclusive `outcome_category`**:
 Plus one `failure_attribution` (`none`, `retrieval_miss`, `corpus_coverage_gap`, `synthesis_error`, `wrong_tool_selection`, `unit_or_scope_mismatch`, `overconfident_hallucination`, `runtime_error`).
 
 ### `R5` — Completeness & Generalization
-- Per-question: covers all quantitative/factual targets of `final_qa.question` (or multi-method range when estimates diverge; numeric-only arms judged strictly on requested numeric targets).
-- Aggregate: stratified across `eve_jan2026` vs. `websearch` (OOD), `in_eve_index` vs. `not_in_eve_index`, publication era, and all 13 EO domains.
+- Per-question: covers all quantitative/factual targets of `question` (or multi-method range when estimates diverge; numeric-only arms judged strictly on requested numeric targets).
+- Aggregate: stratified across `eve_jan2026` vs. `websearch` (OOD), `in_eve_index` vs. `not_in_eve_index`, publication era, and all 27 EO domains.
 
 ### `R6` — Operational Efficiency *(Purely Deterministic)*
 - Scored `0–5` strictly from wall-clock latency (`latency_s`), token consumption (`total_tokens`), and API/runtime success (`ok`). Disregards Track 4 code-repair iteration counts.
@@ -77,14 +77,15 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
       "r5_completeness_generalization": 4.5,
       "outcome_category": "correct_grounded",
       "failure_attribution": "none",
-      "rationale": "Matches all 4 numeric claims from final_qa with verified DOI."
+      "rationale": "Matches all 4 numeric claims from the reference answer with verified DOI."
     }
   ],
   "pairwise_judgements": [
     {
-      "pair_id": "pair_track2_q0001",
+      "pair_id": "pair_track2_rag_vs_litwebreview_q0001",
+      "matchup_id": "track2_rag_vs_litwebreview",
       "question_id": "q0001",
-      "track": "track2_rag_vs_web",
+      "track": "track2_rag",
       "winner": "Candidate_A",
       "dimension_winners": {"R1": "Candidate_A", "R2": "tie", "R3": "Candidate_A"},
       "rationale": "Candidate_A retrieved the exact study and matched all thresholds."

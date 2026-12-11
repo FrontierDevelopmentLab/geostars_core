@@ -10,6 +10,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from geostars_core.benchmark.models import StageTiming
+
 
 def _detect_host_uid_gid(path: Path) -> tuple[int, int] | None:
     if os.geteuid() != 0:
@@ -140,3 +142,48 @@ def load_responses_from_paths(
                 if isinstance(loaded, list):
                     snapshots.extend(x for x in loaded if isinstance(x, dict))
     return responses, snapshots
+
+
+def append_stage_timing(path: Path, timing: StageTiming) -> StageTiming:
+    """Append a validated ``StageTiming`` entry to a JSONL timing log."""
+    append_jsonl(path, timing.model_dump(mode="json"))
+    return timing
+
+
+def load_stage_timings_from_paths(paths: Sequence[str | Path]) -> list[StageTiming]:
+    """Load ``StageTiming`` records from JSONL/JSON files or dirs containing ``timings.jsonl``."""
+    timings: list[StageTiming] = []
+    seen_files: set[Path] = set()
+    for raw in paths:
+        p = Path(raw)
+        target = (p / "timings.jsonl") if p.is_dir() else p
+        if not target.is_file():
+            continue
+        resolved = target.resolve()
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        text = target.read_text(encoding="utf-8").strip()
+        if not text:
+            continue
+        if text.startswith("{") and "\n" not in text:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("stage_timings"), list):
+                for item in parsed["stage_timings"]:
+                    if isinstance(item, dict):
+                        timings.append(StageTiming.model_validate(item))
+                continue
+        if text.startswith("{"):
+            try:
+                parsed_obj = json.loads(text)
+            except json.JSONDecodeError:
+                parsed_obj = None
+            if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("stage_timings"), list):
+                for item in parsed_obj["stage_timings"]:
+                    if isinstance(item, dict):
+                        timings.append(StageTiming.model_validate(item))
+                continue
+        for rec in read_jsonl(target):
+            if "stage" in rec and "duration_s" in rec:
+                timings.append(StageTiming.model_validate(rec))
+    return timings

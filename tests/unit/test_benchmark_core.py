@@ -12,18 +12,23 @@ from geostars_core.benchmark import (
     ExtractedClaim,
     PairedMetricDelta,
     PairwiseJudgement,
+    StageTiming,
     StratumComparison,
     WorthwhileVerdict,
     bradley_terry_elo,
     classify_r7_verdict,
     create_stratified_split,
+    estimate_eve_tokens_breakdown,
     extract_claims_from_text,
+    filter_questions,
+    infer_timing_component,
     inspect_dataset,
     load_custom_questions,
     load_eoqa_dataset,
     mcnemar_test,
     paired_bootstrap_ci,
     score_numeric_claims,
+    search_benchmark_questions,
     wilcoxon_signed_rank_test,
 )
 
@@ -31,24 +36,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_JSON = REPO_ROOT / "data" / "eoqa_benchmark.json"
 
 
-def test_load_real_eoqa_dataset_uses_final_qa_only_and_stratifies() -> None:
+def test_load_real_eoqa_dataset_and_stratifies() -> None:
     if not BENCHMARK_JSON.is_file():
         pytest.skip("data/eoqa_benchmark.json not present")
 
     questions = load_eoqa_dataset(BENCHMARK_JSON)
-    assert len(questions) == 2393
+    assert len(questions) == 4793
 
-    # Verify steps & original_question are completely disregarded
+    # Verify flat question/answer schema with no legacy final_qa/steps/original_question fields
     for q in questions[:15]:
         assert "steps" not in q.metadata
         assert "original_question" not in q.metadata
+        assert "final_qa" not in q.metadata
         assert q.question
         assert q.reference_answer
 
     summary = inspect_dataset(questions)
-    assert summary["total_questions"] == 2393
-    assert summary["source_collections"] == {"eve_jan2026": 2293, "websearch": 100}
-    assert len(summary["domains"]) == 13
+    assert summary["total_questions"] == 4793
+    assert summary["source_collections"] == {"eve_jan2026": 2293, "websearch": 2500}
+    assert len(summary["domains"]) == 27
 
     smoke = create_stratified_split(questions, preset="smoke", seed=42)
     assert smoke.total_questions == 20
@@ -93,7 +99,7 @@ def test_load_custom_questions_json_yaml_csv_and_inline(tmp_path: Path) -> None:
     assert loaded_yaml[1].source_collection == "user_custom"
     assert loaded_yaml[1].reference_answer is None
 
-    # JSON custom file with final_qa or plain question
+    # JSON custom file with flat question & reference_answer
     json_file = tmp_path / "custom.json"
     json_file.write_text(
         json.dumps([{"id": "j1", "question": "Area of lake?", "reference_answer": "45 ha"}]),
@@ -168,7 +174,8 @@ def test_paired_statistics_bradley_terry_and_r7_verdicts() -> None:
     judgements = [
         PairwiseJudgement(
             question_id=f"q{i}",
-            track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+            matchup_id="track2_rag_vs_litwebreview",
+            track=BenchmarkTrack.TRACK2_RAG,
             arm_a="eve_rag",
             arm_b="litreview",
             winner="arm_a" if i < 6 else "arm_b",
@@ -243,3 +250,44 @@ def test_paired_statistics_bradley_terry_and_r7_verdicts() -> None:
     )
     assert verdict_niche == WorthwhileVerdict.NICHE_ADVANTAGE
     assert any("in_eve_index=true" in c for c in conds)
+
+
+def test_stage_timing_inference_and_advanced_dataset_queries() -> None:
+    assert infer_timing_component("sampling") == "sampling"
+    assert infer_timing_component("eve:eve_rag_instruct") == "eve"
+    assert infer_timing_component("host_agent:geostars_litwebreview") == "host_agent"
+    assert infer_timing_component("llm_judging") == "llm_judging"
+    assert infer_timing_component("scoring") == "scoring"
+    assert infer_timing_component("reporting") == "reporting"
+
+    t = StageTiming(stage="eve:eve_rag_instruct", duration_s=12.5, item_count=10)
+    assert t.component == "eve"
+
+    tok = estimate_eve_tokens_breakdown(5, ["eve_retrieve", "eve_rag_instruct"])
+    assert tok["per_arm"] == {"eve_retrieve": 0, "eve_rag_instruct": 90_000}
+    assert tok["total_tokens"] == 90_000
+
+    qs = load_custom_questions(
+        inline_questions=[
+            "How much glacier volume was lost in Greenland in 2022?",
+            "What wildfire area burned in Greece in 2024?",
+            "Why does optical NDVI saturate in dense canopies?",
+        ],
+        domain="wildfires",
+    )
+    filtered = filter_questions(qs, query="glacier", search_fields=["question"])
+    assert len(filtered) == 1
+    page, total = search_benchmark_questions(qs, query="wildfire", limit=5)
+    assert total == 1
+    assert "wildfire" in page[0].question.lower()
+
+    split = create_stratified_split(
+        qs,
+        preset="custom",
+        n=2,
+        strategy="uniform",
+        generation_prompt="Run a 2-question smoke check",
+    )
+    assert split.total_questions == 2
+    assert split.generation_prompt == "Run a 2-question smoke check"
+    assert split.sampling_duration_s is not None and split.sampling_duration_s >= 0.0

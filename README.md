@@ -54,15 +54,15 @@ External literature and web triangulation skill implementing **Step 8 (`litwebre
 ### 4. `geostars-benchmark` ([skills/geostars-benchmark/](skills/geostars-benchmark/))
 End-to-end Earth Observation QA benchmarking skill evaluating ESA EVE modalities against paired external skills and future EVE evolutions (Docker image: `geostars-skill-geostars-benchmark:latest`, `network = "bridge"`, command wrapper: `./scripts/eobench`).
 
-- **Dataset (`final_qa` only) & Custom User Questions (`./scripts/eobench dataset ...`)**: Inspects and creates frozen stratified splits from `data/eoqa_benchmark.json` (`eve_jan2026` + `websearch` OOD, strictly using `final_qa` and disregarding `steps`), imports custom user EO questions (JSON/YAML/CSV or inline `--question`, with or without reference answers), and runs zero-token `check-index` (`POST /retrieve`) to stratify in-index vs. out-of-index performance.
+- **Dataset & Custom User Questions (`geostars-benchmark-dataset` MCP + `./scripts/eobench dataset ...`)**: Fast in-memory MCP tools (`inspect_dataset`, `list_domains`, `count_questions`, `sample_questions`, `get_question`, `get_questions`, `search_questions`, `estimate_benchmark_tokens`) and CLI fallback create frozen stratified/quota/per-stratum splits from `data/eoqa_benchmark.json` (4,793 flat `question`/`answer` items across 27 EO domains: `eve_jan2026` + `websearch` OOD), import custom user EO questions (with or without reference answers), and run zero-token `check-index` (`POST /retrieve`).
 - **Paired Modality Tracks (`T1`–`T5`)**: Evaluates `EVE-Instruct` vs. Mistral Small/Large & host LLM (`T1`), `EVE RAG` vs. `geostars-litwebreview` (`T2`), `EVE Agentic` vs. `gee-analysis` (`T3`), `EVE` vs. host agent GEE code generation on the **final returned script** (`T4`, disregarding repair iterations), and longitudinal EVE version-to-version diffs via immutable `SystemSnapshot`s (`T5`).
-- **Unified 7-Rubric Decision Scorecard (`R1`–`R7`) & Editorial Dashboard**: Multi-result and numeric-only fair deterministic signals + blinded randomized host-agent judging (`judge-prepare` / `score` / `compare`) with paired bootstrap 95% CIs, McNemar/Wilcoxon tests, Bradley-Terry Elo, and `R7` Worthwhile Verdicts (`clear_advantage`, `niche_advantage`, `parity`, `not_worthwhile`), rendered into a warm cartographic `benchmark_report.html`, `index.html`, CSV, and Markdown/LaTeX tables.
+- **Unified 7-Rubric Scorecard (`R1`–`R7`), Prompt Provenance & Timing Telemetry**: Multi-result and numeric-only fair deterministic signals + blinded randomized host-agent judging (`judge-prepare` / `score` / `compare`) with paired bootstrap 95% CIs, McNemar/Wilcoxon tests, Bradley-Terry Elo, and `R7` Worthwhile Verdicts (`clear_advantage`, `niche_advantage`, `parity`, `not_worthwhile`). Every generated report (`benchmark_report.html`, `index.html`, `summary_tables.md`, `benchmark_summary.json`) **must include the verbatim generation prompt** (enforced by `eobench report`) and logs wall-clock execution timings across all components (`sampling`, `eve`, `host_agent`, `llm_judging`, `scoring`, `reporting`).
 
 ---
 
 ## Provided Local MCP Servers (`mcp_servers/`)
 
-Eight locally containerized `stdio` MCP servers (seven implementing Steps 1–7 of the GeoSTARS EO validation pipeline + one standalone server for ESA Earth Virtual Expert). Each runs via `docker run -i --rm --init` (without `-t`).
+Nine locally containerized `stdio` MCP servers (seven implementing Steps 1–7 of the GeoSTARS EO validation pipeline, one standalone server for ESA Earth Virtual Expert, and one in-memory-cached EOQA benchmark dataset server). Each runs via `docker run -i --rm --init` (without `-t`).
 
 | Step / Role | Server Name | Network | Exposed MCP Tools | Purpose |
 | :-: | :--- | :--- | :--- | :--- |
@@ -74,6 +74,7 @@ Eight locally containerized `stdio` MCP servers (seven implementing Steps 1–7 
 | 6 | **`geostars-factuality`** | `none` | `prepare_factuality`, `evaluate_factuality` | Deterministic static Python AST + GEE regex risk scan (missing `filterBounds`, bare `except:`, unguarded `.first()`/`.getInfo()`, hardcoded dates) paired with `FAC-01` (`code_inspection`) and `FAC-02` (`weak_points`) review rubric and evaluator. |
 | 7 | **`geostars-sensitivity`** | `none` | `generate_perturbations`, `evaluate_sensitivity` | 4-axis Mermaid DAG perturbation generator (`temporal_shift`, `spatial_shift`, `threshold_variation`, `dataset_substitution`) and statistical sensitivity evaluator (`bounds_check`, `variance_check` CV, `convergence_check`, or clean `SKIP` when no runnable code is available). |
 | ESA EVE | **`geostars-eve`** | `bridge` | `check_eve_health`, `check_eve_account`, `list_eve_collections`, `retrieve_eve_passages`, `query_eve`, `list_eve_mcp_servers`, `list_eve_models`, `query_eve_llm`, `query_eve_agentic` | Clean standalone client for the **European Space Agency Earth Virtual Expert (EVE) API (`v1.9+`, `https://eve-chat.chat/api`)**: health/account/quota checks, public EO collection & platform model listing (`eve_jsc`, `fallback`, `jsc_large`), pure-LLM ablation queries, direct RAG passage retrieval, RAG queries (via `/stream-generate-agentic` with `eve_retrieval`), and EVE's hosted agentic MCP pipeline preserving sources, citations, tool traces, latencies, and token usage (authenticates via `EVE_API_KEY` or persistent `~/.config/eve/credentials.json`). |
+| EOQA Dataset | **`geostars-benchmark-dataset`** | `none` | `inspect_dataset`, `list_domains`, `count_questions`, `sample_questions`, `get_question`, `get_questions`, `search_questions`, `estimate_benchmark_tokens` | Fast, in-memory-cached server over `data/eoqa_benchmark.json` (baked into the image at `/app/data/eoqa_benchmark.json` with runtime overrides): instant O(1) question lookup, keyword/regex/DOI/author search, dry-run filter counts, EVE token estimation, and deterministic multi-criteria sampling (presets, strategies, explicit quotas, `k_per_*`, `exclude_ids`) emitting ready-to-use `SplitManifest` JSON with timing telemetry. |
 
 ---
 
@@ -96,7 +97,8 @@ Eight locally containerized `stdio` MCP servers (seven implementing Steps 1–7 
 │   ├── geostars-replication/  # Step 5: Independent GEE replication & REP-02..06 truth table
 │   ├── geostars-factuality/   # Step 6: Static code scan & FAC-01/FAC-02 factuality
 │   ├── geostars-sensitivity/  # Step 7: 4-axis DAG perturbations & bounds/CV statistics
-│   └── geostars-eve/          # Standalone ESA Earth Virtual Expert (EVE v1.9+) MCP server
+│   ├── geostars-eve/          # Standalone ESA Earth Virtual Expert (EVE v1.9+) MCP server
+│   └── geostars-benchmark-dataset/ # In-memory-cached EOQA dataset search, lookup & sampling MCP server
 ├── templates/                 # Copy-ready blueprints for new skills and MCP servers
 ├── src/geostars_core/         # Core Python package
 ├── tests/                     # Unit and integration tests
@@ -172,22 +174,24 @@ Once installed via `./scripts/install.sh`, you interact with the skills and loca
 - **Explicitly opting in to include ESA EVE as an additional source**:
   > *"Use `geostars-litwebreview` with `geostars-eve` explicitly enabled (`--include-eve`) to cross-check the claim that the October 29, 2024 Valencia flash flood inundated ~145 km² around L'Albufera and the Turia basin, combining ESA EVE passages with OpenAlex, arXiv, CrossRef, and live web/agency reports."*
 
-### 4. `geostars-benchmark` — Benchmarking ESA EVE Modalities vs. External Skills & Versions
+### 4. `geostars-benchmark` — Benchmarking ESA EVE Tracks & Matchups
 
-- **Dataset inspection & index-presence audit (`eoqa_benchmark.json`, `final_qa` only)**:
-  > *"Use `geostars-benchmark` to inspect `data/eoqa_benchmark.json`, create a 20-question balanced `smoke` split (10 `eve_jan2026` + 10 `websearch` OOD) in `./bench_index/`, and run `check-index` to see which source papers are already indexed in EVE."*
-- **Track 1 — Evaluate ESA EVE fine-tuning lift (`EVE-Instruct` vs. base/large/host LLMs)**:
-  > *"Using `geostars-benchmark`, sample 10 balanced questions (5 `eve_jan2026` + 5 `websearch`) from `data/eoqa_benchmark.json` and run Track 1: execute `eve_llm_instruct`, `eve_llm_fallback`, and `eve_llm_jsc_large` alongside your own parametric `host_llm` answers (no tools), score `R1`–`R7`, and tell me whether EO fine-tuning brings a clear advantage."*
-- **Track 2 — Compare EVE RAG vs. `geostars-litwebreview`**:
-  > *"Using `geostars-benchmark`, sample 10 balanced questions from `data/eoqa_benchmark.json`, run `check-index`, execute `eve_retrieve` and `eve_rag_instruct`, run `geostars-litwebreview` (with EVE disabled) on the same 10 questions, perform blinded `R1`–`R7` scoring, and generate `benchmark_report.html` showing in-index vs. out-of-index performance."*
-- **Track 3 — Compare EVE Agentic vs. `gee-analysis`**:
-  > *"Using `geostars-benchmark`, sample 5 wildfire and landslide questions from `data/eoqa_benchmark.json`, benchmark `eve_agentic` against our `gee-analysis` skill on them, score `R1`–`R7` without penalizing numeric-only GEE outputs, and render `benchmark_report.html`."*
-- **Track 4 — Compare EVE vs. Host Agent GEE Code Generation (final script only)**:
-  > *"Using `geostars-benchmark`, sample 5 wildfire and water questions from `data/eoqa_benchmark.json` and run Track 4: have `eve_gee_codegen_rag` and you (`host_gee_codegen`) each produce a final `gee_main()` script, execute both final scripts through `gee-analysis`, score `R1`–`R7` (disregarding repair iterations), and render `benchmark_report.html`."*
-- **Benchmark your own custom EO questions (reference-free triangulation mode)**:
-  > *"Import these 3 custom EO questions into `geostars-benchmark` (no ground truth): (1) 'What was the burnt area of the August 2024 Attica wildfire?', (2) 'How much glacier area did Mont Blanc lose from 2000 to 2024?', (3) 'What was the peak flooded area in Valencia on Oct 30, 2024?'. Run `eve_rag_instruct`, `eve_agentic`, `gee-analysis`, and `geostars-litwebreview`, perform blinded judging, and generate `benchmark_report.html`."*
-- **Track 5 — Compare two EVE configurations or versions on a frozen split**:
-  > *"Using `geostars-benchmark`, sample a frozen 10-question split from `data/eoqa_benchmark.json`, run `eve_rag_instruct` (`llm_type='eve_jsc'`) and `eve_rag_jsc_large` (`llm_type='jsc_large'`, or an alternate `EVE_BASE_URL` / `custom_model_id` snapshot) into two run folders, and use `eobench compare` (Track 5) to report paired `R1`–`R6` deltas, per-question regressions/wins, and the `R7` verdict."*
+All tracks, named matchups, built-in arms, and `R1`–`R7` rubrics are documented in [benchmarks.md](benchmarks.md).
+
+- **`track1_finetuned` — All fine-tuning matchups (`track1_finetuned_vs_fallback`, `track1_finetuned_vs_jsc_large`, `track1_finetuned_vs_host_llm`)**:
+  > *"Using `geostars-benchmark`, sample 10 balanced questions (5 `eve_jan2026` + 5 `websearch`) from `data/eoqa_benchmark.json` and run all `track1_finetuned` matchups (`track1_finetuned_vs_fallback`, `track1_finetuned_vs_jsc_large`, and `track1_finetuned_vs_host_llm`), score `R1`–`R7`, render `benchmark_report.html`, and report whether EO fine-tuning brings a clear advantage."*
+- **`track2_rag` — RAG vs. open literature/web & parametric ablation (`track2_rag_vs_litwebreview`, `track2_rag_vs_finetuned`)**:
+  > *"Using `geostars-benchmark`, sample 10 balanced questions from `data/eoqa_benchmark.json`, run `check-index`, evaluate matchups `track2_rag_vs_litwebreview` and `track2_rag_vs_finetuned` under `track2_rag` with blinded `R1`–`R7` scoring, and generate `benchmark_report.html` showing in-index vs. out-of-index performance."*
+- **`track2_rag` — Fine-tuning × RAG model-scale matchups (`track2_rag_vs_rag_jsc_large`, `track2_rag_jsc_large_vs_litwebreview`)**:
+  > *"Using `geostars-benchmark`, sample 10 balanced questions from `data/eoqa_benchmark.json` and evaluate matchups `track2_rag_vs_rag_jsc_large` and `track2_rag_jsc_large_vs_litwebreview` under `track2_rag`, perform blinded `R1`–`R7` judging, and render `benchmark_report.html`."*
+- **`track3_agentic` — Hosted EO MCPs vs. live GEE & RAG (`track3_agentic_vs_gee_analysis`, `track3_agentic_vs_rag`)**:
+  > *"Using `geostars-benchmark`, sample 5 wildfire and landslide questions from `data/eoqa_benchmark.json`, run the `track3_agentic` matchups (`track3_agentic_vs_gee_analysis` and `track3_agentic_vs_rag`), score `R1`–`R7` without penalizing numeric-only GEE outputs, and render `benchmark_report.html`."*
+- **`track4_geecodegen` — EVE vs. host GEE code generation (`track4_geecodegen_instruct_vs_host`, `track4_geecodegen_rag_vs_host`, `track4_geecodegen_jsc_large_vs_host`)**:
+  > *"Using `geostars-benchmark`, sample 5 wildfire and water questions from `data/eoqa_benchmark.json` and run matchup `track4_geecodegen_rag_vs_host` (or all three `track4_geecodegen` matchups: `track4_geecodegen_instruct_vs_host`, `track4_geecodegen_rag_vs_host`, and `track4_geecodegen_jsc_large_vs_host`), score `R1`–`R7` on the final executed scripts only, and render `benchmark_report.html`."*
+- **Custom EO questions on specific matchups (`track2_rag_vs_litwebreview`, `track3_agentic_vs_gee_analysis`)**:
+  > *"Import these 3 custom EO questions into `geostars-benchmark` (reference-free mode): (1) 'What was the burnt area of the August 2024 Attica wildfire?', (2) 'How much glacier area did Mont Blanc lose from 2000 to 2024?', (3) 'What was the peak flooded area in Valencia on Oct 30, 2024?'. Run matchups `track2_rag_vs_litwebreview` and `track3_agentic_vs_gee_analysis`, perform blinded `R1`–`R7` judging, and generate `benchmark_report.html`."*
+- **`track5_evolution` — Longitudinal EVE version/snapshot comparison**:
+  > *"Using `geostars-benchmark`, sample a frozen 10-question split from `data/eoqa_benchmark.json`, capture two EVE snapshots (e.g., baseline vs. updated EVE version or custom model) on the same split, and run `track5_evolution` (`eobench compare --track track5_evolution`) to report paired `R1`–`R6` deltas, per-question regressions/wins, and the `R7` verdict."*
 
 ### 5. Local `geostars-*` MCP Servers (Direct Targeted Queries)
 

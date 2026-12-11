@@ -4,7 +4,7 @@ Supports:
 - Structured ``<RESULT>`` XML blocks (numeric-only code outputs from ``gee-analysis``).
 - Multi-source retrieval outputs (``geostars-litwebreview`` and EVE RAG) returning multiple
   estimates across different time windows, spatial extents, or measurement methods.
-- ``final_qa.answer`` reference paragraphs containing ``±`` uncertainties, ``~`` approximate
+- Reference ``answer`` paragraphs containing ``±`` uncertainties, ``~`` approximate
   values, numeric ranges (``2500-3000``, ``0.3 to 0.6``), Unicode minus (``\u2212``), and EO units.
 """
 

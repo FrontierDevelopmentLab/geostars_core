@@ -10,13 +10,19 @@ from pathlib import Path
 from typing import Any
 
 from geostars_benchmark.arms import BUILTIN_ARMS, GEE_CODEGEN_PROMPT_TEMPLATE
-from geostars_benchmark.io_utils import atomic_write_json, read_jsonl, write_jsonl
+from geostars_benchmark.io_utils import (
+    append_stage_timing,
+    atomic_write_json,
+    read_jsonl,
+    write_jsonl,
+)
 from geostars_core.benchmark.models import (
     ArmModality,
     ArmResponse,
     ExtractedClaim,
     FinalCodeArtifact,
     SplitManifest,
+    StageTiming,
     SystemSnapshot,
 )
 from geostars_core.benchmark.numeric import convert_to_canonical, extract_claims_from_text
@@ -115,6 +121,34 @@ def _infer_qid(path: Path, data: dict[str, Any]) -> str:
     return path.parent.name
 
 
+def _write_ingested_timing(
+    out: Path,
+    *,
+    arm_id: str,
+    label: str,
+    provider: str,
+    duration_s: float | None,
+    item_count: int,
+    notes: str,
+) -> None:
+    if duration_s is None:
+        return
+    comp = "eve" if provider == "eve" or arm_id.startswith("eve_") else "host_agent"
+    append_stage_timing(
+        out / "timings.jsonl",
+        StageTiming(
+            stage=f"{comp}:{arm_id}",
+            component=comp,
+            label=label or arm_id,
+            duration_s=round(max(0.0, float(duration_s)), 3),
+            item_count=item_count,
+            arm_id=arm_id,
+            source="measured",
+            notes=notes,
+        ),
+    )
+
+
 def ingest_gee_analysis_dir(
     source_dir: str | Path,
     *,
@@ -122,6 +156,7 @@ def ingest_gee_analysis_dir(
     modality: ArmModality | None = None,
     output_dir: str | Path | None = None,
     notes: str = "",
+    duration_s: float | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest native ``gee-analysis`` ``QuestionRecord`` JSONs (+ optional validation)."""
     root = Path(source_dir)
@@ -148,6 +183,7 @@ def ingest_gee_analysis_dir(
         captured_at=ts.isoformat(),
         arm_id=arm_id,
         provider=arm_cfg.provider if arm_cfg else "gee_analysis",
+        duration_s=round(duration_s, 3) if duration_s is not None else None,
         notes=notes or f"Ingested from {root}",
     )
 
@@ -291,6 +327,15 @@ def ingest_gee_analysis_dir(
         out = Path(output_dir)
         write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
         atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+        _write_ingested_timing(
+            out,
+            arm_id=arm_id,
+            label=arm_cfg.label if arm_cfg else arm_id,
+            provider=snap.provider,
+            duration_s=duration_s,
+            item_count=len(responses),
+            notes=notes,
+        )
     return (responses, snap)
 
 
@@ -300,6 +345,7 @@ def ingest_litwebreview_dir(
     arm_id: str = "geostars_litwebreview",
     output_dir: str | Path | None = None,
     notes: str = "",
+    duration_s: float | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest native ``geostars-litwebreview`` evidence & Step 8 JSONs (multi-result fair)."""
     root = Path(source_dir)
@@ -317,6 +363,7 @@ def ingest_litwebreview_dir(
         captured_at=ts.isoformat(),
         arm_id=arm_id,
         provider="geostars_litwebreview",
+        duration_s=round(duration_s, 3) if duration_s is not None else None,
         notes=notes or f"Ingested from {root}",
     )
 
@@ -445,6 +492,16 @@ def ingest_litwebreview_dir(
         out = Path(output_dir)
         write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
         atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+        lit_cfg = BUILTIN_ARMS.get(arm_id)
+        _write_ingested_timing(
+            out,
+            arm_id=arm_id,
+            label=lit_cfg.label if lit_cfg else arm_id,
+            provider=snap.provider,
+            duration_s=duration_s,
+            item_count=len(responses),
+            notes=notes,
+        )
     return (responses, snap)
 
 
@@ -455,6 +512,7 @@ def ingest_generic_jsonl(
     modality: ArmModality | None = None,
     output_dir: str | Path | None = None,
     notes: str = "",
+    duration_s: float | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest generic JSON/JSONL records (e.g. ``host_llm``, ``host_gee_codegen``, custom peers)."""
     records = read_jsonl(Path(source_file))
@@ -467,6 +525,7 @@ def ingest_generic_jsonl(
         captured_at=ts.isoformat(),
         arm_id=arm_id,
         provider=arm_cfg.provider if arm_cfg else "custom",
+        duration_s=round(duration_s, 3) if duration_s is not None else None,
         notes=notes or f"Ingested from {source_file}",
     )
 
@@ -518,6 +577,15 @@ def ingest_generic_jsonl(
         out = Path(output_dir)
         write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
         atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+        _write_ingested_timing(
+            out,
+            arm_id=arm_id,
+            label=arm_cfg.label if arm_cfg else arm_id,
+            provider=snap.provider,
+            duration_s=duration_s,
+            item_count=len(responses),
+            notes=notes,
+        )
     return (responses, snap)
 
 

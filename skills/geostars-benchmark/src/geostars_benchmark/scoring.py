@@ -6,6 +6,7 @@ import json
 import math
 import random
 import re
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -32,9 +33,11 @@ from geostars_core.benchmark.models import (
     PairwiseJudgement,
     RubricScores,
     SplitManifest,
+    StageTiming,
     StratumComparison,
     SystemSnapshot,
     TrackComparison,
+    TrackMatchup,
 )
 from geostars_core.benchmark.numeric import extract_claims_from_text, score_numeric_claims
 from geostars_core.benchmark.statistics import (
@@ -424,13 +427,28 @@ def score_response(
     )
 
 
+TrackPairInput = TrackMatchup | tuple[BenchmarkTrack, str, str]
+
+
+def _normalize_matchup(entry: TrackPairInput) -> TrackMatchup:
+    if isinstance(entry, TrackMatchup):
+        return entry
+    track, eve_arm, peer_arm = entry
+    return TrackMatchup(
+        matchup_id=f"{track.value}_{eve_arm}_vs_{peer_arm}",
+        track=track,
+        eve_arm=eve_arm,
+        peer_arm=peer_arm,
+    )
+
+
 def build_blind_judge_packets(
     split: SplitManifest,
     responses: Sequence[ArmResponse],
     *,
     output_dir: str | Path,
     seed: int = 42,
-    track_pairs: Sequence[tuple[BenchmarkTrack, str, str]] = DEFAULT_TRACK_PAIRS,
+    track_pairs: Sequence[TrackPairInput] = DEFAULT_TRACK_PAIRS,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Generate randomized, blinded host-agent judging packets + unblinding key."""
     rng = random.Random(seed)
@@ -496,14 +514,19 @@ def build_blind_judge_packets(
         )
 
         # Pairwise blinded packets for active track matchups
-        for track, eve_arm, peer_arm in track_pairs:
+        for raw_pair in track_pairs:
+            matchup = _normalize_matchup(raw_pair)
+            track = matchup.track
+            eve_arm = matchup.eve_arm
+            peer_arm = matchup.peer_arm
             if eve_arm not in arm_map or peer_arm not in arm_map:
                 continue
             swap = rng.random() < 0.5
             first_arm, second_arm = (peer_arm, eve_arm) if swap else (eve_arm, peer_arm)
-            pair_id = f"pair_{track.value}_{eve_arm}_vs_{peer_arm}_{q.id}"
+            pair_id = f"pair_{matchup.matchup_id}_{q.id}"
             pair_key[pair_id] = {
                 "question_id": q.id,
+                "matchup_id": matchup.matchup_id,
                 "track": track.value,
                 "arm_a": eve_arm,
                 "arm_b": peer_arm,
@@ -518,6 +541,7 @@ def build_blind_judge_packets(
             pairwise_packets.append(
                 {
                     "pair_id": pair_id,
+                    "matchup_id": matchup.matchup_id,
                     "question_id": q.id,
                     "track": track.value,
                     "question": q.question,
@@ -649,6 +673,7 @@ def apply_blind_judgements(
         pairwise_out.append(
             PairwiseJudgement(
                 question_id=str(pmap["question_id"]),
+                matchup_id=str(pmap.get("matchup_id") or ""),
                 track=BenchmarkTrack(str(pmap["track"])),
                 arm_a=str(pmap["arm_a"]),
                 arm_b=str(pmap["arm_b"]),
@@ -676,11 +701,13 @@ def _build_track_comparison(
     eve_arm: str,
     peer_arm: str,
     *,
+    matchup_id: str = "",
     split: SplitManifest,
     score_map: dict[tuple[str, str], RubricScores],
     snapshots_by_arm: dict[str, SystemSnapshot],
     pairwise: Sequence[PairwiseJudgement],
 ) -> TrackComparison | None:
+    eff_matchup_id = matchup_id or f"{track.value}_{eve_arm}_vs_{peer_arm}"
     paired_qids = [
         q.id
         for q in split.questions
@@ -752,7 +779,12 @@ def _build_track_comparison(
                 w = "tie"
             synth_j.append(
                 PairwiseJudgement(
-                    question_id=qid, track=track, arm_a=eve_arm, arm_b=peer_arm, winner=w
+                    question_id=qid,
+                    matchup_id=eff_matchup_id,
+                    track=track,
+                    arm_a=eve_arm,
+                    arm_b=peer_arm,
+                    winner=w,
                 )
             )
         elo = bradley_terry_elo(synth_j, [eve_arm, peer_arm])
@@ -808,6 +840,7 @@ def _build_track_comparison(
     )
 
     return TrackComparison(
+        matchup_id=eff_matchup_id,
         track=track,
         eve_arm=eve_arm,
         peer_arm=peer_arm,
@@ -829,6 +862,121 @@ def _build_track_comparison(
     )
 
 
+def _merge_stage_timings(
+    *,
+    explicit_timings: Sequence[StageTiming],
+    split: SplitManifest,
+    arm_summaries: Sequence[ArmSummary],
+    resp_by_arm: dict[str, list[ArmResponse]],
+    judgements_payload: dict[str, Any] | None,
+    scoring_duration_s: float,
+    scoring_started_at: str,
+    scoring_ended_at: str,
+    total_scored: int,
+) -> list[StageTiming]:
+    """Combine measured stage logs with snapshot/split/response-derived fallback timings."""
+    merged: list[StageTiming] = []
+    seen_keys: set[tuple[str, str | None, float, str | None]] = set()
+
+    def _add(item: StageTiming) -> None:
+        key = (item.stage, item.started_at, round(item.duration_s, 4), item.arm_id)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            merged.append(item)
+
+    for t in explicit_timings:
+        _add(t)
+
+    has_sampling = any(t.stage == "sampling" or t.component == "sampling" for t in merged)
+    if not has_sampling and split.sampling_duration_s is not None:
+        _add(
+            StageTiming(
+                stage="sampling",
+                component="sampling",
+                label=f"Dataset Sampling ({split.preset}, n={split.total_questions})",
+                duration_s=round(max(0.0, float(split.sampling_duration_s)), 4),
+                item_count=split.total_questions,
+                source="measured",
+            )
+        )
+
+    has_judging = any(
+        t.stage in {"llm_judging", "judging", "blind_judging"} for t in merged
+    )
+    if not has_judging and isinstance(judgements_payload, dict):
+        raw_jd = judgements_payload.get("judging_duration_s")
+        if raw_jd is None:
+            raw_jd = judgements_payload.get("duration_s")
+        if isinstance(raw_jd, (int, float)) and raw_jd >= 0:
+            n_j = len(judgements_payload.get("rubric_judgements") or [])
+            _add(
+                StageTiming(
+                    stage="llm_judging",
+                    component="llm_judging",
+                    label="Host Agent Blind LLM Judging",
+                    duration_s=round(float(raw_jd), 3),
+                    item_count=n_j or split.total_questions,
+                    source="measured",
+                )
+            )
+
+    arms_with_timing = {t.arm_id for t in merged if t.arm_id}
+    for arm in arm_summaries:
+        if arm.arm_id in arms_with_timing:
+            continue
+        is_eve = (arm.snapshot is not None and arm.snapshot.provider == "eve") or (
+            arm.arm_id.startswith("eve_")
+        )
+        comp = "eve" if is_eve else "host_agent"
+        if arm.snapshot is not None and arm.snapshot.duration_s is not None:
+            _add(
+                StageTiming(
+                    stage=f"{comp}:{arm.arm_id}",
+                    component=comp,
+                    label=arm.arm_id,
+                    duration_s=round(max(0.0, float(arm.snapshot.duration_s)), 3),
+                    item_count=arm.n_questions,
+                    arm_id=arm.arm_id,
+                    source="measured",
+                )
+            )
+        else:
+            lats = [
+                r.latency_s
+                for r in resp_by_arm.get(arm.arm_id, [])
+                if r.latency_s is not None and r.latency_s >= 0
+            ]
+            if lats:
+                _add(
+                    StageTiming(
+                        stage=f"{comp}:{arm.arm_id}",
+                        component=comp,
+                        label=f"{arm.arm_id} (sum of response latencies)",
+                        duration_s=round(sum(lats), 3),
+                        item_count=len(lats),
+                        arm_id=arm.arm_id,
+                        source="derived_from_responses",
+                    )
+                )
+
+    has_scoring = any(t.stage == "scoring" or t.component == "scoring" for t in merged)
+    if not has_scoring:
+        _add(
+            StageTiming(
+                stage="scoring",
+                component="scoring",
+                label="R1-R7 Deterministic Scoring & Paired Statistics",
+                duration_s=round(max(0.0, scoring_duration_s), 4),
+                started_at=scoring_started_at,
+                ended_at=scoring_ended_at,
+                item_count=total_scored,
+                source="measured",
+            )
+        )
+
+    return merged
+
+
 def summarize_benchmark(
     split: SplitManifest,
     responses: Sequence[ArmResponse],
@@ -836,10 +984,14 @@ def summarize_benchmark(
     snapshots: Sequence[SystemSnapshot] = (),
     judgements_payload: dict[str, Any] | None = None,
     blind_key: dict[str, Any] | None = None,
-    track_pairs: Sequence[tuple[BenchmarkTrack, str, str]] = DEFAULT_TRACK_PAIRS,
+    track_pairs: Sequence[TrackPairInput] = DEFAULT_TRACK_PAIRS,
     benchmark_id: str | None = None,
+    generation_prompt: str | None = None,
+    stage_timings: Sequence[StageTiming] = (),
 ) -> BenchmarkSummary:
     """Compute complete R1-R7 ``BenchmarkSummary`` across all arms and paired tracks."""
+    scoring_started_at = datetime.now(UTC).isoformat()
+    t_score0 = time.perf_counter()
     q_map = {q.id: q for q in split.questions}
     dedup: dict[tuple[str, str], ArmResponse] = {}
     for r in responses:
@@ -933,11 +1085,13 @@ def summarize_benchmark(
         )
 
     comparisons: list[TrackComparison] = []
-    for track, eve_arm, peer_arm in track_pairs:
+    for raw_pair in track_pairs:
+        matchup = _normalize_matchup(raw_pair)
         comp = _build_track_comparison(
-            track,
-            eve_arm,
-            peer_arm,
+            matchup.track,
+            matchup.eve_arm,
+            matchup.peer_arm,
+            matchup_id=matchup.matchup_id,
             split=split,
             score_map=score_map,
             snapshots_by_arm=snaps_by_arm,
@@ -947,12 +1101,31 @@ def summarize_benchmark(
             comparisons.append(comp)
 
     ts = datetime.now(UTC)
+    scoring_duration_s = round(time.perf_counter() - t_score0, 4)
+    effective_prompt = (
+        generation_prompt.strip()
+        if isinstance(generation_prompt, str) and generation_prompt.strip()
+        else split.generation_prompt.strip()
+    )
+    merged_timings = _merge_stage_timings(
+        explicit_timings=stage_timings,
+        split=split,
+        arm_summaries=arm_summaries,
+        resp_by_arm=resp_by_arm,
+        judgements_payload=judgements_payload,
+        scoring_duration_s=scoring_duration_s,
+        scoring_started_at=scoring_started_at,
+        scoring_ended_at=ts.isoformat(),
+        total_scored=len(valid_responses),
+    )
     return BenchmarkSummary(
         benchmark_id=benchmark_id or f"eobench_{ts.strftime('%Y%m%dT%H%M%SZ')}",
         created_at=ts.isoformat(),
         split_id=split.split_id,
         total_questions=len(split.questions),
         has_reference_answers=any(bool(q.reference_answer) for q in split.questions),
+        generation_prompt=effective_prompt,
+        stage_timings=merged_timings,
         arms=arm_summaries,
         track_comparisons=comparisons,
         per_question_scores=scores,
@@ -972,6 +1145,8 @@ def compare_runs(
     peer_label: str | None = None,
     eve_snapshot: SystemSnapshot | None = None,
     peer_snapshot: SystemSnapshot | None = None,
+    generation_prompt: str | None = None,
+    stage_timings: Sequence[StageTiming] = (),
 ) -> BenchmarkSummary:
     """Compare two separate runs (e.g. Track 5 EVE v2.0 vs. v1.9.1) on the same split."""
     a_id = eve_label or (f"{eve_arm}__new" if eve_arm == peer_arm else eve_arm)
@@ -993,6 +1168,15 @@ def compare_runs(
         split,
         relabeled_a + relabeled_b,
         snapshots=snaps,
-        track_pairs=((track, a_id, b_id),),
+        track_pairs=(
+            TrackMatchup(
+                matchup_id=f"{track.value}_{a_id}_vs_{b_id}",
+                track=track,
+                eve_arm=a_id,
+                peer_arm=b_id,
+            ),
+        ),
         benchmark_id=f"compare_{a_id}_vs_{b_id}",
+        generation_prompt=generation_prompt,
+        stage_timings=stage_timings,
     )

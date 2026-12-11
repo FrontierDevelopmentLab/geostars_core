@@ -7,7 +7,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from geostars_core.benchmark.models import ArmConfig, ArmModality, BenchmarkTrack
+from geostars_core.benchmark.models import ArmConfig, ArmModality, BenchmarkTrack, TrackMatchup
 
 DEFAULT_PUBLIC_COLLECTIONS: list[str] = [
     "ESA EO Knowledge Base",
@@ -55,7 +55,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_retrieve": ArmConfig(
         arm_id="eve_retrieve",
         label="EVE Retrieval Only (Qdrant)",
-        track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+        track=BenchmarkTrack.TRACK2_RAG,
         modality=ArmModality.RETRIEVAL_ONLY,
         provider="eve",
         public_collections=list(DEFAULT_PUBLIC_COLLECTIONS),
@@ -66,7 +66,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_llm_instruct": ArmConfig(
         arm_id="eve_llm_instruct",
         label="EVE-Instruct (Fine-Tuned, No RAG)",
-        track=BenchmarkTrack.TRACK1_FINETUNED_LLM,
+        track=BenchmarkTrack.TRACK1_FINETUNED,
         modality=ArmModality.PARAMETRIC_LLM,
         provider="eve",
         llm_type="eve_jsc",
@@ -78,7 +78,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_llm_fallback": ArmConfig(
         arm_id="eve_llm_fallback",
         label="EVE Mistral Small (Base, No RAG)",
-        track=BenchmarkTrack.TRACK1_FINETUNED_LLM,
+        track=BenchmarkTrack.TRACK1_FINETUNED,
         modality=ArmModality.PARAMETRIC_LLM,
         provider="eve",
         llm_type="fallback",
@@ -90,7 +90,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_llm_jsc_large": ArmConfig(
         arm_id="eve_llm_jsc_large",
         label="EVE Mistral Large 4 (No RAG)",
-        track=BenchmarkTrack.TRACK1_FINETUNED_LLM,
+        track=BenchmarkTrack.TRACK1_FINETUNED,
         modality=ArmModality.PARAMETRIC_LLM,
         provider="eve",
         llm_type="jsc_large",
@@ -102,7 +102,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_rag_instruct": ArmConfig(
         arm_id="eve_rag_instruct",
         label="EVE-Instruct + RAG (eve_retrieval)",
-        track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+        track=BenchmarkTrack.TRACK2_RAG,
         modality=ArmModality.RAG,
         provider="eve",
         llm_type="eve_jsc",
@@ -116,7 +116,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_rag_fallback": ArmConfig(
         arm_id="eve_rag_fallback",
         label="Mistral Small + EVE RAG",
-        track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+        track=BenchmarkTrack.TRACK2_RAG,
         modality=ArmModality.RAG,
         provider="eve",
         llm_type="fallback",
@@ -130,7 +130,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_rag_jsc_large": ArmConfig(
         arm_id="eve_rag_jsc_large",
         label="Mistral Large 4 + EVE RAG",
-        track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+        track=BenchmarkTrack.TRACK2_RAG,
         modality=ArmModality.RAG,
         provider="eve",
         llm_type="jsc_large",
@@ -144,7 +144,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_agentic": ArmConfig(
         arm_id="eve_agentic",
         label="EVE Agentic (All Enabled EO MCPs)",
-        track=BenchmarkTrack.TRACK3_AGENTIC_VS_GEE,
+        track=BenchmarkTrack.TRACK3_AGENTIC,
         modality=ArmModality.AGENTIC,
         provider="eve",
         llm_type="eve_jsc",
@@ -159,7 +159,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_gee_codegen_instruct": ArmConfig(
         arm_id="eve_gee_codegen_instruct",
         label="EVE-Instruct GEE Codegen (Final Script)",
-        track=BenchmarkTrack.TRACK4_GEE_CODEGEN,
+        track=BenchmarkTrack.TRACK4_GEECODEGEN,
         modality=ArmModality.GEE_CODEGEN,
         provider="eve",
         llm_type="eve_jsc",
@@ -172,7 +172,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_gee_codegen_rag": ArmConfig(
         arm_id="eve_gee_codegen_rag",
         label="EVE-Instruct + RAG GEE Codegen (Final Script)",
-        track=BenchmarkTrack.TRACK4_GEE_CODEGEN,
+        track=BenchmarkTrack.TRACK4_GEECODEGEN,
         modality=ArmModality.GEE_CODEGEN,
         provider="eve",
         llm_type="eve_jsc",
@@ -186,7 +186,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "eve_gee_codegen_jsc_large": ArmConfig(
         arm_id="eve_gee_codegen_jsc_large",
         label="EVE Mistral Large 4 GEE Codegen (Final Script)",
-        track=BenchmarkTrack.TRACK4_GEE_CODEGEN,
+        track=BenchmarkTrack.TRACK4_GEECODEGEN,
         modality=ArmModality.GEE_CODEGEN,
         provider="eve",
         llm_type="jsc_large",
@@ -200,7 +200,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "host_llm": ArmConfig(
         arm_id="host_llm",
         label="Host Coding Agent (Parametric Only)",
-        track=BenchmarkTrack.TRACK1_FINETUNED_LLM,
+        track=BenchmarkTrack.TRACK1_FINETUNED,
         modality=ArmModality.PARAMETRIC_LLM,
         provider="host_agent",
         description="Host coding agent answering with zero tools/web/GEE.",
@@ -208,7 +208,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "geostars_litwebreview": ArmConfig(
         arm_id="geostars_litwebreview",
         label="GeoSTARS Lit & Web Review (OpenAlex/arXiv/CrossRef + Web)",
-        track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+        track=BenchmarkTrack.TRACK2_RAG,
         modality=ArmModality.LITWEBREVIEW,
         provider="geostars_litwebreview",
         description="External scholarly + web triangulation skill (EVE disabled).",
@@ -216,7 +216,7 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "gee_analysis": ArmConfig(
         arm_id="gee_analysis",
         label="GeoSTARS GEE Analysis Skill",
-        track=BenchmarkTrack.TRACK3_AGENTIC_VS_GEE,
+        track=BenchmarkTrack.TRACK3_AGENTIC,
         modality=ArmModality.GEE_EXECUTION,
         provider="gee_analysis",
         description="Live Google Earth Engine analysis via gee-analysis (+ optional validation).",
@@ -224,32 +224,95 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
     "host_gee_codegen": ArmConfig(
         arm_id="host_gee_codegen",
         label="Host Agent GEE Codegen (Final Script)",
-        track=BenchmarkTrack.TRACK4_GEE_CODEGEN,
+        track=BenchmarkTrack.TRACK4_GEECODEGEN,
         modality=ArmModality.GEE_CODEGEN,
         provider="host_agent",
         description="Host coding agent final gee_main() script executed in gee-analysis.",
     ),
 }
 
-# Meaningful apples-to-apples paired modality matchups: (track, eve_arm, peer_arm)
-DEFAULT_TRACK_PAIRS: tuple[tuple[BenchmarkTrack, str, str], ...] = (
+# Meaningful apples-to-apples paired modality matchups:
+# TrackMatchup(matchup_id, track, eve_arm, peer_arm)
+DEFAULT_TRACK_PAIRS: tuple[TrackMatchup, ...] = (
     # Track 1: Fine-tuned EVE-Instruct vs. base/large/host parametric LLMs
-    (BenchmarkTrack.TRACK1_FINETUNED_LLM, "eve_llm_instruct", "eve_llm_fallback"),
-    (BenchmarkTrack.TRACK1_FINETUNED_LLM, "eve_llm_instruct", "eve_llm_jsc_large"),
-    (BenchmarkTrack.TRACK1_FINETUNED_LLM, "eve_llm_instruct", "host_llm"),
+    TrackMatchup(
+        "track1_finetuned_vs_fallback",
+        BenchmarkTrack.TRACK1_FINETUNED,
+        "eve_llm_instruct",
+        "eve_llm_fallback",
+    ),
+    TrackMatchup(
+        "track1_finetuned_vs_jsc_large",
+        BenchmarkTrack.TRACK1_FINETUNED,
+        "eve_llm_instruct",
+        "eve_llm_jsc_large",
+    ),
+    TrackMatchup(
+        "track1_finetuned_vs_host_llm",
+        BenchmarkTrack.TRACK1_FINETUNED,
+        "eve_llm_instruct",
+        "host_llm",
+    ),
     # Track 2: EVE RAG vs. geostars-litwebreview & internal ablations
-    (BenchmarkTrack.TRACK2_RAG_VS_WEB, "eve_rag_instruct", "geostars_litwebreview"),
-    (BenchmarkTrack.TRACK2_RAG_VS_WEB, "eve_rag_instruct", "eve_llm_instruct"),
-    (BenchmarkTrack.TRACK2_RAG_VS_WEB, "eve_rag_instruct", "eve_rag_jsc_large"),
-    (BenchmarkTrack.TRACK2_RAG_VS_WEB, "eve_rag_jsc_large", "geostars_litwebreview"),
+    TrackMatchup(
+        "track2_rag_vs_litwebreview",
+        BenchmarkTrack.TRACK2_RAG,
+        "eve_rag_instruct",
+        "geostars_litwebreview",
+    ),
+    TrackMatchup(
+        "track2_rag_vs_finetuned",
+        BenchmarkTrack.TRACK2_RAG,
+        "eve_rag_instruct",
+        "eve_llm_instruct",
+    ),
+    TrackMatchup(
+        "track2_rag_vs_rag_jsc_large",
+        BenchmarkTrack.TRACK2_RAG,
+        "eve_rag_instruct",
+        "eve_rag_jsc_large",
+    ),
+    TrackMatchup(
+        "track2_rag_jsc_large_vs_litwebreview",
+        BenchmarkTrack.TRACK2_RAG,
+        "eve_rag_jsc_large",
+        "geostars_litwebreview",
+    ),
     # Track 3: EVE Agentic vs. gee-analysis & EVE RAG
-    (BenchmarkTrack.TRACK3_AGENTIC_VS_GEE, "eve_agentic", "gee_analysis"),
-    (BenchmarkTrack.TRACK3_AGENTIC_VS_GEE, "eve_agentic", "eve_rag_instruct"),
+    TrackMatchup(
+        "track3_agentic_vs_gee_analysis",
+        BenchmarkTrack.TRACK3_AGENTIC,
+        "eve_agentic",
+        "gee_analysis",
+    ),
+    TrackMatchup(
+        "track3_agentic_vs_rag",
+        BenchmarkTrack.TRACK3_AGENTIC,
+        "eve_agentic",
+        "eve_rag_instruct",
+    ),
     # Track 4: EVE GEE Codegen (final script only) vs. Host GEE Codegen
-    (BenchmarkTrack.TRACK4_GEE_CODEGEN, "eve_gee_codegen_instruct", "host_gee_codegen"),
-    (BenchmarkTrack.TRACK4_GEE_CODEGEN, "eve_gee_codegen_rag", "host_gee_codegen"),
-    (BenchmarkTrack.TRACK4_GEE_CODEGEN, "eve_gee_codegen_jsc_large", "host_gee_codegen"),
+    TrackMatchup(
+        "track4_geecodegen_instruct_vs_host",
+        BenchmarkTrack.TRACK4_GEECODEGEN,
+        "eve_gee_codegen_instruct",
+        "host_gee_codegen",
+    ),
+    TrackMatchup(
+        "track4_geecodegen_rag_vs_host",
+        BenchmarkTrack.TRACK4_GEECODEGEN,
+        "eve_gee_codegen_rag",
+        "host_gee_codegen",
+    ),
+    TrackMatchup(
+        "track4_geecodegen_jsc_large_vs_host",
+        BenchmarkTrack.TRACK4_GEECODEGEN,
+        "eve_gee_codegen_jsc_large",
+        "host_gee_codegen",
+    ),
 )
+
+MATCHUPS_BY_ID: dict[str, TrackMatchup] = {m.matchup_id: m for m in DEFAULT_TRACK_PAIRS}
 
 
 def resolve_arm_configs(

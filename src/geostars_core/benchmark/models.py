@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BenchmarkTrack(StrEnum):
     """Paired modality comparison tracks."""
 
-    TRACK1_FINETUNED_LLM = "track1_finetuned_llm"
-    TRACK2_RAG_VS_WEB = "track2_rag_vs_web"
-    TRACK3_AGENTIC_VS_GEE = "track3_agentic_vs_gee"
-    TRACK4_GEE_CODEGEN = "track4_gee_codegen"
+    TRACK1_FINETUNED = "track1_finetuned"
+    TRACK2_RAG = "track2_rag"
+    TRACK3_AGENTIC = "track3_agentic"
+    TRACK4_GEECODEGEN = "track4_geecodegen"
     TRACK5_EVOLUTION = "track5_evolution"
+
+
+class TrackMatchup(NamedTuple):
+    """Named head-to-head arm matchup within a benchmark track."""
+
+    matchup_id: str
+    track: BenchmarkTrack
+    eve_arm: str
+    peer_arm: str
 
 
 class ArmModality(StrEnum):
@@ -97,10 +106,10 @@ OUTCOME_DEFAULT_R4: dict[OutcomeCategory, float] = {
 }
 
 TRACK_LABELS: dict[BenchmarkTrack, str] = {
-    BenchmarkTrack.TRACK1_FINETUNED_LLM: "Track 1: Fine-Tuned LLM",
-    BenchmarkTrack.TRACK2_RAG_VS_WEB: "Track 2: EVE RAG vs. Lit/Web Search",
-    BenchmarkTrack.TRACK3_AGENTIC_VS_GEE: "Track 3: EVE Agentic vs. GEE Analysis",
-    BenchmarkTrack.TRACK4_GEE_CODEGEN: "Track 4: EVE vs. Host GEE Codegen",
+    BenchmarkTrack.TRACK1_FINETUNED: "Track 1: Fine-Tuned LLM",
+    BenchmarkTrack.TRACK2_RAG: "Track 2: EVE RAG vs. Lit/Web Search",
+    BenchmarkTrack.TRACK3_AGENTIC: "Track 3: EVE Agentic vs. GEE Analysis",
+    BenchmarkTrack.TRACK4_GEECODEGEN: "Track 4: EVE vs. Host GEE Codegen",
     BenchmarkTrack.TRACK5_EVOLUTION: "Track 5: EVE Version Evolution",
 }
 
@@ -118,7 +127,7 @@ class SourcePaper(BaseModel):
 
 
 class BenchmarkQuestion(BaseModel):
-    """Canonical benchmark question (strictly ``final_qa`` or custom user question)."""
+    """Canonical benchmark question (from ``eoqa_benchmark.json`` or custom user input)."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -148,6 +157,8 @@ class SplitManifest(BaseModel):
     domain_counts: dict[str, int] = Field(default_factory=dict)
     collection_counts: dict[str, int] = Field(default_factory=dict)
     estimated_eve_tokens_per_arm: int = 0
+    generation_prompt: str = ""
+    sampling_duration_s: float | None = None
     questions: list[BenchmarkQuestion] = Field(default_factory=list)
 
 
@@ -158,7 +169,7 @@ class ArmConfig(BaseModel):
 
     arm_id: str = Field(..., min_length=1)
     label: str = ""
-    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG_VS_WEB
+    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG
     modality: ArmModality = ArmModality.RAG
     provider: str = "eve"
     llm_type: str | None = None
@@ -197,6 +208,7 @@ class SystemSnapshot(BaseModel):
     temperature: float | None = None
     prompt_template_hash: str = ""
     split_id: str = ""
+    duration_s: float | None = None
     notes: str = ""
 
 
@@ -345,7 +357,8 @@ class PairwiseJudgement(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     question_id: str = Field(..., min_length=1)
-    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG_VS_WEB
+    matchup_id: str = ""
+    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG
     arm_a: str = Field(..., min_length=1)
     arm_b: str = Field(..., min_length=1)
     winner: Literal["arm_a", "arm_b", "tie"] = "tie"
@@ -393,6 +406,7 @@ class TrackComparison(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    matchup_id: str = ""
     track: BenchmarkTrack
     eve_arm: str
     peer_arm: str
@@ -438,6 +452,79 @@ class ArmSummary(BaseModel):
     domain_r1: dict[str, float] = Field(default_factory=dict)
 
 
+TIMING_COMPONENT_LABELS: dict[str, str] = {
+    "sampling": "Dataset Sampling & Index Check",
+    "eve": "ESA EVE Execution",
+    "host_agent": "Host Agent & External Peers",
+    "llm_judging": "Blind LLM Judging",
+    "scoring": "Scoring & Statistics",
+    "reporting": "Report Rendering",
+    "other": "Other Stages",
+}
+
+
+def infer_timing_component(stage: str) -> str:
+    """Map a stage identifier (e.g. ``eve:eve_rag_instruct``) to a canonical component bucket."""
+    s = stage.strip().lower()
+    if not s:
+        return "other"
+    if s in {
+        "sampling",
+        "dataset",
+        "dataset_sample",
+        "dataset_import",
+        "index_check",
+    } or s.startswith(("sampling:", "dataset:")):
+        return "sampling"
+    if s == "eve" or s.startswith(("eve:", "eve_")):
+        return "eve"
+    if s in {"llm_judging", "judging", "judge_prepare", "blind_judging"} or s.startswith(
+        ("judge", "judging:", "llm_judging:")
+    ):
+        return "llm_judging"
+    if s in {
+        "host_agent",
+        "export_tasks",
+        "ingestion",
+        "ingest",
+        "gee_analysis",
+        "geostars_litwebreview",
+        "host_llm",
+        "host_gee_codegen",
+    } or s.startswith(("host_agent:", "host_", "peer:", "gee_", "litwebreview", "ingest")):
+        return "host_agent"
+    if s in {"scoring", "score", "compare"} or s.startswith(("scoring:", "compare:")):
+        return "scoring"
+    if s in {"reporting", "report"} or s.startswith("report"):
+        return "reporting"
+    return s.split(":", 1)[0]
+
+
+class StageTiming(BaseModel):
+    """Wall-clock timing record for a benchmark component or pipeline stage."""
+
+    model_config = ConfigDict(extra="allow")
+
+    stage: str = Field(..., min_length=1)
+    component: str = ""
+    label: str = ""
+    duration_s: float = Field(..., ge=0.0)
+    started_at: str | None = None
+    ended_at: str | None = None
+    item_count: int | None = None
+    arm_id: str | None = None
+    source: str = "measured"
+    notes: str = ""
+
+    @model_validator(mode="after")
+    def _populate_component(self) -> StageTiming:
+        if not self.component.strip():
+            self.component = infer_timing_component(self.stage)
+        else:
+            self.component = self.component.strip().lower()
+        return self
+
+
 class BenchmarkSummary(BaseModel):
     """Complete benchmark summary artifact consumed by HTML/CSV/Markdown/LaTeX renderers."""
 
@@ -448,6 +535,8 @@ class BenchmarkSummary(BaseModel):
     split_id: str = ""
     total_questions: int = 0
     has_reference_answers: bool = True
+    generation_prompt: str = ""
+    stage_timings: list[StageTiming] = Field(default_factory=list)
     arms: list[ArmSummary] = Field(default_factory=list)
     track_comparisons: list[TrackComparison] = Field(default_factory=list)
     per_question_scores: list[RubricScores] = Field(default_factory=list)

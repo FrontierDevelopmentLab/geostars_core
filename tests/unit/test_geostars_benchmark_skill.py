@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 from geostars_core.benchmark import (
     ArmModality,
@@ -16,6 +17,7 @@ from geostars_core.benchmark import (
     OutcomeCategory,
     SourcePaper,
     SplitManifest,
+    StageTiming,
 )
 from geostars_core.installer import (
     ComponentKind,
@@ -29,7 +31,8 @@ _BENCH_SRC = REPO_ROOT / "skills" / "geostars-benchmark" / "src"
 if str(_BENCH_SRC) not in sys.path:
     sys.path.insert(0, str(_BENCH_SRC))
 
-from geostars_benchmark.arms import BUILTIN_ARMS  # noqa: E402
+from geostars_benchmark.arms import BUILTIN_ARMS, DEFAULT_TRACK_PAIRS, MATCHUPS_BY_ID  # noqa: E402
+from geostars_benchmark.cli import main as eobench_main  # noqa: E402
 from geostars_benchmark.eve_runner import (  # noqa: E402
     BenchmarkEVEClient,
     check_index_presence,
@@ -113,6 +116,14 @@ def test_geostars_benchmark_skill_spec_and_manifest() -> None:
     assert manifest.mount_cwd is True
     assert "eobench" in manifest.commands
     assert "EVE_API_KEY" in manifest.env_passthrough
+    assert len(DEFAULT_TRACK_PAIRS) == 12
+    assert len(MATCHUPS_BY_ID) == 12
+    assert MATCHUPS_BY_ID["track1_finetuned_vs_fallback"].track == BenchmarkTrack.TRACK1_FINETUNED
+    assert MATCHUPS_BY_ID["track2_rag_vs_litwebreview"].track == BenchmarkTrack.TRACK2_RAG
+    assert MATCHUPS_BY_ID["track3_agentic_vs_gee_analysis"].track == BenchmarkTrack.TRACK3_AGENTIC
+    assert (
+        MATCHUPS_BY_ID["track4_geecodegen_rag_vs_host"].track == BenchmarkTrack.TRACK4_GEECODEGEN
+    )
     assert needs_eve_access([manifest]) is True
 
 
@@ -459,7 +470,11 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
     )
     assert len(summary.arms) == 3
     assert len(summary.track_comparisons) == 1
-    assert summary.track_comparisons[0].track == BenchmarkTrack.TRACK2_RAG_VS_WEB
+    assert summary.track_comparisons[0].track == BenchmarkTrack.TRACK2_RAG
+    assert summary.track_comparisons[0].matchup_id == "track2_rag_vs_litwebreview"
+    assert first_pair["matchup_id"] == "track2_rag_vs_litwebreview"
+    assert first_pair["pair_id"].startswith("pair_track2_rag_vs_litwebreview_")
+    assert summary.pairwise_judgements[0].matchup_id == "track2_rag_vs_litwebreview"
 
     # Confirm honest abstention detected on q2294 for eve_rag_instruct
     q2294_eve = next(
@@ -499,8 +514,214 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
     )
     html_text = Path(bundle["benchmark_report_html"]).read_text(encoding="utf-8")
     assert "ESA EVE Modality" in html_text
+    assert "track2_rag_vs_litwebreview" in html_text
     assert "<script>alert(1)</script>" not in html_text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
     assert Path(bundle["index_html"]).is_file()
     assert "R1_accuracy" in Path(bundle["summary_scores_csv"]).read_text(encoding="utf-8")
-    assert "\\begin{tabular}" in Path(bundle["summary_tables_md"]).read_text(encoding="utf-8")
+    md_text = Path(bundle["summary_tables_md"]).read_text(encoding="utf-8")
+    assert "\\begin{tabular}" in md_text
+    assert "track2_rag_vs_litwebreview" in md_text
+
+
+def test_generation_prompt_and_stage_timings_in_reports_and_cli_enforcement(
+    tmp_path: Path,
+) -> None:
+    split = _sample_split().model_copy(
+        update={
+            "generation_prompt": (
+                "Compare EVE RAG vs litwebreview on 2 EO questions\n"
+                "and check <script>xss_prompt()</script> escaping."
+            ),
+            "sampling_duration_s": 0.145,
+        }
+    )
+    split_path = tmp_path / "split_manifest.json"
+    split_path.write_text(split.model_dump_json(indent=2), encoding="utf-8")
+
+    # Ingest one EVE arm and one peer arm with measured host duration
+    eve_raw = tmp_path / "eve.jsonl"
+    eve_raw.write_text(
+        json.dumps(
+            {
+                "question_id": "q0005",
+                "answer": "Area is 5 ha and drop is 61 m.",
+                "latency_s": 8.4,
+                "total_tokens": 12000,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lit_raw = tmp_path / "lit.jsonl"
+    lit_raw.write_text(
+        json.dumps(
+            {
+                "question_id": "q0005",
+                "answer": "Podolszki et al. report ~5 ha area and 61 m drop.",
+                "latency_s": 19.2,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    eve_resps, eve_snap = ingest_generic_jsonl(
+        eve_raw,
+        arm_id="eve_rag_instruct",
+        modality=ArmModality.RAG,
+        output_dir=tmp_path / "runs" / "eve",
+        duration_s=9.1,
+    )
+    lit_resps, lit_snap = ingest_generic_jsonl(
+        lit_raw,
+        arm_id="geostars_litwebreview",
+        modality=ArmModality.LITWEBREVIEW,
+        output_dir=tmp_path / "runs" / "lit",
+        duration_s=21.5,
+    )
+    assert eve_snap.duration_s == 9.1
+    assert lit_snap.duration_s == 21.5
+    assert (tmp_path / "runs" / "eve" / "timings.jsonl").is_file()
+
+    # Log explicit llm_judging timing via CLI
+    timing_log = tmp_path / "timings.jsonl"
+    assert (
+        eobench_main(
+            [
+                "log-timing",
+                "--timing-log",
+                str(timing_log),
+                "--stage",
+                "llm_judging",
+                "--label",
+                "Host Agent Blind R1-R5 Judging",
+                "--duration-s",
+                "14.3",
+                "--item-count",
+                "2",
+            ]
+        )
+        == 0
+    )
+
+    # Score via CLI (auto-discovers timings.jsonl from runs and split parent dir + inherits prompt)
+    summary_path = tmp_path / "benchmark_summary.json"
+    assert (
+        eobench_main(
+            [
+                "score",
+                "--split",
+                str(split_path),
+                "--runs",
+                f"{tmp_path / 'runs' / 'eve'},{tmp_path / 'runs' / 'lit'}",
+                "--output",
+                str(summary_path),
+            ]
+        )
+        == 0
+    )
+    loaded_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert "Compare EVE RAG vs litwebreview" in loaded_summary["generation_prompt"]
+    stages = {t["stage"] for t in loaded_summary["stage_timings"]}
+    assert "sampling" in stages
+    assert "llm_judging" in stages
+    assert "eve:eve_rag_instruct" in stages
+    assert "host_agent:geostars_litwebreview" in stages
+    assert "scoring" in stages
+
+    # Render report bundle via CLI (inherits prompt from summary)
+    out_dir = tmp_path / "report_out"
+    assert (
+        eobench_main(
+            [
+                "report",
+                "--summary",
+                str(summary_path),
+                "--split",
+                str(split_path),
+                "--runs",
+                f"{tmp_path / 'runs' / 'eve'},{tmp_path / 'runs' / 'lit'}",
+                "--output-dir",
+                str(out_dir),
+            ]
+        )
+        == 0
+    )
+
+    html_report = (out_dir / "benchmark_report.html").read_text(encoding="utf-8")
+    index_html = (out_dir / "index.html").read_text(encoding="utf-8")
+    md_tables = (out_dir / "summary_tables.md").read_text(encoding="utf-8")
+
+    # Generation prompt present & XSS-escaped across all report outputs
+    assert "Compare EVE RAG vs litwebreview" in html_report
+    assert "<script>xss_prompt()</script>" not in html_report
+    assert "&lt;script&gt;xss_prompt()&lt;/script&gt;" in html_report
+    assert "Compare EVE RAG vs litwebreview" in index_html
+    assert "&lt;script&gt;xss_prompt()&lt;/script&gt;" in index_html
+    assert "## Generation Prompt" in md_tables
+    assert "> Compare EVE RAG vs litwebreview" in md_tables
+
+    # Timing breakdown present in all report outputs
+    assert "Benchmark Execution Timing Breakdown" in html_report
+    assert "chart-timings" in html_report
+    assert "llm_judging" in html_report
+    assert "Total Runtime" in index_html
+    assert "## 3. Execution Timing Breakdown" in md_tables
+    assert "llm_judging" in md_tables
+
+    # Hard enforcement: report fails when no generation prompt is recorded or passed
+    no_prompt_summary = summarize_benchmark(
+        _sample_split(),
+        [*eve_resps, *lit_resps],
+        snapshots=[eve_snap, lit_snap],
+        stage_timings=[StageTiming(stage="llm_judging", duration_s=5.0)],
+    )
+    no_prompt_path = tmp_path / "no_prompt_summary.json"
+    no_prompt_path.write_text(no_prompt_summary.model_dump_json(indent=2), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="generation prompt"):
+        eobench_main(
+            [
+                "report",
+                "--summary",
+                str(no_prompt_path),
+                "--output-dir",
+                str(tmp_path / "fail_out"),
+            ]
+        )
+
+    # Succeeds when --prompt-file is supplied
+    prompt_file = tmp_path / "user_prompt.txt"
+    prompt_file.write_text("Prompt loaded from file.", encoding="utf-8")
+    assert (
+        eobench_main(
+            [
+                "report",
+                "--summary",
+                str(no_prompt_path),
+                "--prompt-file",
+                str(prompt_file),
+                "--output-dir",
+                str(tmp_path / "file_prompt_out"),
+            ]
+        )
+        == 0
+    )
+    assert "Prompt loaded from file." in (
+        tmp_path / "file_prompt_out" / "benchmark_report.html"
+    ).read_text(encoding="utf-8")
+
+    # Succeeds for legacy summary when --allow-empty-prompt is explicitly passed
+    assert (
+        eobench_main(
+            [
+                "report",
+                "--summary",
+                str(no_prompt_path),
+                "--allow-empty-prompt",
+                "--output-dir",
+                str(tmp_path / "legacy_out"),
+            ]
+        )
+        == 0
+    )

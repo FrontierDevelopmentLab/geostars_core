@@ -15,11 +15,13 @@ from geostars_benchmark.io_utils import atomic_write_text, ensure_host_writable_
 from geostars_core.benchmark.models import (
     RUBRIC_KEYS,
     RUBRIC_LABELS,
+    TIMING_COMPONENT_LABELS,
     TRACK_LABELS,
     ArmResponse,
     BenchmarkSummary,
     OutcomeCategory,
     SplitManifest,
+    StageTiming,
     WorthwhileVerdict,
 )
 
@@ -57,6 +59,99 @@ _VERDICT_BADGE_CLASS: dict[WorthwhileVerdict, tuple[str, str]] = {
     WorthwhileVerdict.PARITY: ("verdict-parity", "Parity"),
     WorthwhileVerdict.NOT_WORTHWHILE: ("verdict-fail", "Not Worthwhile"),
 }
+
+_TIMING_COMPONENT_ORDER: tuple[str, ...] = (
+    "sampling",
+    "eve",
+    "host_agent",
+    "llm_judging",
+    "scoring",
+    "reporting",
+    "other",
+)
+
+_TIMING_COMPONENT_COLORS: dict[str, str] = {
+    "sampling": "#0891b2",
+    "eve": "#0369a1",
+    "host_agent": "#3f6212",
+    "llm_judging": "#6d28d9",
+    "scoring": "#b45309",
+    "reporting": "#0f766e",
+    "other": "#64748b",
+}
+
+
+def _resolve_generation_prompt(
+    summary: BenchmarkSummary,
+    *,
+    split: SplitManifest | None = None,
+    generation_prompt: str | None = None,
+) -> str:
+    if isinstance(generation_prompt, str) and generation_prompt.strip():
+        return generation_prompt.strip()
+    if summary.generation_prompt.strip():
+        return summary.generation_prompt.strip()
+    if split is not None and split.generation_prompt.strip():
+        return split.generation_prompt.strip()
+    return ""
+
+
+def _combine_timings(
+    summary: BenchmarkSummary,
+    extra_timings: Sequence[StageTiming] = (),
+) -> list[StageTiming]:
+    merged: list[StageTiming] = []
+    seen: set[tuple[str, str | None, float, str | None]] = set()
+    for t in (*summary.stage_timings, *extra_timings):
+        key = (t.stage, t.started_at, round(t.duration_s, 4), t.arm_id)
+        if key not in seen:
+            seen.add(key)
+            merged.append(t)
+    return merged
+
+
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 1.0:
+        return f"{seconds:.3f}s"
+    if seconds < 60.0:
+        return f"{seconds:.1f}s"
+    total_int = round(seconds)
+    mins, secs = divmod(total_int, 60)
+    if mins < 60:
+        return f"{mins}m {secs:02d}s"
+    hours, rem_mins = divmod(mins, 60)
+    return f"{hours}h {rem_mins:02d}m {secs:02d}s"
+
+
+def _aggregate_timings_by_component(
+    timings: Sequence[StageTiming],
+) -> tuple[list[dict[str, Any]], float]:
+    buckets: dict[str, list[StageTiming]] = defaultdict(list)
+    for t in timings:
+        comp = t.component or "other"
+        buckets[comp].append(t)
+    total_s = sum(t.duration_s for t in timings)
+    ordered_keys = [k for k in _TIMING_COMPONENT_ORDER if k in buckets] + sorted(
+        k for k in buckets if k not in _TIMING_COMPONENT_ORDER
+    )
+    rows: list[dict[str, Any]] = []
+    for k in ordered_keys:
+        items = buckets[k]
+        dur = sum(i.duration_s for i in items)
+        share = (100.0 * dur / total_s) if total_s > 0 else 0.0
+        rows.append(
+            {
+                "component": k,
+                "label": TIMING_COMPONENT_LABELS.get(k, k.replace("_", " ").title()),
+                "stage_count": len(items),
+                "duration_s": round(dur, 3),
+                "share_pct": round(share, 1),
+                "color": _TIMING_COMPONENT_COLORS.get(k, "#475569"),
+            }
+        )
+    return (rows, round(total_s, 3))
 
 
 def _esc(val: Any) -> str:
@@ -142,28 +237,55 @@ def export_summary_csv(
     return buf.getvalue()
 
 
-def export_summary_markdown_and_latex(summary: BenchmarkSummary) -> str:
+def export_summary_markdown_and_latex(
+    summary: BenchmarkSummary,
+    *,
+    split: SplitManifest | None = None,
+    generation_prompt: str | None = None,
+    extra_timings: Sequence[StageTiming] = (),
+) -> str:
     """Render copy-ready Markdown and LaTeX benchmark tables for reports and papers."""
+    eff_prompt = _resolve_generation_prompt(
+        summary, split=split, generation_prompt=generation_prompt
+    )
+    timings = _combine_timings(summary, extra_timings)
+    comp_rows, total_runtime_s = _aggregate_timings_by_component(timings)
+
     lines: list[str] = [
         f"# GeoSTARS EOQA Benchmark Summary (`{summary.benchmark_id}`)",
         "",
         f"- **Split ID**: `{summary.split_id}` ({summary.total_questions} questions)",
-        f"- **Mode**: {'Reference-grounded (`final_qa`)' if summary.has_reference_answers else 'Reference-free triangulation'}",
+        f"- **Mode**: {'Reference-grounded' if summary.has_reference_answers else 'Reference-free triangulation'}",
+        f"- **Total Recorded Runtime**: {_format_duration(total_runtime_s) if timings else '—'}",
         "",
-        "## 1. Paired Track Decision Matrix (`R1`-`R7`)",
+        "## Generation Prompt",
         "",
-        "| Track | EVE Arm vs. Peer | n | R1 | R2 | R3 | R4 | R5 | R6 | ΔR1 [95% CI] | R7 Verdict |",
-        "| :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :--- | :--- |",
     ]
+    if eff_prompt:
+        for pline in eff_prompt.splitlines():
+            lines.append(f"> {pline}" if pline else ">")
+    else:
+        lines.append("> *(Not recorded — pass `--prompt` or `--prompt-file` to `eobench score`/`report`.)*")
+
+    lines.extend(
+        [
+            "",
+            "## 1. Paired Track Decision Matrix (`R1`-`R7`)",
+            "",
+            "| Track | Matchup | EVE Arm vs. Peer | n | R1 | R2 | R3 | R4 | R5 | R6 | ΔR1 [95% CI] | R7 Verdict |",
+            "| :--- | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :--- | :--- |",
+        ]
+    )
     for tc in summary.track_comparisons:
         d1 = tc.paired_deltas.get("R1")
         d1_str = f"{d1.delta:+.2f} [{d1.ci95_low:+.2f}, {d1.ci95_high:+.2f}]" if d1 else "—"
+        m_id = tc.matchup_id or f"{tc.track.value}_{tc.eve_arm}_vs_{tc.peer_arm}"
         cells = [
             f"{tc.eve_rubric_means.get(rk, 0.0):.2f} vs {tc.peer_rubric_means.get(rk, 0.0):.2f}"
             for rk in RUBRIC_KEYS
         ]
         lines.append(
-            f"| {TRACK_LABELS.get(tc.track, tc.track.value)} | `{tc.eve_arm}` vs `{tc.peer_arm}` | "
+            f"| {TRACK_LABELS.get(tc.track, tc.track.value)} | `{m_id}` | `{tc.eve_arm}` vs `{tc.peer_arm}` | "
             f"{tc.n_paired} | {' | '.join(cells)} | {d1_str} | **`{tc.r7_verdict.value}`** |"
         )
 
@@ -184,10 +306,54 @@ def export_summary_markdown_and_latex(summary: BenchmarkSummary) -> str:
             f"{_fmt_pct(arm.paper_hit_rate)} | {_fmt_pct(arm.exec_ok_rate)} |"
         )
 
+    lines.extend(["", "## 3. Execution Timing Breakdown", ""])
+    if timings:
+        lines.extend(
+            [
+                "### Component Totals",
+                "",
+                "| Component | Stages | Duration | Share |",
+                "| :--- | :-: | ---: | ---: |",
+            ]
+        )
+        for row in comp_rows:
+            lines.append(
+                f"| {row['label']} (`{row['component']}`) | {row['stage_count']} | "
+                f"{_format_duration(row['duration_s'])} ({row['duration_s']:.3f}s) | "
+                f"{row['share_pct']:.1f}% |"
+            )
+        lines.append(
+            f"| **Total** | **{len(timings)}** | "
+            f"**{_format_duration(total_runtime_s)}** ({total_runtime_s:.3f}s) | **100.0%** |"
+        )
+        lines.extend(
+            [
+                "",
+                "### Detailed Stage Log",
+                "",
+                "| Stage | Component | Label | Arm | Items | Duration | Sec/Item | Source |",
+                "| :--- | :--- | :--- | :--- | :-: | ---: | ---: | :--- |",
+            ]
+        )
+        for t in timings:
+            per_item = (
+                f"{(t.duration_s / t.item_count):.2f}s"
+                if (t.item_count is not None and t.item_count > 0)
+                else "—"
+            )
+            lines.append(
+                f"| `{t.stage}` | `{t.component}` | {t.label or '—'} | "
+                f"{f'`{t.arm_id}`' if t.arm_id else '—'} | "
+                f"{t.item_count if t.item_count is not None else '—'} | "
+                f"{_format_duration(t.duration_s)} | {per_item} | `{t.source}` |"
+            )
+    else:
+        lines.append("*(No stage timings recorded for this run.)*")
+
     lines.extend(
         [
             "",
-            "## 3. LaTeX Table (`R1`-`R6` Per Arm)",
+            "## 4. LaTeX Table (`R1`-`R6` Per Arm)",
             "",
             "```latex",
             "\\begin{tabular}{lccccccc}",
@@ -210,8 +376,16 @@ def render_benchmark_report_html(
     split: SplitManifest | None = None,
     responses: Sequence[ArmResponse] = (),
     index_href: str = "index.html",
+    generation_prompt: str | None = None,
+    extra_timings: Sequence[StageTiming] = (),
 ) -> str:
     """Render the interactive warm cartographic editorial HTML benchmark dashboard."""
+    eff_prompt = _resolve_generation_prompt(
+        summary, split=split, generation_prompt=generation_prompt
+    )
+    timings = _combine_timings(summary, extra_timings)
+    comp_timing_rows, total_runtime_s = _aggregate_timings_by_component(timings)
+
     q_map = {q.id: q for q in split.questions} if split else {}
     resp_map = {(r.question_id, r.arm_id): r for r in responses}
     scores_by_q: dict[str, dict[str, Any]] = defaultdict(dict)
@@ -231,7 +405,9 @@ def render_benchmark_report_html(
         for i, a in enumerate(summary.arms)
     ]
 
-    track_delta_labels = [f"{tc.eve_arm} vs {tc.peer_arm}" for tc in summary.track_comparisons]
+    track_delta_labels = [
+        tc.matchup_id or f"{tc.eve_arm} vs {tc.peer_arm}" for tc in summary.track_comparisons
+    ]
     track_delta_r1 = [
         tc.paired_deltas["R1"].delta if "R1" in tc.paired_deltas else 0.0
         for tc in summary.track_comparisons
@@ -305,6 +481,16 @@ def render_benchmark_report_html(
                 {"label": "out_of_index (R1)", "data": gen_out_idx, "backgroundColor": "#b45309"},
             ],
         },
+        "timings": {
+            "labels": [r["label"] for r in comp_timing_rows],
+            "datasets": [
+                {
+                    "label": "Duration (s)",
+                    "data": [r["duration_s"] for r in comp_timing_rows],
+                    "backgroundColor": [r["color"] for r in comp_timing_rows],
+                }
+            ],
+        },
     }
 
     # Build Track 1-5 Decision Matrix HTML
@@ -329,9 +515,10 @@ def render_benchmark_report_html(
             f"<span class='muted'> / {tc.peer_rubric_means.get(rk, 0.0):.2f}</span></td>"
             for rk in RUBRIC_KEYS
         )
+        m_id = tc.matchup_id or f"{tc.track.value}_{tc.eve_arm}_vs_{tc.peer_arm}"
         matrix_rows.append(
             f"<tr>"
-            f"<td><strong>{_esc(TRACK_LABELS.get(tc.track, tc.track.value))}</strong></td>"
+            f"<td><strong>{_esc(TRACK_LABELS.get(tc.track, tc.track.value))}</strong><br><code>{_esc(m_id)}</code></td>"
             f"<td><code>{_esc(tc.eve_arm)}</code><br><span class='muted'>vs {_esc(tc.peer_arm)} (n={tc.n_paired}, W/T/L={tc.wins}/{tc.ties}/{tc.losses})</span></td>"
             f"{r_cells}"
             f"<td>{delta_cell}</td>"
@@ -468,7 +655,7 @@ def render_benchmark_report_html(
             )
 
         ref_block = (
-            f"<div class='ref-box'><strong>Reference (<code>final_qa.answer</code>):</strong> {_esc(ref_text)}</div>"
+            f"<div class='ref-box'><strong>Reference Answer:</strong> {_esc(ref_text)}</div>"
             if ref_text
             else "<div class='ref-box'><strong>Reference-Free Custom Question</strong> (cross-arm triangulation)</div>"
         )
@@ -489,6 +676,75 @@ def render_benchmark_report_html(
         for v in WorthwhileVerdict
     }
     domain_options = "".join(f"<option value='{_esc(d)}'>{_esc(d)}</option>" for d in all_domains)
+
+    prompt_section_html = (
+        "<section id='sec-prompt' class='card prompt-card'>"
+        "<h2>Generation Prompt</h2>"
+        + (
+            f"<pre class='prompt-box'>{_esc(eff_prompt)}</pre>"
+            if eff_prompt
+            else "<p class='muted'><em>Not recorded &mdash; pass <code>--prompt</code> or <code>--prompt-file</code> to <code>eobench score</code> / <code>report</code>.</em></p>"
+        )
+        + "</section>"
+    )
+
+    if timings:
+        comp_tr = "".join(
+            f"<tr><td><span class='comp-dot' style='background:{_esc(r['color'])}'></span>"
+            f"<strong>{_esc(r['label'])}</strong> <code>{_esc(r['component'])}</code></td>"
+            f"<td>{r['stage_count']}</td>"
+            f"<td><strong>{_esc(_format_duration(r['duration_s']))}</strong> "
+            f"<span class='muted'>({r['duration_s']:.3f}s)</span></td>"
+            f"<td>{r['share_pct']:.1f}%</td></tr>"
+            for r in comp_timing_rows
+        )
+        comp_tr += (
+            f"<tr style='background:#f1ede4'><td><strong>Total Recorded Runtime</strong></td>"
+            f"<td><strong>{len(timings)}</strong></td>"
+            f"<td><strong>{_esc(_format_duration(total_runtime_s))}</strong> "
+            f"<span class='muted'>({total_runtime_s:.3f}s)</span></td>"
+            f"<td><strong>100.0%</strong></td></tr>"
+        )
+        stage_tr = "".join(
+            "<tr>"
+            f"<td><code>{_esc(t.stage)}</code></td>"
+            f"<td><code>{_esc(t.component)}</code></td>"
+            f"<td>{_esc(t.label or '—')}</td>"
+            f"<td>{f'<code>{_esc(t.arm_id)}</code>' if t.arm_id else '<span class=muted>—</span>'}</td>"
+            f"<td>{t.item_count if t.item_count is not None else '—'}</td>"
+            f"<td><strong>{_esc(_format_duration(t.duration_s))}</strong></td>"
+            f"<td>{_esc(f'{t.duration_s / t.item_count:.2f}s') if (t.item_count and t.item_count > 0) else '—'}</td>"
+            f"<td><span class='pill'>{_esc(t.source)}</span></td>"
+            f"<td class='muted'>{_esc(t.notes or '—')}</td>"
+            "</tr>"
+            for t in timings
+        )
+        timings_section_html = (
+            "<section id='sec-timings' class='card'>"
+            "<h2>Benchmark Execution Timing Breakdown</h2>"
+            "<p class='muted'>Wall-clock time logged across dataset sampling, ESA EVE execution, "
+            "host-agent peers, blind LLM judging, scoring, and reporting.</p>"
+            "<div class='chart-grid' style='margin-bottom:18px'>"
+            "<div class='chart-box' style='min-height:240px'><canvas id='chart-timings'></canvas></div>"
+            "<div><table><thead><tr><th>Component</th><th>Stages</th><th>Duration</th><th>Share</th></tr></thead>"
+            f"<tbody>{comp_tr}</tbody></table></div>"
+            "</div>"
+            "<details open><summary style='cursor:pointer;font-weight:600;margin-bottom:10px'>Detailed Per-Stage Timing Log</summary>"
+            "<table><thead><tr><th>Stage</th><th>Component</th><th>Label</th><th>Arm</th><th>Items</th>"
+            "<th>Duration</th><th>Sec / Item</th><th>Source</th><th>Notes</th></tr></thead>"
+            f"<tbody>{stage_tr}</tbody></table></details>"
+            "</section>"
+        )
+    else:
+        timings_section_html = (
+            "<section id='sec-timings' class='card'>"
+            "<h2>Benchmark Execution Timing Breakdown</h2>"
+            "<p class='muted'>No stage timings recorded for this run. Log timings via "
+            "<code>eobench log-timing</code> or pass <code>--timings</code> to <code>eobench score</code> / <code>report</code>.</p>"
+            "</section>"
+        )
+
+    runtime_kpi_val = _format_duration(total_runtime_s) if timings else "—"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -550,6 +806,9 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 .score-strip {{ font-size: 0.8rem; background: #f6f4ef; padding: 5px 8px; border-radius: 5px; margin-bottom: 8px; }}
 .ans-body {{ font-size: 0.86rem; line-height: 1.45; white-space: pre-wrap; margin: 0 0 8px; }}
 .code-box {{ background: var(--code-bg); color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; }}
+.prompt-card {{ border-left: 4px solid var(--accent); }}
+.prompt-box {{ margin: 0; padding: 14px 16px; background: #faf7f1; border: 1px solid var(--border); border-radius: 8px; font-family: 'DM Sans', system-ui, sans-serif; font-size: 0.94rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--ink); }}
+.comp-dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }}
 @media (max-width: 900px) {{ .layout {{ grid-template-columns: 1fr; }} .ve-nav {{ position: static; }} }}
 </style>
 </head>
@@ -557,8 +816,10 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 <div class="layout">
   <nav class="ve-nav">
     <h4>GeoSTARS Benchmark</h4>
+    <a href="#sec-prompt">Generation Prompt</a>
     <a href="#sec-matrix">R1&ndash;R7 Decision Matrix</a>
     <a href="#sec-arms">Per-Arm Scorecard</a>
+    <a href="#sec-timings">Execution Timing</a>
     <a href="#sec-charts">Ablation &amp; Radar Charts</a>
     <a href="#sec-gen">In-Corpus vs. OOD &amp; Domains</a>
     <a href="#sec-outcomes">R4 Outcomes &amp; Pareto</a>
@@ -574,15 +835,18 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
       <h1>ESA EVE Modality &amp; Peer Benchmark Report</h1>
       <div class="muted">
         Benchmark ID: <code>{_esc(summary.benchmark_id)}</code> ·
-        Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions, <code>final_qa</code> only) ·
+        Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions) ·
         Mode: {"Reference-grounded" if summary.has_reference_answers else "Reference-free triangulation"}
       </div>
     </header>
+
+    {prompt_section_html}
 
     <section class="kpi-strip">
       <div class="kpi"><div class="label">Questions</div><div class="val">{summary.total_questions}</div></div>
       <div class="kpi"><div class="label">Arms Evaluated</div><div class="val">{len(summary.arms)}</div></div>
       <div class="kpi"><div class="label">Track Comparisons</div><div class="val">{len(summary.track_comparisons)}</div></div>
+      <div class="kpi" style="border-left-color:#0891b2"><div class="label">Total Runtime</div><div class="val">{_esc(runtime_kpi_val)}</div></div>
       <div class="kpi" style="border-left-color:#15803d"><div class="label">R7 Clear Advantage</div><div class="val">{verdict_counts["clear_advantage"]}</div></div>
       <div class="kpi" style="border-left-color:#b45309"><div class="label">R7 Niche Advantage</div><div class="val">{verdict_counts["niche_advantage"]}</div></div>
       <div class="kpi" style="border-left-color:#be123c"><div class="label">R7 Not Worthwhile</div><div class="val">{verdict_counts["not_worthwhile"]}</div></div>
@@ -607,6 +871,8 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
         <tbody>{"".join(arm_rows)}</tbody>
       </table>
     </section>
+
+    {timings_section_html}
 
     <section id="sec-charts" class="card">
       <h2>6-Rubric Profile &amp; Paired Track Deltas</h2>
@@ -675,6 +941,13 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
       type: 'bubble', data: data.pareto,
       options: {{ responsive: true, scales: {{ x: {{ min: 0, max: 5, title: {{ display: true, text: 'R6 Operational Efficiency' }} }}, y: {{ min: 0, max: 5, title: {{ display: true, text: 'R1 Accuracy' }} }} }}, plugins: {{ title: {{ display: true, text: 'Accuracy vs. Efficiency Pareto (Bubble = R4 Trust)' }} }} }}
     }});
+    const timingEl = document.getElementById('chart-timings');
+    if (timingEl && data.timings && data.timings.labels.length) {{
+      new Chart(timingEl, {{
+        type: 'bar', data: data.timings,
+        options: {{ indexAxis: 'y', responsive: true, plugins: {{ legend: {{ display: false }}, title: {{ display: true, text: 'Execution Time by Component (seconds)' }} }}, scales: {{ x: {{ beginAtZero: true, title: {{ display: true, text: 'Seconds' }} }} }} }}
+      }});
+    }}
   }}
   const fDom = document.getElementById('f-domain');
   const fCol = document.getElementById('f-col');
@@ -698,8 +971,21 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 """
 
 
-def render_benchmark_index_html(output_dir: Path, summary: BenchmarkSummary) -> str:
+def render_benchmark_index_html(
+    output_dir: Path,
+    summary: BenchmarkSummary,
+    *,
+    split: SplitManifest | None = None,
+    generation_prompt: str | None = None,
+    extra_timings: Sequence[StageTiming] = (),
+) -> str:
     """Render an offline editorial ``index.html`` asset directory for the benchmark output folder."""
+    eff_prompt = _resolve_generation_prompt(
+        summary, split=split, generation_prompt=generation_prompt
+    )
+    timings = _combine_timings(summary, extra_timings)
+    comp_rows, total_runtime_s = _aggregate_timings_by_component(timings)
+
     files = sorted(
         p
         for p in output_dir.rglob("*")
@@ -715,6 +1001,30 @@ def render_benchmark_index_html(output_dir: Path, summary: BenchmarkSummary) -> 
             f"<tr><td><a href='{_esc(rel)}'><code>{_esc(rel)}</code></a></td>"
             f"<td>{_esc(f.suffix or 'file')}</td><td>{size_kb:.1f} KB</td></tr>"
         )
+
+    prompt_html = (
+        "<div class='prompt-callout'>"
+        "<div class='callout-label'>Generation Prompt</div>"
+        + (
+            f"<pre class='prompt-pre'>{_esc(eff_prompt)}</pre>"
+            if eff_prompt
+            else "<div class='muted'><em>Not recorded.</em></div>"
+        )
+        + "</div>"
+    )
+    timing_pills = "".join(
+        f"<span class='t-pill'><strong>{_esc(r['component'])}</strong>: "
+        f"{_esc(_format_duration(r['duration_s']))} ({r['share_pct']:.0f}%)</span>"
+        for r in comp_rows
+    )
+    timing_html = (
+        "<div class='timing-bar'>"
+        f"<span class='t-pill total'><strong>Total Runtime</strong>: {_esc(_format_duration(total_runtime_s))}</span>"
+        f"{timing_pills}</div>"
+        if timings
+        else ""
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Benchmark Asset Index — {_esc(summary.benchmark_id)}</title>
 <style>
@@ -724,10 +1034,19 @@ table {{ width:100%; border-collapse:collapse; margin-top:16px; }}
 th, td {{ padding:9px 10px; border-bottom:1px solid #ddd6c7; text-align:left; }}
 th {{ background:#f1ede4; }}
 a {{ color:#0369a1; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+.muted {{ color:#5b6775; }}
 .cta {{ display:inline-block; margin:10px 10px 10px 0; padding:8px 14px; background:#0369a1; color:#fff; border-radius:6px; font-weight:600; }}
+.prompt-callout {{ margin:14px 0; padding:12px 14px; background:#faf7f1; border:1px solid #ddd6c7; border-left:4px solid #0369a1; border-radius:6px; }}
+.callout-label {{ font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:#0369a1; font-weight:700; margin-bottom:6px; }}
+.prompt-pre {{ margin:0; font-family:inherit; font-size:0.9rem; line-height:1.5; white-space:pre-wrap; word-break:break-word; }}
+.timing-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 6px; }}
+.t-pill {{ background:#efeae0; border:1px solid #ddd6c7; border-radius:999px; padding:4px 10px; font-size:0.8rem; }}
+.t-pill.total {{ background:#e0f2fe; border-color:#7dd3fc; color:#0c4a6e; }}
 </style></head><body><div class="wrap">
 <h1>GeoSTARS EOQA Benchmark Asset Directory</h1>
 <p>Benchmark: <code>{_esc(summary.benchmark_id)}</code> · Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions)</p>
+{prompt_html}
+{timing_html}
 <div>
   <a class="cta" href="benchmark_report.html">Open Benchmark Dashboard</a>
   <a class="cta" style="background:#3f6212" href="summary_tables.md">Markdown / LaTeX Tables</a>
@@ -745,6 +1064,8 @@ def write_benchmark_bundle(
     output_dir: str | Path,
     split: SplitManifest | None = None,
     responses: Sequence[ArmResponse] = (),
+    generation_prompt: str | None = None,
+    extra_timings: Sequence[StageTiming] = (),
 ) -> dict[str, str]:
     """Write ``benchmark_report.html``, ``summary_scores.csv``, ``summary_tables.md``, and ``index.html``."""
     out = ensure_host_writable_dir(Path(output_dir))
@@ -753,13 +1074,39 @@ def write_benchmark_bundle(
     md_path = out / "summary_tables.md"
     index_path = out / "index.html"
 
+    eff_prompt = _resolve_generation_prompt(
+        summary, split=split, generation_prompt=generation_prompt
+    )
     atomic_write_text(
         report_path,
-        render_benchmark_report_html(summary, split=split, responses=responses),
+        render_benchmark_report_html(
+            summary,
+            split=split,
+            responses=responses,
+            generation_prompt=eff_prompt,
+            extra_timings=extra_timings,
+        ),
     )
     atomic_write_text(csv_path, export_summary_csv(summary, split=split))
-    atomic_write_text(md_path, export_summary_markdown_and_latex(summary))
-    atomic_write_text(index_path, render_benchmark_index_html(out, summary))
+    atomic_write_text(
+        md_path,
+        export_summary_markdown_and_latex(
+            summary,
+            split=split,
+            generation_prompt=eff_prompt,
+            extra_timings=extra_timings,
+        ),
+    )
+    atomic_write_text(
+        index_path,
+        render_benchmark_index_html(
+            out,
+            summary,
+            split=split,
+            generation_prompt=eff_prompt,
+            extra_timings=extra_timings,
+        ),
+    )
     return {
         "benchmark_report_html": str(report_path),
         "summary_scores_csv": str(csv_path),

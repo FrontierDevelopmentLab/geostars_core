@@ -286,6 +286,7 @@ def test_shell_install_script_runs_with_stdlib_only_host_python(
             "geostars-validation",
         ],
         "mcp_servers": [
+            "geostars-benchmark-dataset",
             "geostars-compatibility",
             "geostars-eve",
             "geostars-factuality",

@@ -23,6 +23,7 @@ from geostars_benchmark.arms import (
 )
 from geostars_benchmark.io_utils import (
     append_jsonl,
+    append_stage_timing,
     atomic_write_json,
     atomic_write_text,
     ensure_host_writable_dir,
@@ -36,6 +37,7 @@ from geostars_core.benchmark.models import (
     BenchmarkQuestion,
     FinalCodeArtifact,
     SplitManifest,
+    StageTiming,
     SystemSnapshot,
 )
 from geostars_core.benchmark.numeric import extract_claims_from_text
@@ -405,7 +407,7 @@ async def capture_eve_snapshot(
     p_hash = (
         prompt_hash(GEE_CODEGEN_PROMPT_TEMPLATE)
         if arm.modality == ArmModality.GEE_CODEGEN
-        else prompt_hash("raw_final_qa_question")
+        else prompt_hash("raw_question")
     )
     ts = datetime.now(UTC)
     snap_id = f"{arm.arm_id}_{eve_version or 'unknown'}_{ts.strftime('%Y%m%dT%H%M%SZ')}"
@@ -512,6 +514,8 @@ async def run_eve_arm(
         await eve.__aenter__()
 
     try:
+        arm_started_at = datetime.now(UTC).isoformat()
+        t_arm0 = time.monotonic()
         snapshot = await capture_eve_snapshot(eve, arm, split_id=split.split_id, notes=notes)
         resolved_models_seen: set[str] = set()
         tokens_spent = 0
@@ -554,8 +558,12 @@ async def run_eve_arm(
             gathered = await asyncio.gather(*[_run_one(q) for q in split.questions])
             results = [r for r in gathered if r is not None]
 
+        arm_duration_s = round(time.monotonic() - t_arm0, 3)
+        arm_ended_at = datetime.now(UTC).isoformat()
+        snap_updates: dict[str, Any] = {"duration_s": arm_duration_s}
         if resolved_models_seen:
-            snapshot = snapshot.model_copy(update={"resolved_models": sorted(resolved_models_seen)})
+            snap_updates["resolved_models"] = sorted(resolved_models_seen)
+        snapshot = snapshot.model_copy(update=snap_updates)
 
         # Merge snapshot into snapshots.json
         all_snaps: list[dict[str, Any]] = []
@@ -567,6 +575,21 @@ async def run_eve_arm(
                 ]
         all_snaps.append(snapshot.model_dump(mode="json"))
         atomic_write_json(snap_path, all_snaps)
+        append_stage_timing(
+            output_dir / "timings.jsonl",
+            StageTiming(
+                stage=f"eve:{arm.arm_id}",
+                component="eve",
+                label=arm.label or arm.arm_id,
+                duration_s=arm_duration_s,
+                started_at=arm_started_at,
+                ended_at=arm_ended_at,
+                item_count=len(results),
+                arm_id=arm.arm_id,
+                source="measured",
+                notes=notes,
+            ),
+        )
         return (results, snapshot)
     finally:
         if owned:
