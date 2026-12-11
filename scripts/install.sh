@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Interactive installer for geostars_core containerized skills and local MCP servers.
 # Prompts for target coding agent and installation scope (global or project-local),
-# with optional --agent / --scope / --project-dir flags for non-interactive runs.
+# checks Google Earth Engine and ESA EVE API access (with guided global credential
+# setup if needed), and supports optional --agent / --scope / --project-dir /
+# --skip-gee-check / --skip-eve-check shortcuts.
 # Requires only Docker and Python 3.11+ on the host (no host pip/virtualenv install needed).
 set -euo pipefail
 

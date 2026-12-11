@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from geostars_core.validation import (
+    CHECK_CATALOG,
+    CHECK_ID_PATTERN,
+    VALIDATION_STEP_ORDER,
     ComponentResult,
     CorrectionEvent,
     GroundTruth,
@@ -14,8 +17,11 @@ from geostars_core.validation import (
     aggregate_component_status,
     extract_mermaid_block,
     extract_numeric_results,
+    get_check_spec,
+    list_checks,
     parse_validation_mermaid,
     relative_within_tolerance,
+    resolve_check_id,
 )
 
 
@@ -149,3 +155,62 @@ def test_extract_numeric_results_xml_priority_and_regex_fallback() -> None:
     assert relative_within_tolerance(120.0, 100.0, 0.1) is False
     assert relative_within_tolerance(0.05, 0.0, 0.1) is True
     assert relative_within_tolerance(float("nan"), 100.0, 0.1) is False
+
+
+def test_canonical_check_catalog_and_auto_resolution() -> None:
+    all_specs = list_checks()
+    assert len(all_specs) == len(CHECK_CATALOG)
+    assert len(all_specs) >= 55
+    assert len(VALIDATION_STEP_ORDER) == 8
+    assert VALIDATION_STEP_ORDER[-1] == "litwebreview"
+
+    for cid, spec in CHECK_CATALOG.items():
+        assert CHECK_ID_PATTERN.match(cid)
+        assert spec.check_id == cid
+        assert get_check_spec(cid.lower()) == spec
+
+    # Every step in VALIDATION_STEP_ORDER has a <PREFIX>-00 skip check
+    for step in VALIDATION_STEP_ORDER:
+        skipped = ComponentResult.skip(step, f"skipping {step}")
+        assert len(skipped.findings) == 1
+        assert skipped.findings[0].check_id.endswith("-00")
+        assert skipped.findings[0].check_id in CHECK_CATALOG
+
+    # Preserved rramosp/xx check IDs
+    assert resolve_check_id("integrity", "type_mismatch") == "INT-07"
+    assert resolve_check_id("sanity", "scope_check") == "SAN-01"
+    assert resolve_check_id("factuality", "code_inspection") == "FAC-01"
+    assert resolve_check_id("factuality", "weak_points") == "FAC-02"
+    assert resolve_check_id("formulas", "calculation_replication") == "MTH-01"
+    assert resolve_check_id("formulas", "operation_appropriateness") == "MTH-02"
+    assert resolve_check_id("sensitivity", "custom_axis_perturbation") == "SEN-10"
+    assert resolve_check_id("litwebreview", "answer_comparability") == "LIT-01"
+    assert resolve_check_id("litwebreview", "source_coverage") == "LIT-02"
+    assert resolve_check_id("litwebreview", "quantitative_concordance") == "LIT-03"
+    assert resolve_check_id("litwebreview", "qualitative_consensus") == "LIT-04"
+    assert resolve_check_id("litwebreview", "validation_triangulation") == "LIT-05"
+    assert resolve_check_id("litwebreview", "contradiction_flag") == "LIT-06"
+    assert resolve_check_id("litwebreview", "source_verification") == "LIT-07"
+    assert resolve_check_id("litwebreview", "custom_unlisted_check") == "LIT-07"
+
+    # ValidationFinding auto-resolves check_id and preserves explicit overrides
+    auto_finding = ValidationFinding(
+        component="integrity",
+        check_name="acyclicity",
+        status=ValidationStatus.PASS,
+        severity=Severity.INFO,
+        message="acyclic",
+    )
+    assert auto_finding.check_id == "INT-02"
+    assert auto_finding.to_finding_dict()["check_id"] == "INT-02"
+
+    explicit_finding = ValidationFinding(
+        component="replication",
+        check_id="REP-05",
+        check_name="truth_table",
+        status=ValidationStatus.FAIL,
+        severity=Severity.CRITICAL,
+        message="REP-05: replicated_a_false",
+    )
+    assert explicit_finding.check_id == "REP-05"
+    assert explicit_finding.to_finding_dict()["check_id"] == "REP-05"

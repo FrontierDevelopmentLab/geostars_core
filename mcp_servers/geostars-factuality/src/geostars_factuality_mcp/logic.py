@@ -57,7 +57,8 @@ Submit your findings to `evaluate_factuality` as a JSON list of objects:
 ```json
 [
   {{
-    "check": "code_inspection" | "weak_points",
+    "check_id": "FAC-01" | "FAC-02" | "FAC-03",
+    "check": "code_inspection" | "weak_points" | "llm_inspection",
     "severity": "info" | "warning" | "critical",
     "message": "<concise explanation>"
   }}
@@ -200,12 +201,14 @@ def evaluate_factuality_findings(
         severity = _SEVERITY_MAP.get(raw_sev, Severity.INFO)
         status = _STATUS_MAP[severity]
         check_name = str(item.get("check") or item.get("check_name") or "llm_inspection").strip()
+        explicit_id = str(item.get("check_id") or "").strip()
         message = str(item.get("message", "")).strip()
         raw_details = item.get("details")
         details = raw_details if isinstance(raw_details, dict) else None
         validated.append(
             ValidationFinding(
                 component="factuality",
+                check_id=explicit_id,
                 check_name=check_name or "llm_inspection",
                 status=status,
                 severity=severity,
@@ -218,6 +221,7 @@ def evaluate_factuality_findings(
         validated.append(
             ValidationFinding(
                 component="factuality",
+                check_id="FAC-03",
                 check_name="llm_inspection",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,

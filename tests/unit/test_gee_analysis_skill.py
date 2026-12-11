@@ -314,6 +314,36 @@ def test_initialize_gee_fallback_chain(tmp_path: Path, monkeypatch: pytest.Monke
     proj4 = initialize_gee(force=True, ee_module=fake_ee)
     assert proj4 == "p-adc-quota"
     assert fake_ee.init_calls[-1] == (None, "p-adc-quota")
+
+    # Level 3: ~/.config/earthengine/credentials["project"] wins over gcloud ADC quota_project_id
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.delenv("GEE_PROJECT", raising=False)
+    monkeypatch.delenv("EARTHENGINE_PROJECT", raising=False)
+    fake_home = tmp_path / "fake_home"
+    ee_dir = fake_home / ".config" / "earthengine"
+    gcloud_dir = fake_home / ".config" / "gcloud"
+    ee_dir.mkdir(parents=True)
+    gcloud_dir.mkdir(parents=True)
+    ee_cred = ee_dir / "credentials"
+    ee_cred.write_text(
+        json.dumps({"refresh_token": "tok-ee", "project": "480102689817"}),
+        encoding="utf-8",
+    )
+    (gcloud_dir / "application_default_credentials.json").write_text(
+        json.dumps({"type": "authorized_user", "quota_project_id": "p-other-gcloud"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    proj5 = initialize_gee(force=True, ee_module=fake_ee)
+    assert proj5 == "480102689817"
+    assert fake_ee.init_calls[-1] == (None, "480102689817")
+
+    # Level 3 fallback when EE credentials file lacks project -> gcloud ADC quota_project_id
+    ee_cred.write_text(json.dumps({"refresh_token": "tok-no-proj"}), encoding="utf-8")
+    proj6 = initialize_gee(force=True, ee_module=fake_ee)
+    assert proj6 == "p-other-gcloud"
+    assert fake_ee.init_calls[-1] == (None, "p-other-gcloud")
     reset_gee_init_state()
 
 

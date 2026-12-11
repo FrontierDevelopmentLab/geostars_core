@@ -199,6 +199,7 @@ def evaluate_sensitivity_results(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-01",
                 check_name="baseline",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -216,6 +217,7 @@ def evaluate_sensitivity_results(
     findings.append(
         ValidationFinding(
             component="sensitivity",
+            check_id="SEN-01",
             check_name="baseline",
             status=ValidationStatus.PASS,
             severity=Severity.INFO,
@@ -292,6 +294,7 @@ def evaluate_sensitivity_results(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-09",
                 check_name="no_results",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -371,6 +374,7 @@ def _emit_bounds_check(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-06",
                 check_name="bounds_check",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -385,6 +389,7 @@ def _emit_bounds_check(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-06",
                 check_name="bounds_check",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -399,6 +404,7 @@ def _emit_bounds_check(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-06",
                 check_name="bounds_check",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -423,6 +429,7 @@ def _emit_variance_check(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-07",
                 check_name="variance_check",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -434,6 +441,7 @@ def _emit_variance_check(
         findings.append(
             ValidationFinding(
                 component="sensitivity",
+                check_id="SEN-07",
                 check_name="variance_check",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -460,6 +468,7 @@ def _emit_convergence_check(
     findings.append(
         ValidationFinding(
             component="sensitivity",
+            check_id="SEN-08",
             check_name="convergence_check",
             status=ValidationStatus.PASS,
             severity=Severity.INFO,

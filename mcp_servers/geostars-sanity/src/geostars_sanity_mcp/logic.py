@@ -87,6 +87,7 @@ def check_eo_scope(question: str) -> ValidationFinding | None:
         return None
     return ValidationFinding(
         component="sanity",
+        check_id="SAN-01",
         check_name="scope_check",
         status=ValidationStatus.WARN,
         severity=Severity.WARNING,
@@ -159,6 +160,7 @@ def verify_sanity_references(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-01",
                 check_name="scope_check",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -182,6 +184,7 @@ def verify_sanity_references(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-02",
                 check_name="extraction",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -195,6 +198,7 @@ def verify_sanity_references(
     findings.append(
         ValidationFinding(
             component="sanity",
+            check_id="SAN-02",
             check_name="extraction",
             status=ValidationStatus.PASS,
             severity=Severity.INFO,
@@ -211,6 +215,7 @@ def verify_sanity_references(
             findings.append(
                 ValidationFinding(
                     component="sanity",
+                    check_id="SAN-03",
                     check_name="dataset_exists",
                     status=ValidationStatus.FAIL,
                     severity=Severity.CRITICAL,
@@ -254,6 +259,7 @@ def _verify_single_dataset_stac(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-03",
                 check_name="dataset_exists",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -270,6 +276,7 @@ def _verify_single_dataset_stac(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-03",
                 check_name="dataset_exists",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -286,6 +293,7 @@ def _verify_single_dataset_stac(
                 findings.append(
                     ValidationFinding(
                         component="sanity",
+                        check_id="SAN-04",
                         check_name="bands_valid",
                         status=ValidationStatus.WARN,
                         severity=Severity.WARNING,
@@ -301,6 +309,7 @@ def _verify_single_dataset_stac(
                 findings.append(
                     ValidationFinding(
                         component="sanity",
+                        check_id="SAN-04",
                         check_name="bands_valid",
                         status=ValidationStatus.PASS,
                         severity=Severity.INFO,
@@ -314,6 +323,7 @@ def _verify_single_dataset_stac(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-03",
                 check_name="dataset_exists",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -336,6 +346,7 @@ def _verify_single_dataset_availability(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-05",
                 check_name="imagery_available",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -352,6 +363,7 @@ def _verify_single_dataset_availability(
         findings.append(
             ValidationFinding(
                 component="sanity",
+                check_id="SAN-05",
                 check_name="imagery_available",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -380,6 +392,7 @@ def _verify_single_dataset_availability(
                 findings.append(
                     ValidationFinding(
                         component="sanity",
+                        check_id="SAN-05",
                         check_name="imagery_available",
                         status=ValidationStatus.WARN,
                         severity=Severity.WARNING,
@@ -391,6 +404,7 @@ def _verify_single_dataset_availability(
                 findings.append(
                     ValidationFinding(
                         component="sanity",
+                        check_id="SAN-05",
                         check_name="imagery_available",
                         status=ValidationStatus.PASS,
                         severity=Severity.INFO,
@@ -403,6 +417,7 @@ def _verify_single_dataset_availability(
             findings.append(
                 ValidationFinding(
                     component="sanity",
+                    check_id="SAN-05",
                     check_name="imagery_available",
                     status=ValidationStatus.WARN,
                     severity=Severity.WARNING,

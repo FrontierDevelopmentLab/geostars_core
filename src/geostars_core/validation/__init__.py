@@ -7,6 +7,15 @@ from geostars_core.validation.base import (
     DefaultReportAggregator,
     ReportAggregator,
 )
+from geostars_core.validation.check_catalog import (
+    CHECK_CATALOG,
+    CHECK_ID_PATTERN,
+    COMPONENT_PREFIXES,
+    CheckSpec,
+    get_check_spec,
+    list_checks,
+    resolve_check_id,
+)
 from geostars_core.validation.extraction import (
     ExtractedNumber,
     extract_numeric_results,
@@ -45,9 +54,13 @@ from geostars_core.validation.runner import (
 )
 
 __all__ = [
+    "CHECK_CATALOG",
+    "CHECK_ID_PATTERN",
+    "COMPONENT_PREFIXES",
     "VALIDATION_STEP_ORDER",
     "AnswerValidator",
     "CandidateAnswer",
+    "CheckSpec",
     "ComponentResult",
     "CompositeValidationRunner",
     "CorrectionEvent",
@@ -72,6 +85,9 @@ __all__ = [
     "aggregate_component_status",
     "extract_mermaid_block",
     "extract_numeric_results",
+    "get_check_spec",
+    "list_checks",
     "parse_validation_mermaid",
     "relative_within_tolerance",
+    "resolve_check_id",
 ]

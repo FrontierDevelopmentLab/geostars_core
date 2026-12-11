@@ -1,4 +1,4 @@
-"""Shared Pydantic models for the 7-step GeoSTARS EO validation pipeline."""
+"""Shared Pydantic models for the 8-step GeoSTARS EO validation pipeline."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from geostars_core.validation.check_catalog import resolve_check_id
 from geostars_core.validation.models import ValidationStatus
 
 VALIDATION_STEP_ORDER: tuple[str, ...] = (
@@ -18,6 +19,7 @@ VALIDATION_STEP_ORDER: tuple[str, ...] = (
     "replication",
     "factuality",
     "sensitivity",
+    "litwebreview",
 )
 
 
@@ -35,15 +37,27 @@ class ValidationFinding(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     component: str = Field(..., min_length=1)
+    check_id: str = ""
     check_name: str = Field(..., min_length=1)
     status: ValidationStatus
     severity: Severity
     message: str = ""
     details: dict[str, Any] | None = None
 
+    @model_validator(mode="after")
+    def _ensure_check_id(self) -> ValidationFinding:
+        resolved = resolve_check_id(
+            self.component,
+            self.check_name,
+            explicit_id=self.check_id or None,
+        )
+        self.check_id = resolved
+        return self
+
     def to_finding_dict(self) -> dict[str, Any]:
         """Serialize to the canonical finding dictionary format."""
         return {
+            "check_id": self.check_id,
             "check_name": self.check_name,
             "status": self.status.value,
             "severity": self.severity.value,
@@ -53,7 +67,7 @@ class ValidationFinding(BaseModel):
 
 
 class ComponentResult(BaseModel):
-    """Aggregated outcome produced by one of the 7 validation MCP servers."""
+    """Aggregated outcome produced by one of the 8 validation steps."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -110,6 +124,7 @@ class ComponentResult(BaseModel):
             findings.append(
                 ValidationFinding(
                     component=component,
+                    check_id=resolve_check_id(component, "skipped"),
                     check_name="skipped",
                     status=ValidationStatus.SKIP,
                     severity=Severity.INFO,
@@ -167,7 +182,7 @@ def aggregate_component_status(components: Sequence[ComponentResult]) -> Validat
 
 
 class ValidationPipelineResult(BaseModel):
-    """Full end-to-end validation summary across all 7 validation components."""
+    """Full end-to-end validation summary across all 8 validation components."""
 
     question_id: str = Field(..., min_length=1)
     question: str

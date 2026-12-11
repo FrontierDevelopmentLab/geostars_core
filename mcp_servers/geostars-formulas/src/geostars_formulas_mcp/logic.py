@@ -207,6 +207,7 @@ def _check_indices(
         findings.append(
             ValidationFinding(
                 component="formulas",
+                check_id="FRM-01",
                 check_name="index_known",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -221,6 +222,7 @@ def _check_indices(
         findings.append(
             ValidationFinding(
                 component="formulas",
+                check_id="FRM-01",
                 check_name="no_indices",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -251,6 +253,7 @@ def _check_formula_bands(
         findings.append(
             ValidationFinding(
                 component="formulas",
+                check_id="FRM-03",
                 check_name="formula_bands",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -276,6 +279,7 @@ def _check_units(
             findings.append(
                 ValidationFinding(
                     component="formulas",
+                    check_id="FRM-04",
                     check_name="unit_conversion",
                     status=ValidationStatus.PASS,
                     severity=Severity.INFO,
@@ -287,6 +291,7 @@ def _check_units(
             findings.append(
                 ValidationFinding(
                     component="formulas",
+                    check_id="FRM-04",
                     check_name="unit_conversion",
                     status=ValidationStatus.WARN,
                     severity=Severity.WARNING,
@@ -310,6 +315,7 @@ def _check_arithmetic_into(
         findings.append(
             ValidationFinding(
                 component=component,
+                check_id="MTH-01",
                 check_name="calculation_replication",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -328,6 +334,7 @@ def _check_arithmetic_into(
             findings.append(
                 ValidationFinding(
                     component=component,
+                    check_id="MTH-01",
                     check_name="calculation_replication",
                     status=ValidationStatus.FAIL,
                     severity=Severity.CRITICAL,
@@ -348,6 +355,7 @@ def _check_arithmetic_into(
         findings.append(
             ValidationFinding(
                 component=component,
+                check_id="MTH-02",
                 check_name="operation_appropriateness",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -362,6 +370,7 @@ def _check_arithmetic_into(
         findings.append(
             ValidationFinding(
                 component=component,
+                check_id="MTH-01",
                 check_name="calculation_replication",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -372,6 +381,7 @@ def _check_arithmetic_into(
         findings.append(
             ValidationFinding(
                 component=component,
+                check_id="MTH-01",
                 check_name="calculation_replication",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,

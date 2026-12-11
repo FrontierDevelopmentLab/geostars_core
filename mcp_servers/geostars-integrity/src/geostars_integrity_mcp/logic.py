@@ -125,6 +125,7 @@ def _check_non_empty(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-01",
                 check_name="non_empty",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -136,6 +137,7 @@ def _check_non_empty(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-01",
                 check_name="non_empty",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -146,6 +148,7 @@ def _check_non_empty(
     findings.append(
         ValidationFinding(
             component="integrity",
+            check_id="INT-01",
             check_name="non_empty",
             status=ValidationStatus.PASS,
             severity=Severity.INFO,
@@ -183,6 +186,7 @@ def _check_acyclicity(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-02",
                 check_name="acyclicity",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -194,6 +198,7 @@ def _check_acyclicity(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-02",
                 check_name="acyclicity",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -229,6 +234,7 @@ def _check_connectivity(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-03",
                 check_name="connectivity",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -240,6 +246,7 @@ def _check_connectivity(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-03",
                 check_name="connectivity",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -258,6 +265,7 @@ def _check_orphans(
             findings.append(
                 ValidationFinding(
                     component="integrity",
+                    check_id="INT-04",
                     check_name="orphan_nodes",
                     status=ValidationStatus.WARN,
                     severity=Severity.WARNING,
@@ -269,6 +277,7 @@ def _check_orphans(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-04",
                 check_name="orphan_nodes",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -288,6 +297,7 @@ def _check_dataset_roots(
             findings.append(
                 ValidationFinding(
                     component="integrity",
+                    check_id="INT-05",
                     check_name="dataset_roots",
                     status=ValidationStatus.WARN,
                     severity=Severity.WARNING,
@@ -299,6 +309,7 @@ def _check_dataset_roots(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-05",
                 check_name="dataset_roots",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -316,6 +327,7 @@ def _check_has_leaves(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-06",
                 check_name="has_leaves",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -326,6 +338,7 @@ def _check_has_leaves(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-06",
                 check_name="has_leaves",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -364,6 +377,7 @@ def _check_type_consistency(
             findings.append(
                 ValidationFinding(
                     component="integrity",
+                    check_id="INT-07",
                     check_name="type_mismatch",
                     status=ValidationStatus.WARN,
                     severity=Severity.WARNING,
@@ -377,6 +391,7 @@ def _check_type_consistency(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-07",
                 check_name="type_mismatch",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,
@@ -397,6 +412,7 @@ def _check_abstract_labels(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-08",
                 check_name="abstract_leakage",
                 status=ValidationStatus.WARN,
                 severity=Severity.WARNING,
@@ -411,6 +427,7 @@ def _check_abstract_labels(
         findings.append(
             ValidationFinding(
                 component="integrity",
+                check_id="INT-08",
                 check_name="abstract_leakage",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,

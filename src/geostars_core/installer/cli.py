@@ -29,6 +29,14 @@ from geostars_core.installer.docker import (
     build_mcp_docker_args,
     run_docker_command,
 )
+from geostars_core.installer.eve_setup import (
+    EVEAccessCheckResult,
+    ensure_eve_access,
+)
+from geostars_core.installer.gee_setup import (
+    GEEAccessCheckResult,
+    ensure_gee_access,
+)
 from geostars_core.installer.manifest import (
     ComponentKind,
     ContainerManifest,
@@ -96,6 +104,7 @@ def build_mcp_config_entries(
     workspace_dir: Path | None = None,
     check_host_paths: bool = True,
     mcp_format: MCPConfigFormat = MCPConfigFormat.JSON,
+    home_dir: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Build standard MCP server config entries executing each server inside Docker."""
     entries: dict[str, dict[str, Any]] = {}
@@ -108,6 +117,7 @@ def build_mcp_config_entries(
             manifest,
             workspace_dir=workspace_dir,
             check_host_paths=check_host_paths,
+            home_dir=home_dir,
         )
         if mcp_format == MCPConfigFormat.OPENCODE_JSON:
             entries[manifest.name] = {
@@ -350,6 +360,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print planned actions without running Docker or modifying files.",
     )
     parser.add_argument(
+        "--skip-gee-check",
+        action="store_true",
+        help="Skip Google Earth Engine access check and interactive credential setup.",
+    )
+    parser.add_argument(
+        "--skip-eve-check",
+        action="store_true",
+        help="Skip ESA EVE API access check and interactive credential setup.",
+    )
+    parser.add_argument(
         "--list",
         action="store_true",
         dest="list_only",
@@ -369,9 +389,13 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     input_fn: Callable[[str], str] | None = None,
+    secret_input_fn: Callable[[str], str] | None = None,
     home_dir: Path | None = None,
     cwd: Path | None = None,
     prompt_out: TextIO | None = None,
+    env: Mapping[str, str] | None = None,
+    gee_probe_fn: Callable[..., GEEAccessCheckResult] | None = None,
+    eve_probe_fn: Callable[..., EVEAccessCheckResult] | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -417,6 +441,30 @@ def main(
                 if comp_cmd is not None:
                     run_docker_command(comp_cmd, dry_run=args.dry_run)
 
+        ensure_gee_access(
+            components=selected,
+            home_dir=home_dir,
+            env=env,
+            dry_run=args.dry_run,
+            skip_check=args.skip_gee_check,
+            input_fn=input_fn,
+            secret_input_fn=secret_input_fn,
+            probe_fn=gee_probe_fn,
+            out=prompt_out,
+        )
+
+        ensure_eve_access(
+            components=selected,
+            home_dir=home_dir,
+            env=env,
+            dry_run=args.dry_run,
+            skip_check=args.skip_eve_check,
+            input_fn=input_fn,
+            secret_input_fn=secret_input_fn,
+            probe_fn=eve_probe_fn,
+            out=prompt_out,
+        )
+
         skills = [c for c in selected if c.kind == ComponentKind.SKILL]
         mcp_servers = [c for c in selected if c.kind == ComponentKind.MCP_SERVER]
 
@@ -430,6 +478,7 @@ def main(
                 workspace_dir=effective_workspace,
                 check_host_paths=not args.dry_run,
                 mcp_format=targets.mcp_format,
+                home_dir=home_dir,
             )
             if targets.mcp_config is not None:
                 if targets.mcp_format == MCPConfigFormat.TOML:

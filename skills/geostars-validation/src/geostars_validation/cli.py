@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,11 +14,19 @@ from geostars_core.validation import (
     VALIDATION_STEP_ORDER,
     ComponentResult,
 )
+from geostars_validation.index_renderer import scan_output_directory, write_index_html
+from geostars_validation.question_models import load_question_brief, load_sensitivity_sweep
+from geostars_validation.question_renderer import write_question_report_html
 from geostars_validation.renderer import write_validation_html
 from geostars_validation.state import (
     LiveValidationState,
     atomic_write_text,
+    ensure_host_writable_dir,
     load_question_record,
+)
+
+_VALIDATION_SUBDIR_NAMES: frozenset[str] = frozenset(
+    {"validation_out", "validation", "val_out", "validation_results"}
 )
 
 
@@ -31,8 +40,65 @@ def _default_report_path(state_path: Path) -> Path:
     return state_path.parent / "validation_report.html"
 
 
+def _default_question_report_path(state_path: Path) -> Path:
+    return state_path.parent / "question_report.html"
+
+
 def _default_result_path(state_path: Path) -> Path:
     return state_path.parent / "validation_result.json"
+
+
+def _resolve_initial_index_root(out_dir: Path, explicit_index_root: Path | None) -> Path:
+    """Resolve top-level question folder for ``index.html``.
+
+    When ``--index-root`` is omitted and ``--output-dir`` is a conventional validation
+    subfolder (such as ``validation_out``), promote ``index_root`` to its parent folder
+    (unless that parent is the filesystem root ``/``).
+    """
+    if explicit_index_root is not None:
+        return explicit_index_root.resolve()
+    resolved = out_dir.resolve()
+    parent = resolved.parent
+    if (
+        resolved.name.lower() in _VALIDATION_SUBDIR_NAMES
+        and parent != resolved
+        and parent != Path("/")
+    ):
+        return parent
+    return resolved
+
+
+def _state_index_target(
+    state: LiveValidationState,
+    state_path: Path,
+    *,
+    explicit_root: Path | None = None,
+    explicit_output: Path | None = None,
+) -> tuple[Path, Path]:
+    index_root = (
+        explicit_root.resolve()
+        if explicit_root is not None
+        else state.resolve_index_root(state_path)
+    )
+    index_path = (
+        explicit_output.resolve() if explicit_output is not None else (index_root / "index.html")
+    )
+    return index_root, index_path
+
+
+def _find_state_in_tree(root_dir: Path) -> Path | None:
+    direct = root_dir / "validation_state.json"
+    if direct.is_file():
+        return direct
+    for subdir in ("validation_out", "validation", "val_out", "validation_results"):
+        candidate = root_dir / subdir / "validation_state.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _relative_href(from_html: Path, to_target: Path) -> str:
+    return Path(os.path.relpath(to_target.resolve(), start=from_html.resolve().parent)).as_posix()
 
 
 def _emit_json(payload: dict[str, Any]) -> int:
@@ -42,7 +108,7 @@ def _emit_json(payload: dict[str, Any]) -> int:
 
 def _handle_init(args: argparse.Namespace) -> int:
     out_dir: Path = args.output_dir.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    ensure_host_writable_dir(out_dir)
 
     record_data: dict[str, Any] = {}
     if args.record_file is not None:
@@ -83,8 +149,13 @@ def _handle_init(args: argparse.Namespace) -> int:
 
     state_path = out_dir / "validation_state.json"
     report_path = out_dir / "validation_report.html"
+    index_root = _resolve_initial_index_root(out_dir, args.index_root)
+    index_path = index_root / "index.html"
+    state.index_root_rel = Path(os.path.relpath(index_root, start=out_dir)).as_posix()
+    state.index_href = _relative_href(report_path, index_path)
     state.save(state_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=out_dir)
 
     return _emit_json(
         {
@@ -95,6 +166,9 @@ def _handle_init(args: argparse.Namespace) -> int:
             "state_file": str(state_path),
             "report_html": str(report_path),
             "report_url": report_path.as_uri(),
+            "index_root": str(index_root),
+            "index_html": str(index_path),
+            "index_url": index_path.as_uri(),
             "steps": list(VALIDATION_STEP_ORDER),
         }
     )
@@ -105,8 +179,11 @@ def _handle_start_step(args: argparse.Namespace) -> int:
     state = LiveValidationState.load(state_path)
     st = state.start_step(args.step, note=args.note or "")
     report_path = args.output.resolve() if args.output else _default_report_path(state_path)
+    index_root, index_path = _state_index_target(state, state_path)
+    state.index_href = _relative_href(report_path, index_path)
     state.save(state_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=state_path.parent)
     return _emit_json(
         {
             "ok": True,
@@ -115,6 +192,7 @@ def _handle_start_step(args: argparse.Namespace) -> int:
             "run_state": st.run_state,
             "started_at": st.started_at,
             "report_html": str(report_path),
+            "index_html": str(index_path),
         }
     )
 
@@ -158,8 +236,11 @@ def _handle_finish_step(args: argparse.Namespace) -> int:
         note=args.note or "",
     )
     report_path = args.output.resolve() if args.output else _default_report_path(state_path)
+    index_root, index_path = _state_index_target(state, state_path)
+    state.index_href = _relative_href(report_path, index_path)
     state.save(state_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=state_path.parent)
 
     return _emit_json(
         {
@@ -170,6 +251,7 @@ def _handle_finish_step(args: argparse.Namespace) -> int:
             "findings_count": len(result.findings),
             "duration_seconds": st.duration_seconds,
             "report_html": str(report_path),
+            "index_html": str(index_path),
         }
     )
 
@@ -179,8 +261,11 @@ def _handle_skip_step(args: argparse.Namespace) -> int:
     state = LiveValidationState.load(state_path)
     st = state.skip_step(args.step, reason=args.reason or "")
     report_path = args.output.resolve() if args.output else _default_report_path(state_path)
+    index_root, index_path = _state_index_target(state, state_path)
+    state.index_href = _relative_href(report_path, index_path)
     state.save(state_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=state_path.parent)
     return _emit_json(
         {
             "ok": True,
@@ -189,6 +274,7 @@ def _handle_skip_step(args: argparse.Namespace) -> int:
             "status": "skip",
             "reason": args.reason or "",
             "report_html": str(report_path),
+            "index_html": str(index_path),
         }
     )
 
@@ -205,14 +291,18 @@ def _handle_record_correction(args: argparse.Namespace) -> int:
         corrected_graph=corrected_graph,
     )
     report_path = args.output.resolve() if args.output else _default_report_path(state_path)
+    index_root, index_path = _state_index_target(state, state_path)
+    state.index_href = _relative_href(report_path, index_path)
     state.save(state_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=state_path.parent)
     return _emit_json(
         {
             "ok": True,
             "action": "record-correction",
             "event": event.model_dump(),
             "report_html": str(report_path),
+            "index_html": str(index_path),
         }
     )
 
@@ -226,6 +316,49 @@ def _handle_finalize(args: argparse.Namespace) -> int:
     result_path = (
         args.result_output.resolve() if args.result_output else _default_result_path(state_path)
     )
+    index_root: Path | None = None
+    index_path: Path | None = None
+    if not args.no_index:
+        if args.index_root is not None:
+            resolved_root = args.index_root.resolve()
+            state.index_root_rel = Path(
+                os.path.relpath(resolved_root, start=state_path.parent)
+            ).as_posix()
+        index_root, index_path = _state_index_target(
+            state,
+            state_path,
+            explicit_root=args.index_root,
+            explicit_output=args.index_output,
+        )
+        state.index_href = _relative_href(report_path, index_path)
+    else:
+        state.index_href = None
+
+    brief = load_question_brief(args.narrative_file) if args.narrative_file else None
+    question_report_path: Path | None = None
+    if not args.no_question_report:
+        question_report_path = (
+            args.question_report.resolve()
+            if args.question_report
+            else _default_question_report_path(state_path)
+        )
+        sweep = (
+            load_sensitivity_sweep(args.sensitivity_sweep_file)
+            if args.sensitivity_sweep_file
+            else None
+        )
+        state.question_report_href = _relative_href(report_path, question_report_path)
+        q_index_href = (
+            _relative_href(question_report_path, index_path) if index_path is not None else None
+        )
+        write_question_report_html(
+            state,
+            question_report_path,
+            brief=brief,
+            sensitivity_sweep=sweep,
+            validation_report_href=_relative_href(question_report_path, report_path),
+            index_href=q_index_href,
+        )
 
     state.save(state_path)
     atomic_write_text(
@@ -234,16 +367,136 @@ def _handle_finalize(args: argparse.Namespace) -> int:
     )
     write_validation_html(state, report_path)
 
+    # Generate index.html last at the top-level question folder so all assets are indexed.
+    if index_path is not None and index_root is not None:
+        write_index_html(
+            index_root,
+            index_path,
+            state=state,
+            brief=brief,
+            state_dir=state_path.parent,
+        )
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "action": "finalize",
+        "question_id": state.question_id,
+        "overall_status": pipeline_result.overall_status.value,
+        "summary": pipeline_result.build_summary(),
+        "result_json": str(result_path),
+        "report_html": str(report_path),
+        "report_url": report_path.as_uri(),
+    }
+    if question_report_path is not None:
+        payload["question_report_html"] = str(question_report_path)
+        payload["question_report_url"] = question_report_path.as_uri()
+    if index_path is not None and index_root is not None:
+        payload["index_root"] = str(index_root)
+        payload["index_html"] = str(index_path)
+        payload["index_url"] = index_path.as_uri()
+    return _emit_json(payload)
+
+
+def _handle_build_question_report(args: argparse.Namespace) -> int:
+    state_path: Path = args.state.resolve()
+    state = LiveValidationState.load(state_path)
+    report_path = (
+        args.validation_report.resolve()
+        if args.validation_report
+        else _default_report_path(state_path)
+    )
+    question_report_path = (
+        args.output.resolve() if args.output else _default_question_report_path(state_path)
+    )
+    index_root, index_path = _state_index_target(state, state_path)
+    brief = load_question_brief(args.narrative_file) if args.narrative_file else None
+    sweep = (
+        load_sensitivity_sweep(args.sensitivity_sweep_file)
+        if args.sensitivity_sweep_file
+        else None
+    )
+
+    state.question_report_href = _relative_href(report_path, question_report_path)
+    state.index_href = _relative_href(report_path, index_path)
+    write_question_report_html(
+        state,
+        question_report_path,
+        brief=brief,
+        sensitivity_sweep=sweep,
+        validation_report_href=_relative_href(question_report_path, report_path),
+        index_href=_relative_href(question_report_path, index_path),
+    )
+    state.save(state_path)
+    write_validation_html(state, report_path)
+    write_index_html(
+        index_root,
+        index_path,
+        state=state,
+        brief=brief,
+        state_dir=state_path.parent,
+    )
+
     return _emit_json(
         {
             "ok": True,
-            "action": "finalize",
+            "action": "build-question-report",
             "question_id": state.question_id,
-            "overall_status": pipeline_result.overall_status.value,
-            "summary": pipeline_result.build_summary(),
-            "result_json": str(result_path),
+            "question_report_html": str(question_report_path),
+            "question_report_url": question_report_path.as_uri(),
             "report_html": str(report_path),
-            "report_url": report_path.as_uri(),
+            "index_root": str(index_root),
+            "index_html": str(index_path),
+            "index_url": index_path.as_uri(),
+        }
+    )
+
+
+def _handle_build_index(args: argparse.Namespace) -> int:
+    state_path: Path | None = args.state.resolve() if args.state else None
+    state: LiveValidationState | None = (
+        LiveValidationState.load(state_path) if state_path and state_path.is_file() else None
+    )
+
+    if args.output_dir is not None:
+        out_dir = args.output_dir.resolve()
+        if state_path is None:
+            found = _find_state_in_tree(out_dir)
+            if found is not None:
+                state_path = found
+                state = LiveValidationState.load(state_path)
+    elif state is not None and state_path is not None:
+        out_dir = state.resolve_index_root(state_path)
+    else:
+        raise ValueError("Provide either --output-dir or --state.")
+
+    brief = load_question_brief(args.narrative_file) if args.narrative_file else None
+    index_path = args.output.resolve() if args.output else (out_dir / "index.html")
+    state_dir = state_path.parent if state_path is not None else None
+
+    write_index_html(
+        out_dir,
+        index_path,
+        state=state,
+        brief=brief,
+        state_dir=state_dir,
+        title=args.title,
+    )
+    assets = scan_output_directory(
+        out_dir,
+        index_path=index_path,
+        state=state,
+        brief=brief,
+        state_dir=state_dir,
+    )
+
+    return _emit_json(
+        {
+            "ok": True,
+            "action": "build-index",
+            "output_dir": str(out_dir),
+            "index_html": str(index_path),
+            "index_url": index_path.as_uri(),
+            "asset_count": len(assets),
         }
     )
 
@@ -252,13 +505,19 @@ def _handle_render(args: argparse.Namespace) -> int:
     state_path: Path = args.state.resolve()
     state = LiveValidationState.load(state_path)
     report_path = args.output.resolve() if args.output else _default_report_path(state_path)
+    index_root, index_path = _state_index_target(state, state_path)
+    state.index_href = _relative_href(report_path, index_path)
     write_validation_html(state, report_path)
+    write_index_html(index_root, index_path, state=state, state_dir=state_path.parent)
     return _emit_json(
         {
             "ok": True,
             "action": "render",
             "report_html": str(report_path),
             "report_url": report_path.as_uri(),
+            "index_root": str(index_root),
+            "index_html": str(index_path),
+            "index_url": index_path.as_uri(),
         }
     )
 
@@ -267,13 +526,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="valreport",
         description=(
-            "Manage live-updating HTML progress reports for the 7-step GeoSTARS validation."
+            "Manage live-updating HTML progress reports for the 8-step GeoSTARS validation."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init", help="Initialize validation state and live HTML report.")
     p_init.add_argument("--output-dir", type=Path, required=True)
+    p_init.add_argument("--index-root", type=Path, default=None)
     p_init.add_argument("--question-id", default=None)
     p_init.add_argument("--question", default=None)
     p_init.add_argument("--question-file", type=Path, default=None)
@@ -319,12 +579,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_corr.add_argument("--output", type=Path, default=None)
     p_corr.set_defaults(handler=_handle_record_correction)
 
-    p_final = sub.add_parser("finalize", help="Finalize run, write JSON result, stop auto-refresh.")
+    p_final = sub.add_parser(
+        "finalize",
+        help="Finalize run, write JSON result, stop refresh, build question report & index.html.",
+    )
     p_final.add_argument("--state", type=Path, required=True)
     p_final.add_argument("--summary", default="")
     p_final.add_argument("--output", type=Path, default=None)
     p_final.add_argument("--result-output", type=Path, default=None)
+    p_final.add_argument("--narrative-file", type=Path, default=None)
+    p_final.add_argument("--sensitivity-sweep-file", type=Path, default=None)
+    p_final.add_argument("--question-report", type=Path, default=None)
+    p_final.add_argument("--no-question-report", action="store_true")
+    p_final.add_argument("--index-root", type=Path, default=None)
+    p_final.add_argument("--index-output", type=Path, default=None)
+    p_final.add_argument("--no-index", action="store_true")
     p_final.set_defaults(handler=_handle_finalize)
+
+    p_qrep = sub.add_parser(
+        "build-question-report",
+        help="Build or regenerate the editorial question-specific HTML scientific report.",
+    )
+    p_qrep.add_argument("--state", type=Path, required=True)
+    p_qrep.add_argument("--narrative-file", type=Path, default=None)
+    p_qrep.add_argument("--sensitivity-sweep-file", type=Path, default=None)
+    p_qrep.add_argument("--output", type=Path, default=None)
+    p_qrep.add_argument("--validation-report", type=Path, default=None)
+    p_qrep.set_defaults(handler=_handle_build_question_report)
+
+    p_idx = sub.add_parser(
+        "build-index",
+        help="Scan output directory and build/refresh structured editorial index.html.",
+    )
+    p_idx.add_argument("--output-dir", type=Path, default=None)
+    p_idx.add_argument("--state", type=Path, default=None)
+    p_idx.add_argument("--narrative-file", type=Path, default=None)
+    p_idx.add_argument("--output", type=Path, default=None)
+    p_idx.add_argument("--title", default=None)
+    p_idx.set_defaults(handler=_handle_build_index)
 
     p_render = sub.add_parser("render", help="Re-render HTML report from an existing state JSON.")
     p_render.add_argument("--state", type=Path, required=True)

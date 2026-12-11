@@ -69,8 +69,14 @@ def build_component_image_cmd(
     ]
 
 
-def resolve_host_path(raw_path: str) -> Path:
+def resolve_host_path(raw_path: str, *, home_dir: Path | None = None) -> Path:
     """Expand ``~`` and environment variables in a host mount path."""
+    if home_dir is not None:
+        base_home = home_dir.expanduser().resolve()
+        if raw_path == "~":
+            return base_home
+        if raw_path.startswith("~/"):
+            return (base_home / os.path.expandvars(raw_path[2:])).resolve()
     expanded = os.path.expandvars(os.path.expanduser(raw_path))
     return Path(expanded).resolve()
 
@@ -80,6 +86,7 @@ def build_mcp_docker_args(
     *,
     workspace_dir: Path | None = None,
     check_host_paths: bool = True,
+    home_dir: Path | None = None,
 ) -> list[str]:
     """Construct ``args`` for ``command: "docker"`` in an agent-agnostic MCP config entry.
 
@@ -96,7 +103,7 @@ def build_mcp_docker_args(
         args.extend(["-v", f"{workspace_dir.resolve()}:{manifest.workdir}"])
 
     for mount in manifest.mounts:
-        host_path = resolve_host_path(mount.host_path)
+        host_path = resolve_host_path(mount.host_path, home_dir=home_dir)
         exists = host_path.exists()
         if mount.optional and check_host_paths and not exists:
             continue
@@ -113,7 +120,7 @@ def build_mcp_docker_args(
     for file_var in manifest.env_file_mounts:
         raw_file = os.environ.get(file_var)
         if raw_file:
-            host_file = resolve_host_path(raw_file)
+            host_file = resolve_host_path(raw_file, home_dir=home_dir)
             if host_file.is_file():
                 container_secret = f"/run/geostars_secrets/{file_var}"
                 args.extend(["-v", f"{host_file}:{container_secret}:ro"])

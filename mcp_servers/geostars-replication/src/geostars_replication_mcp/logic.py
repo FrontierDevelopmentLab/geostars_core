@@ -103,6 +103,7 @@ def evaluate_replication_run(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-01",
                 check_name="agent_execution",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -126,6 +127,7 @@ def evaluate_replication_run(
     findings.append(
         ValidationFinding(
             component="replication",
+            check_id="REP-07",
             check_name="result_extraction",
             status=ValidationStatus.PASS if extracted else ValidationStatus.WARN,
             severity=Severity.INFO if extracted else Severity.WARNING,
@@ -157,6 +159,7 @@ def evaluate_replication_run(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-08",
                 check_name="ground_truth",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -183,6 +186,7 @@ def _compare_ground_truth(
             findings.append(
                 ValidationFinding(
                     component="replication",
+                    check_id="REP-08",
                     check_name="ground_truth_step",
                     status=ValidationStatus.SKIP,
                     severity=Severity.INFO,
@@ -198,6 +202,7 @@ def _compare_ground_truth(
             findings.append(
                 ValidationFinding(
                     component="replication",
+                    check_id="REP-08",
                     check_name="ground_truth_step",
                     status=ValidationStatus.FAIL,
                     severity=Severity.CRITICAL,
@@ -212,6 +217,7 @@ def _compare_ground_truth(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-08",
                 check_name="ground_truth_step",
                 status=ValidationStatus.PASS if matched else ValidationStatus.FAIL,
                 severity=Severity.INFO if matched else Severity.CRITICAL,
@@ -237,6 +243,7 @@ def _compare_ground_truth(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-09",
                 check_name="final_answer",
                 status=ValidationStatus.PASS if matched else ValidationStatus.FAIL,
                 severity=Severity.INFO if matched else Severity.CRITICAL,
@@ -299,6 +306,7 @@ def _build_truth_table(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id=code,
                 check_name="truth_table",
                 status=status,
                 severity=severity,
@@ -326,6 +334,7 @@ def _compare_candidate_against_replication(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-10",
                 check_name="candidate_replication_match",
                 status=ValidationStatus.SKIP,
                 severity=Severity.INFO,
@@ -337,6 +346,7 @@ def _compare_candidate_against_replication(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-10",
                 check_name="candidate_replication_match",
                 status=ValidationStatus.FAIL,
                 severity=Severity.CRITICAL,
@@ -367,6 +377,7 @@ def _compare_candidate_against_replication(
         findings.append(
             ValidationFinding(
                 component="replication",
+                check_id="REP-10",
                 check_name="candidate_replication_match",
                 status=ValidationStatus.PASS if matched else ValidationStatus.FAIL,
                 severity=Severity.INFO if matched else Severity.CRITICAL,

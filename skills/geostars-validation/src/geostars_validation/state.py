@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -50,7 +51,7 @@ STEP_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "title": "Formulas, Units & Arithmetic",
         "server": "geostars-formulas",
         "summary": (
-            "Spectral index definitions, code bands, unit conversions, and Step 8 arithmetic."
+            "Spectral index definitions, code bands, unit conversions, and inline arithmetic."
         ),
     },
     "replication": {
@@ -74,6 +75,14 @@ STEP_DESCRIPTIONS: dict[str, dict[str, str]] = {
             "4-axis DAG perturbations (temporal, spatial, threshold, dataset), bounds & CV."
         ),
     },
+    "litwebreview": {
+        "title": "Literature & Web Review",
+        "server": "geostars-litwebreview",
+        "summary": (
+            "External cross-check against journals, arXiv, agencies, scientific communities, "
+            "news, and Steps 1-7 validation outcomes."
+        ),
+    },
 }
 
 
@@ -82,15 +91,50 @@ def utc_now_iso() -> str:
     return datetime.now(tz=UTC).replace(microsecond=0).isoformat()
 
 
+def _find_non_root_owner(start: Path) -> tuple[int, int] | None:
+    """Walk up from ``start`` to find the first non-root UID/GID (e.g. bind-mounted host dir)."""
+    current = start.resolve()
+    while True:
+        with contextlib.suppress(OSError):
+            st = current.stat()
+            if st.st_uid != 0 or st.st_gid != 0:
+                return st.st_uid, st.st_gid
+        if current.parent == current:
+            return None
+        current = current.parent
+
+
+def ensure_host_writable_dir(directory: Path) -> None:
+    """Create ``directory`` and align ownership with host mount when running as root in Docker."""
+    resolved = directory.resolve()
+    missing: list[Path] = []
+    probe = resolved
+    while not probe.exists() and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    resolved.mkdir(parents=True, exist_ok=True)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        owner = _find_non_root_owner(probe)
+        if owner is not None:
+            for created in reversed(missing):
+                with contextlib.suppress(OSError):
+                    os.chown(created, owner[0], owner[1])
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     """Atomically write UTF-8 text via a temporary sibling file and ``os.replace``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_host_writable_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".valreport_", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
-        # Ensure host browsers/users can read files created inside root containers.
+        # Ensure host browsers/users can read and manage files created inside root containers.
         os.chmod(tmp_name, 0o644)
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            owner = _find_non_root_owner(path.parent)
+            if owner is not None:
+                with contextlib.suppress(OSError):
+                    os.chown(tmp_name, owner[0], owner[1])
         os.replace(tmp_name, path)
     except Exception:
         if os.path.exists(tmp_name):
@@ -135,6 +179,9 @@ class LiveValidationState(BaseModel):
     correction_timeline: list[CorrectionEvent] = Field(default_factory=list)
     summary: str = ""
     overall_status: ValidationStatus | None = None
+    question_report_href: str | None = None
+    index_href: str | None = None
+    index_root_rel: str = "."
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
@@ -309,6 +356,10 @@ class LiveValidationState(BaseModel):
                 "completed_at": self.completed_at,
             },
         )
+
+    def resolve_index_root(self, state_path: Path) -> Path:
+        """Resolve the top-level directory indexed by ``index.html`` relative to ``state_path``."""
+        return (state_path.resolve().parent / (self.index_root_rel or ".")).resolve()
 
     def save(self, path: Path) -> None:
         """Persist state JSON atomically to ``path``."""

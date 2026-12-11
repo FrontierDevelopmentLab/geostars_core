@@ -5,7 +5,7 @@
 `geostars_core` is a modular, coding-agent-agnostic Python framework providing:
 
 1. **Abstract Geospatial Pipeline DAG Execution (`geostars_core.pipelines`)**: A synchronous, in-process directed acyclic graph (DAG) runner built to carry arbitrary in-memory backend objects (such as lazy Google Earth Engine `ee.Image` / `ee.FeatureCollection` handles) as well as optional materialized artifacts, with pluggable backend resource lifecycle management and observation hooks.
-2. **Geospatial Answer Validation (`geostars_core.validation`)**: Extensible base contracts (`QuestionSpec`, `CandidateAnswer`, `AnswerValidator`, `ValidationRunner`, `ValidationReport`) paired with shared pipeline-level validation contracts (`Severity`, `ValidationFinding`, `ComponentResult`, `GroundTruth`, `ValidationPipelineResult`, lenient Mermaid DAG parser, and `<RESULT>` XML + regex numeric extractor) consumed by the 7 local `geostars-*` validation MCP servers and `geostars-validation` skill.
+2. **Geospatial Answer Validation (`geostars_core.validation`)**: Extensible base contracts (`QuestionSpec`, `CandidateAnswer`, `AnswerValidator`, `ValidationRunner`, `ValidationReport`) paired with shared pipeline-level validation contracts (`Severity`, `ValidationFinding`, `ComponentResult`, `GroundTruth`, `ValidationPipelineResult`, canonical `XXX-NN` `CHECK_CATALOG`, lenient Mermaid DAG parser, and `<RESULT>` XML + regex numeric extractor) consumed by the 7 local `geostars-*` validation MCP servers, the Step 8 `geostars-litwebreview` skill, and the `geostars-validation` orchestrator skill.
 3. **Reusable Local MCP Server Scaffolding (`geostars_core.mcp`)**: Thin, stderr-safe `MCPServer` / `FastMCP` factory and transport CLI helpers (supporting both `mcp` 2.x and 1.x) for building local `stdio` (and optional `streamable-http`) Model Context Protocol servers without shipping concrete domain servers in the base framework.
 4. **`agentskills.io` Specification Support (`geostars_core.skills`)**: Zero-dependency parser and validator enforcing the open [Agent Skills](https://agentskills.io/) specification.
 5. **Docker-Encapsulated Components & Universal Installer (`docker/`, `scripts/install.sh`, `geostars_core.installer`)**: Local Docker container encapsulation for every skill and MCP server, paired with a coding-agent-agnostic install script that builds container images locally and installs container-executing skill wrappers and standard MCP JSON configurations using only Docker and stock Python 3.11+ on the host.
@@ -20,7 +20,7 @@
   - Containerized local MCP servers launch via `docker run -i --rm --init ...` and **never** pass `-t` (TTY allocation corrupts JSON-RPC framing).
 - **Zero internal LLM SDK / API-key dependencies**: Containerized skills and MCP servers perform deterministic execution, data access, validation, and artifact generation only. All reasoning, DAG design, code generation, iterative error fixing, factuality auditing, and variable identification are delegated to the host coding agent (no `google-genai`, `GEMINI_API_KEY`, or `VERTEXAI_PROJECT` anywhere in the codebase or containers).
 - **No forced serialization between DAG nodes**: `NodeOutput.values` holds arbitrary live Python objects in memory while `PipelineRunResult` remains cleanly JSON-serializable (`in_memory_outputs` is excluded from serialization).
-- **Separated blueprints vs. active components**: Active skills live under `skills/` (`skills/gee-analysis/`, `skills/geostars-validation/`), active local MCP servers live under `mcp_servers/` (the 7 `geostars-*` validation servers), and copy-ready blueprints live separately under `templates/` (excluded from auto-discovery).
+- **Separated blueprints vs. active components**: Active skills live under `skills/` (`skills/gee-analysis/`, `skills/geostars-validation/`, `skills/geostars-litwebreview/`), active local MCP servers live under `mcp_servers/` (the 7 `geostars-*` validation servers plus `geostars-eve`), and copy-ready blueprints live separately under `templates/` (excluded from auto-discovery).
 
 ---
 
@@ -63,27 +63,45 @@ geostars_separated/
 │           ├── dag.py                  # Mermaid DAG validation + optional STAC dataset verification
 │           ├── records.py              # QuestionRecord JSON persistence
 │           └── cli.py                  # Unified `gee` CLI entrypoint
-│   └── geostars-validation/            # Containerized 7-step EO validation skill + live HTML reporter
-│       ├── SKILL.md                    # Ordered non-branching 7-step orchestration protocol
+│   └── geostars-validation/            # Containerized 8-step EO validation orchestrator + editorial HTML bundle
+│       ├── SKILL.md                    # Ordered non-branching 8-step orchestration + brief & index protocol
 │       ├── container.toml              # kind = "skill", network = "none", [commands].valreport
 │       ├── Dockerfile                  # Thin layer over geostars-core:base
 │       ├── references/
-│       │   ├── workflow_steps.md       # Per-step MCP tool reference & gee-analysis handoff
-│       │   └── report_cli.md           # `./scripts/valreport` CLI reference
+│       │   ├── workflow_steps.md       # Per-step MCP + Step 8 skill reference & gee-analysis handoff
+│       │   ├── report_cli.md           # `./scripts/valreport` CLI reference
+│       │   └── question_brief_schema.md# Optional `question_brief.json` schema for editorial question reports
 │       └── src/geostars_validation/
 │           ├── __init__.py
-│           ├── state.py                # LiveValidationState, atomic 0o644 persistence, QuestionRecord loader
-│           ├── renderer.py             # Self-contained live-refreshing XSS-safe HTML dashboard renderer
-│           └── cli.py                  # `valreport` CLI (`init`, `start-step`, `finish-step`, `skip-step`, `record-correction`, `finalize`, `render`)
+│           ├── state.py                # LiveValidationState (+ question_report_href, index_href, index_root_rel), host-UID atomic 0o644 persistence, QuestionRecord loader
+│           ├── renderer.py             # Live-refreshing XSS-safe validation dashboard renderer (unified warm editorial theme + Step 8 panel)
+│           ├── question_models.py      # Pydantic v2 QuestionBrief, KPI/Chart/Table/Caveat/Artifact schemas & loaders
+│           ├── question_renderer.py    # Editorial scientific question-report HTML renderer (Chart.js v4 + zoomable Mermaid v11 + Step 8 summary card)
+│           ├── index_renderer.py       # Recursive output-folder asset scanner & editorial `index.html` catalog renderer
+│           └── cli.py                  # `valreport` CLI (`init`, `start-step`, `finish-step`, `skip-step`, `record-correction`, `finalize`, `build-question-report`, `build-index`, `render`)
+│   └── geostars-litwebreview/          # Containerized Step 8 literature & web triangulation skill
+│       ├── SKILL.md                    # Standalone & Step 8 literature/web triangulation protocol
+│       ├── container.toml              # kind = "skill", network = "bridge", [commands].litreview
+│       ├── Dockerfile                  # Thin layer over geostars-core:base + requests>=2.31
+│       ├── references/
+│       │   ├── search_sources.md       # Keyless scholarly APIs + web search categories & authority tiers
+│       │   └── evidence_schema.md      # `litwebreview_evidence.json` contract for `./scripts/litreview evaluate`
+│       └── src/geostars_litwebreview/
+│           ├── __init__.py
+│           ├── models.py               # Pydantic v2 SourceType, AuthorityTier, ComparabilityLevel, MismatchDimension, ExternalSource, MetricComparison, TriangulationNote, ContradictionItem, LitWebReviewInput
+│           ├── search_clients.py       # Keyless OpenAlex, arXiv Atom XML & CrossRef API clients, DOI normalization, authority classifier & deduplicator
+│           ├── evaluator.py            # `prepare_review_context`, comparability-aware `evaluate_litwebreview` (`LIT-00..07`), Markdown report renderer
+│           └── cli.py                  # `litreview` CLI (`prepare`, `search`, `evaluate`) with host-UID atomic 0o644 writes
 ├── mcp_servers/
 │   ├── README.md                       # Convention for adding local containerized MCP servers
 │   ├── geostars-integrity/             # Step 1: Structural Mermaid DAG integrity & repair prompt
 │   ├── geostars-sanity/                # Step 2: SAN-01 EO scope, GEE STAC catalog/bands & live availability
 │   ├── geostars-compatibility/         # Step 3: 4-criterion EO scientific coherence rubric & evaluator
-│   ├── geostars-formulas/              # Step 4 (+ Step 8): Spectral indices, units, safe-AST arithmetic & mean/outlier check
+│   ├── geostars-formulas/              # Step 4 (+ inline arithmetic): Spectral indices, units, safe-AST arithmetic & mean/outlier check
 │   ├── geostars-replication/           # Step 5: Independent GEE replication brief, tolerance matcher & REP-02..06 truth table
 │   ├── geostars-factuality/            # Step 6: Static AST/regex risk scan & FAC-01/FAC-02 factuality evaluator
-│   └── geostars-sensitivity/           # Step 7: 4-axis DAG perturbation generator & bounds/CV/convergence evaluator
+│   ├── geostars-sensitivity/           # Step 7: 4-axis DAG perturbation generator & bounds/CV/convergence evaluator
+│   └── geostars-eve/                   # Standalone ESA Earth Virtual Expert (EVE v1.9+) MCP server (zero GEE references)
 ├── templates/
 │   ├── skill/                          # Copy-ready blueprint for a containerized skill
 │   │   ├── SKILL.md
@@ -121,7 +139,8 @@ geostars_separated/
 │       │   ├── models.py               # ValidationStatus (+ .rank), QuestionSpec, CandidateAnswer, ValidationCheckResult, ValidationReport
 │       │   ├── base.py                 # AnswerValidator, ReportAggregator, DefaultReportAggregator
 │       │   ├── runner.py               # ValidatorRegistry, ValidationRunner, CompositeValidationRunner
-│       │   ├── pipeline_models.py      # VALIDATION_STEP_ORDER, Severity, ValidationFinding, ComponentResult, GroundTruth, CorrectionEvent, ValidationPipelineResult
+│       │   ├── check_catalog.py        # Canonical XXX-NN check-ID catalog (CHECK_CATALOG, CheckSpec, resolve_check_id, list_checks)
+│       │   ├── pipeline_models.py      # VALIDATION_STEP_ORDER, Severity, ValidationFinding (+ check_id), ComponentResult, GroundTruth, CorrectionEvent, ValidationPipelineResult
 │       │   ├── graph.py                # Lenient ValidationMermaidGraph parser (retains cycles/orphans) & extract_mermaid_block
 │       │   └── extraction.py           # ExtractedNumber, extract_numeric_results (<RESULT> XML priority + regex), relative_within_tolerance
 │       ├── mcp/
@@ -138,6 +157,8 @@ geostars_separated/
 │           ├── agents.py               # Coding-agent target presets & interactive prompter
 │           ├── manifest.py             # ComponentKind, MountSpec, ContainerManifest, load_container_manifest, discover_components
 │           ├── docker.py               # build_base_image_cmd, build_component_image_cmd, build_mcp_docker_args, run_docker_command
+│           ├── gee_setup.py            # Stdlib-only GEE credential discovery, live container probe, redacted display & interactive setup wizard
+│           ├── eve_setup.py            # Stdlib-only ESA EVE API credential discovery, live /users/me probe, redacted display & setup wizard
 │           ├── wrappers.py             # render_skill_command_wrapper
 │           └── cli.py                  # install_skill, merge_mcp_config, merge_mcp_toml_config, filter_components, main
 └── tests/
@@ -152,10 +173,13 @@ geostars_separated/
     │   ├── test_mcp_factory.py
     │   ├── test_skills_spec.py
     │   ├── test_installer.py
+    │   ├── test_gee_installer_setup.py
+    │   ├── test_eve_mcp_server.py
     │   ├── test_gee_analysis_skill.py
     │   ├── test_validation_pipeline_models.py
     │   ├── test_validation_mcp_servers.py
-    │   └── test_geostars_validation_skill.py
+    │   ├── test_geostars_validation_skill.py
+    │   └── test_geostars_litwebreview_skill.py
     └── integration/
         └── test_install_flow.py
 ```
@@ -271,16 +295,19 @@ GeoStarsError
 
 ## 6. Validation Subsystem (`geostars_core.validation`)
 
-Provides both minimal abstract base contracts and shared Pydantic v2 pipeline models used across the 7 validation MCP servers and `geostars-validation` skill:
+Provides both minimal abstract base contracts and shared Pydantic v2 pipeline models used across the 7 validation MCP servers, the Step 8 `geostars-litwebreview` skill, and the `geostars-validation` orchestrator skill:
 
 - **Abstract Base Contracts (`models.py`, `base.py`, `runner.py`)**:
   - `ValidationStatus(StrEnum)`: `pass`, `fail`, `warn`, `error`, `skip`, with `.rank` (`PASS=0 < SKIP=1 < WARN=2 < FAIL=3 < ERROR=4`).
   - `QuestionSpec(BaseModel)` & `CandidateAnswer(BaseModel)`: configured with `ConfigDict(extra="allow")` and `payload: Any` + `metadata: dict[str, Any]`.
   - `ValidationCheckResult(BaseModel)`, `ValidationReport(BaseModel)`, `AnswerValidator(ABC)`, `ReportAggregator(Protocol)`, `DefaultReportAggregator(*, fail_on_warn=False)`, `ValidationRunner(ABC)`, `CompositeValidationRunner`, `ValidatorRegistry`.
+- **Canonical Check-ID Catalog (`check_catalog.py`)**:
+  - `CheckSpec(BaseModel, frozen=True)` (`check_id`, `component`, `check_name`, `description`), `CHECK_CATALOG: dict[str, CheckSpec]`, `CHECK_ID_PATTERN` (`^[A-Z]{3}-\d{2}$`), `COMPONENT_PREFIXES`, `resolve_check_id()`, `get_check_spec()`, and `list_checks()`.
+  - Reserves `<PREFIX>-00` for component-level skips (`INT-00`, `SAN-00`, `CMP-00`, `FRM-00`, `REP-00`, `FAC-00`, `SEN-00`, `LIT-00`) and defines unique canonical codes for every check across all 8 validation steps (`INT-01..08`, `SAN-01..05`, `CMP-01..05`, `FRM-01..04`, `MTH-01..02`, `REP-01..10`, `FAC-01..03`, `SEN-01..10`, `LIT-01..07`), preserving `INT-07`, `SAN-01`, `REP-02..06`, and `FAC-01..02` from `rramosp/xx`.
 - **Shared Pipeline Models (`pipeline_models.py`)**:
-  - `VALIDATION_STEP_ORDER`: `("integrity", "sanity", "compatibility", "formulas", "replication", "factuality", "sensitivity")`.
+  - `VALIDATION_STEP_ORDER`: `("integrity", "sanity", "compatibility", "formulas", "replication", "factuality", "sensitivity", "litwebreview")`.
   - `Severity(StrEnum)`: `info`, `warning`, `critical`.
-  - `ValidationFinding(BaseModel)`: `component`, `check_name`, `status`, `severity`, `message`, `details`.
+  - `ValidationFinding(BaseModel)`: `component`, `check_id` (auto-resolved via `resolve_check_id` when omitted; preserves explicit overrides such as `REP-02..06`), `check_name`, `status`, `severity`, `message`, `details`.
   - `ComponentResult(BaseModel)`: `component`, `status`, `findings`, `corrections`, `metadata`, with `from_findings()` (any `CRITICAL`/`FAIL` -> `FAIL`; else any `WARNING`/`WARN` -> `WARN`; else `SKIP` if all skipped; else `PASS`) and `skip()` constructors.
   - `GroundTruthStep`, `GroundTruth`, `CorrectionEvent`, `ValidationPipelineResult` (`to_pipeline_dict()`, `build_summary()`), and `aggregate_component_status()`.
 - **Lenient Validation Mermaid Parser (`graph.py`)**:
@@ -377,6 +404,15 @@ command = ["python", "/app/server.py", "--transport", "stdio"]
   | `generic` | Cross-agent generic | `~/.agents/skills` | `<project>/.agents/skills` | `stdout` JSON | `stdout` JSON |
 
 - **Docker builds**: builds `geostars-core:base` from `docker/base.Dockerfile`, then builds each selected component that declares `docker.dockerfile`, passing `--build-arg BASE_IMAGE=<base-image>`.
+- **Google Earth Engine Access Verification & Interactive Setup (`gee_setup.py`)**:
+  - Runs automatically after Docker builds and **before** MCP config generation whenever any selected component uses GEE (`gee-analysis`, `geostars-sanity`, or any manifest referencing `GEE_PROJECT`/`EARTHENGINE_PROJECT`/`~/.config/earthengine`), unless `--skip-gee-check` or `--list` is passed.
+  - **Discovery & Live Probe**: Inspects host credentials in exact container precedence (`GEE_PRIVATE_KEY_PATH`/`GOOGLE_APPLICATION_CREDENTIALS` -> `~/.config/earthengine/service_account.json` -> `~/.config/earthengine/credentials` -> `~/.config/gcloud/application_default_credentials.json`) and executes a live containerized `ee.Number(1).getInfo()` check inside `geostars-skill-gee-analysis:latest` (or `geostars-mcp-geostars-sanity:latest`), falling back to local structural validation during `--dry-run` or when no local image is built yet.
+  - **When Access Succeeds**: Informs the user and prints the active credentials to `stderr` (auth method, file path, GCP project & source, account/client ID, scopes, active GEE env vars, and redacted secret previews).
+  - **When Access Fails or Credentials Are Missing**: Reports the reason (plus any partial credentials detected) and asks `Would you like help setting up Google Earth Engine credentials now? [y/N]:` (defaulting cleanly to No on Enter/EOF/non-interactive runs). If accepted, explains step-by-step how to obtain credentials for the chosen persistent global method — **Earth Engine User OAuth** (`~/.config/earthengine/credentials`), **GCP Service Account Key** (`~/.config/earthengine/service_account.json`), or **Google Cloud ADC** (`~/.config/gcloud/application_default_credentials.json`) — prompts for each credential item one by one (with hidden TTY secret entry and multi-line/escaped/file-path PEM support), displays a redacted field summary with target path and permissions (`0600`), asks for explicit confirmation (`Write these credentials to <path>? [y/N]:`), atomically writes the file (`0700` dir / `0600` file), and immediately re-probes live GEE access. Because setup runs before MCP config generation, newly created `~/.config/earthengine` or `~/.config/gcloud` directories are immediately mounted into `geostars-sanity`.
+- **ESA EVE API Access Verification & Interactive Setup (`eve_setup.py`)**:
+  - Runs automatically after Docker builds and **before** MCP config generation whenever `geostars-eve` (or any component referencing `EVE_API_KEY` / `~/.config/eve`) is selected, unless `--skip-eve-check` or `--list` is passed.
+  - Inspects `EVE_API_KEY` / `EVE_BASE_URL` env vars and `~/.config/eve/credentials.json` (`default: https://eve-chat.chat/api`), and probes live access via stdlib `urllib.request` (`GET /users/me` + `GET /users/me/token-usage` with `Authorization: Bearer eve_...`; falls back to local check during `--dry-run`).
+  - When valid: prints active account email, monthly token quota, base URL, and redacted API key. When missing/invalid: offers an interactive setup wizard explaining how to create an `eve_...` key at `https://eve-chat.chat` (`Profile -> Settings -> API keys`), prompts for `EVE API Base URL` and `EVE API Key` one by one, shows a redacted summary, asks explicit confirmation before atomically writing `~/.config/eve/credentials.json` (`0700` dir / `0600` file), and immediately re-probes live access (making `~/.config/eve` available for `build_mcp_docker_args()` mount binding).
 - **Skill installation**:
   - Copies `SKILL.md` and optional `references/`, `assets/` into `<resolved-skills-dir>/<name>/` (excluding `Dockerfile`, `container.toml`, and `src/`).
   - Generates executable (`0755`) Bash wrappers at `<resolved-skills-dir>/<name>/scripts/<cmd>` for each entry in `[commands]`. Wrappers dynamically mount `${PWD}:<workdir>` (when `mount_cwd = true`), attach existing `optional` mounts, check `required` mounts, forward set `passthrough` env vars (`-e VAR`), bind-mount any existing host file referenced by `env.file_mounts` read-only at `/run/geostars_secrets/<VAR>` (and set `-e <VAR>=/run/geostars_secrets/<VAR>` inside the container), enable `-i` automatically when stdin is piped (`[ ! -t 0 ]`), and `exec docker "${docker_args[@]}" <image> <argv...> "$@"`.
@@ -386,7 +422,7 @@ command = ["python", "/app/server.py", "--transport", "stdio"]
 
 ### 9.4 Installer CLI (`scripts/install.sh` / `geostars-install`)
 
-Flags: `--repo-root`, `--agent {antigravity,claude,codex,cursor,opencode,generic}`, `--scope {global,local}`, `--project-dir`, `--workspace-dir`, `--kind {all,skills,mcp}`, `--only <name>` (repeatable / comma-separated), `--base-image` (default `geostars-core:base`), `--python-version`, `--no-build`, `--dry-run`, `--list`.
+Flags: `--repo-root`, `--agent {antigravity,claude,codex,cursor,opencode,generic}`, `--scope {global,local}`, `--project-dir`, `--workspace-dir`, `--kind {all,skills,mcp}`, `--only <name>` (repeatable / comma-separated), `--base-image` (default `geostars-core:base`), `--python-version`, `--no-build`, `--dry-run`, `--skip-gee-check`, `--skip-eve-check`, `--list`.
 
 > `--skills-dir`, `--mcp-config`, and `--mcp-config-key` are intentionally omitted; target destinations are determined interactively or via `--agent` / `--scope` / `--project-dir`.
 
@@ -403,7 +439,7 @@ Integrates the full capability set of `rramosp/geemcp` as a Docker-encapsulated 
   - `passthrough`: `GEE_PROJECT`, `EARTHENGINE_PROJECT`, `GEE_SERVICE_ACCOUNT`, `EE_SERVICE_ACCOUNT`.
   - `file_mounts`: `GOOGLE_APPLICATION_CREDENTIALS`, `GEE_PRIVATE_KEY_PATH`.
   - `mounts.optional`: `~/.config/earthengine:/root/.config/earthengine:ro`, `~/.config/gcloud:/root/.config/gcloud:ro`.
-  - `GEEBackendProvider` implements `geostars_core.pipelines.BackendProvider` with a 3-level headless fallback (explicit key/ADC file -> env service-account or `authorized_user` ADC file -> mounted `~/.config/earthengine` / `~/.config/gcloud` default credentials with `GEE_PROJECT`, `EARTHENGINE_PROJECT`, or ADC `quota_project_id`).
+  - `GEEBackendProvider` implements `geostars_core.pipelines.BackendProvider` with a headless fallback chain (Level 1: explicit key/ADC file -> Level 2: env `GEE_PRIVATE_KEY_PATH`/`GOOGLE_APPLICATION_CREDENTIALS` service-account or `authorized_user` ADC file loaded explicitly via `google.auth.load_credentials_from_file` -> Level 2.5: persistent `~/.config/earthengine/service_account.json` -> Level 3: mounted `~/.config/earthengine/credentials` / `~/.config/gcloud` default credentials resolving project in `earthengine-api` precedence order: `GEE_PROJECT`/`EARTHENGINE_PROJECT` -> `~/.config/earthengine/credentials["project"]` -> `~/.config/gcloud/application_default_credentials.json["quota_project_id"]`).
 - **Installed Skill Payload**: `SKILL.md`, `references/` (`commands.md`, `gee_code_contract.md`, `dag_and_workflows.md`, `factuality_and_sensitivity.md`), `assets/gee_script_template.py`, and auto-generated executable wrapper `scripts/gee`.
 
 ### 10.2 Container CLI Groups (`./scripts/gee`)
@@ -421,37 +457,120 @@ All subcommands emit JSON to `stdout` and logs strictly to `stderr`:
 
 ## 11. Bundled Validation MCP Servers (`mcp_servers/geostars-*/`)
 
-Refactors the 7-step GeoSTARS EO validation workflow (plus Step 8 arithmetic verification) from `rramosp/xx` into seven independent, locally containerized `stdio` MCP servers with **zero internal LLM SDK or API-key dependencies** (all semantic reasoning and GEE code execution are delegated to the host coding agent via `prepare_*` + `evaluate_*` / `verify_*` tool contracts).
+Refactors Steps 1–7 of the GeoSTARS EO validation workflow (including inline safe-AST arithmetic verification inside Step 4) from `rramosp/xx` into seven independent, locally containerized `stdio` MCP servers with **zero internal LLM SDK or API-key dependencies** (all semantic reasoning and GEE code execution are delegated to the host coding agent via `prepare_*` + `evaluate_*` / `verify_*` tool contracts).
 
 Every server directory follows the convention `container.toml`, `Dockerfile`, `server.py`, `README.md`, and `src/geostars_<step>_mcp/{__init__,logic,server}.py`:
 
 | Step | Server Name | Docker Image | Network | MCP Tools & Responsibilities |
 | :-: | :--- | :--- | :--- | :--- |
 | 1 | `geostars-integrity` | `geostars-mcp-geostars-integrity:latest` | `none` | `check_integrity(graph_raw, check_abstract=False)` (`non_empty`, `acyclicity`, `connectivity`, `orphan_nodes`, `dataset_roots`, `has_leaves`, INT-07 `type_mismatch`, optional `abstract_leakage`); `prepare_graph_fix(graph_raw, issues, round_number=1)`. |
-| 2 | `geostars-sanity` | `geostars-mcp-geostars-sanity:latest` | `bridge` | Extends `geostars-core:base` with `earthengine-api>=1.0`, `requests>=2.31` and GEE auth mounts (`~/.config/earthengine`, `~/.config/gcloud`, `file_mounts` for `GOOGLE_APPLICATION_CREDENTIALS`/`GEE_PRIVATE_KEY_PATH`). `prepare_sanity(question, graph_raw)` (SAN-01 EO keyword scope check + deterministic dataset/date/band hints); `verify_sanity(question, graph_raw, extractions=None, check_stac=True, check_availability=True)` (GEE STAC catalog + band check + live GEE `ImageCollection` availability). |
+| 2 | `geostars-sanity` | `geostars-mcp-geostars-sanity:latest` | `bridge` | Extends `geostars-core:base` with `earthengine-api>=1.0`, `requests>=2.31` and GEE auth mounts (`~/.config/earthengine`, `~/.config/gcloud`, `file_mounts` for `GOOGLE_APPLICATION_CREDENTIALS`/`GEE_PRIVATE_KEY_PATH`, supporting Level 2.5 persistent `~/.config/earthengine/service_account.json` and resolving default project as `GEE_PROJECT`/`EARTHENGINE_PROJECT` -> `~/.config/earthengine/credentials["project"]` -> gcloud ADC `quota_project_id`). `prepare_sanity(question, graph_raw)` (SAN-01 EO keyword scope check + deterministic dataset/date/band hints); `verify_sanity(question, graph_raw, extractions=None, check_stac=True, check_availability=True)` (GEE STAC catalog + band check + live GEE `ImageCollection` availability). |
 | 3 | `geostars-compatibility` | `geostars-mcp-geostars-compatibility:latest` | `none` | `prepare_compatibility(question, graph_raw, sanity_metadata=None)` (deterministic ordering/cloud-masking hints + 4-criterion EO coherence rubric); `evaluate_compatibility(findings, summary="")`. |
-| 4 (+8) | `geostars-formulas` | `geostars-mcp-geostars-formulas:latest` | `none` | `check_formulas(question, graph_raw, code=None, response_text=None, check_arithmetic=True)` (reference spectral indices `NDVI`, `NDWI`, `EVI`, `NBR`, `NDBI`, `SAVI`, Sentinel-2/Landsat band verification, unit conversions `kelvin_to_celsius`/`m2_to_km2`/`reflectance_scaling`, plus Step 8 safe Python AST arithmetic evaluation `calculation_replication` and `mean`-vs-outlier `operation_appropriateness`); `check_arithmetic(response_text)`; `list_reference_formulas()`. |
+| 4 | `geostars-formulas` | `geostars-mcp-geostars-formulas:latest` | `none` | `check_formulas(question, graph_raw, code=None, response_text=None, check_arithmetic=True)` (reference spectral indices `NDVI`, `NDWI`, `EVI`, `NBR`, `NDBI`, `SAVI`, Sentinel-2/Landsat band verification, unit conversions `kelvin_to_celsius`/`m2_to_km2`/`reflectance_scaling`, plus inline safe Python AST arithmetic evaluation `MTH-01` `calculation_replication` and `MTH-02` `mean`-vs-outlier `operation_appropriateness`); `check_arithmetic(response_text)`; `list_reference_formulas()`. |
 | 5 | `geostars-replication` | `geostars-mcp-geostars-replication:latest` | `none` | `prepare_replication(question, graph_raw)` (independent GEE re-execution brief); `evaluate_replication(replicated_output="", ground_truth=None, response_text=None, tolerance=0.1, execution_error=None)` (`<RESULT>` XML + regex extraction, ground-truth tolerances, 3-way `REP-02..REP-06` truth table, and direct candidate-vs-replication comparison when ground truth is absent). |
 | 6 | `geostars-factuality` | `geostars-mcp-geostars-factuality:latest` | `none` | `prepare_factuality(question, graph_raw, code=None, replication_metadata=None)` (deterministic static Python AST + GEE regex risk scan + `FAC-01` `code_inspection` / `FAC-02` `weak_points` rubric); `evaluate_factuality(findings, summary="")`. |
 | 7 | `geostars-sensitivity` | `geostars-mcp-geostars-sensitivity:latest` | `none` | `generate_perturbations(graph_raw, axes=None, temporal_shift_years=1, spatial_shift_degrees=0.1, threshold_variation_pct=10.0, alt_datasets=None)` (4-axis Mermaid DAG perturbations); `evaluate_sensitivity(baseline_value=None, baseline_output=None, axis_results=None, tolerance=0.15, unavailable_reason=None)` (`bounds_check`, `variance_check` CV, `convergence_check`, or clean `SKIP` when no runnable code is available). |
+
+### 11.1 Canonical Check-ID Reference (`CHECK_CATALOG`)
+
+Every `ValidationFinding` emitted by the 7 validation MCP servers and the Step 8 `geostars-litwebreview` skill carries a registered `check_id` matching `^[A-Z]{3}-\d{2}$` (with `<PREFIX>-00` reserved for component skips):
+
+| Prefix | Component | Canonical Check IDs |
+| :--- | :--- | :--- |
+| `INT` | `integrity` | `INT-00` `skipped`, `INT-01` `non_empty`, `INT-02` `acyclicity`, `INT-03` `connectivity`, `INT-04` `orphan_nodes`, `INT-05` `dataset_roots`, `INT-06` `has_leaves`, `INT-07` `type_mismatch`, `INT-08` `abstract_leakage` |
+| `SAN` | `sanity` | `SAN-00` `skipped`, `SAN-01` `scope_check`, `SAN-02` `extraction`, `SAN-03` `dataset_exists`, `SAN-04` `bands_valid`, `SAN-05` `imagery_available` |
+| `CMP` | `compatibility` | `CMP-00` `skipped`, `CMP-01` `dataset_appropriateness`, `CMP-02` `operation_ordering`, `CMP-03` `missing_steps`, `CMP-04` `domain_concerns`, `CMP-05` `llm_assessment` |
+| `FRM` / `MTH` | `formulas` | `FRM-00` `skipped`, `FRM-01` `index_known`/`no_indices`, `FRM-02` `index_unknown`, `FRM-03` `formula_bands`, `FRM-04` `unit_conversion`, `MTH-01` `calculation_replication`, `MTH-02` `operation_appropriateness` |
+| `REP` | `replication` | `REP-00` `skipped`, `REP-01` `agent_execution`, `REP-02` `truth_table` (`replicated_correctly`), `REP-03` `truth_table` (`detected_incorrect`), `REP-04` `truth_table` (`failed_replicate_false`), `REP-05` `truth_table` (`replicated_a_false`), `REP-06` `truth_table` (`failed_replicate_truth`), `REP-07` `result_extraction`, `REP-08` `ground_truth`/`ground_truth_step`, `REP-09` `final_answer`, `REP-10` `candidate_replication_match` |
+| `FAC` | `factuality` | `FAC-00` `skipped`, `FAC-01` `code_inspection`, `FAC-02` `weak_points`, `FAC-03` `llm_inspection` |
+| `SEN` | `sensitivity` | `SEN-00` `skipped`, `SEN-01` `baseline`, `SEN-02` `temporal_shift_perturbation`, `SEN-03` `spatial_shift_perturbation`, `SEN-04` `threshold_variation_perturbation`, `SEN-05` `dataset_substitution_perturbation`, `SEN-06` `bounds_check`, `SEN-07` `variance_check`, `SEN-08` `convergence_check`, `SEN-09` `no_results`, `SEN-10` custom perturbation axis |
+| `LIT` | `litwebreview` | `LIT-00` `skipped`, `LIT-01` `answer_comparability`, `LIT-02` `source_coverage`, `LIT-03` `quantitative_concordance`, `LIT-04` `qualitative_consensus`, `LIT-05` `validation_triangulation`, `LIT-06` `contradiction_flag`, `LIT-07` `source_verification` |
+
+### 11.2 Bundled ESA Earth Virtual Expert MCP Server (`mcp_servers/geostars-eve/`)
+
+Standalone local containerized `stdio` MCP server (`geostars-mcp-geostars-eve:latest`, extending `geostars-core:base` with `httpx>=0.27`, `network = "bridge"`, zero GEE references) exposing the production **ESA Earth Virtual Expert (EVE) API (`v1.9+`)** at `https://eve-chat.chat/api`:
+
+- **Credential Resolution (`config.py`)**: Explicit arg -> `EVE_API_KEY` / `EVE_BASE_URL` env vars -> persistent global file `~/.config/eve/credentials.json` (mounted read-only at `/root/.config/eve:ro`) -> default `https://eve-chat.chat/api`. Authenticates via `Authorization: Bearer eve_...` (no legacy `/login` or JWT refresh).
+- **Exposed MCP Tools (`server.py` / `logic.py` / `client.py`)**:
+  - `check_eve_health(base_url=None)` — unauthenticated `GET /health`.
+  - `check_eve_account()` — authenticated `GET /users/me` + `GET /users/me/token-usage` (email, plan, monthly token budget).
+  - `list_eve_collections(base_url=None)` — unauthenticated `GET /collections/public` (`ESA EO Knowledge Base`, `EVE open access`, `Wiley AI Gateway`, `Wikipedia EO`).
+  - `retrieve_eve_passages(query, collections=None, k=5, score_threshold=0.6, year=None)` — direct EO RAG passage retrieval (`POST /retrieve`) without LLM generation.
+  - `query_eve(question, collections=None, k=5, temperature=0.0, llm_type=None, score_threshold=0.6)` — creates a temporary conversation, streams SSE via the forward-compatible `POST /conversations/{id}/stream-generate-agentic` endpoint (or `/generate-agentic` when `stream=False`) with `public_mcp_servers=["eve_retrieval"]` and `public_collections` (replacing EVE's deprecated `/stream_messages` route), preserves `trace`, `trace_id`, `citations`, `sources_retrieved` -> `sources`, `usage`, `artifact_ids`, and `latencies` from the `final` event via shared `_collect_agentic_stream()`, and deletes the conversation in `finally`.
+  - `list_eve_mcp_servers()` — lists ESA/community MCP tool servers hosted inside EVE (`GET /mcp-servers`).
+  - `query_eve_agentic(question, mcp_servers=None, collections=None, skills=None, temperature=0.1, max_new_tokens=8192, llm_type=None, agent=None)` — streams EVE's agentic pipeline (`POST /conversations/{id}/stream-generate-agentic`) via shared `_collect_agentic_stream()`, preserving `tool_calls`, `tool_results`, `sources`, `trace`, `trace_id`, `citations`, `usage`, `artifact_ids`, and `latencies`, with automatic temporary conversation cleanup.
 
 ---
 
 ## 12. Bundled Skill: `geostars-validation` (`skills/geostars-validation/`)
 
-Docker-encapsulated `agentskills.io` skill (`geostars-skill-geostars-validation:latest`, `network = "none"`, `mount_cwd = true`, zero extra pip dependencies beyond `geostars-core:base`) orchestrating all 7 `geostars-*` MCP servers in strict sequential order (`1 -> 7`) with **non-branching independent execution** (all steps run independently; steps requiring runnable GEE code such as Step 7 `sensitivity` are skipped cleanly only when satisfactory runnable code is unavailable).
+Docker-encapsulated `agentskills.io` skill (`geostars-skill-geostars-validation:latest`, `network = "none"`, `mount_cwd = true`, zero extra pip dependencies beyond `geostars-core:base`) orchestrating all 8 validation steps in strict sequential order (`1 -> 8`: Steps 1–7 via the seven `geostars-*` MCP servers plus Step 8 via the `geostars-litwebreview` skill) with **non-branching independent execution** (all steps run independently; steps requiring runnable GEE code such as Step 7 `sensitivity` or network access such as Step 8 `litwebreview` are skipped cleanly only when required prerequisites are unavailable).
 
-### 12.1 Live-Updating HTML Report CLI (`./scripts/valreport`)
+### 12.1 Live-Updating Validation Dashboard CLI (`./scripts/valreport`)
 
-Maintains `<output-dir>/validation_state.json` and atomically writes (`tempfile` + `os.chmod(..., 0o644)` + `os.replace`) a self-contained, XSS-safe dashboard at `<output-dir>/validation_report.html`:
+Maintains `<output-dir>/validation_state.json` and atomically writes (`tempfile` + `os.chmod(..., 0o644)` + `os.replace`) a cohesive three-page HTML output bundle (`validation_report.html`, `question_report.html`, and `index.html`) sharing a unified warm cartographic editorial visual language (`#f6f4ef` cartographic grid canvas, `Instrument Serif` + `DM Sans` + `JetBrains Mono`, sticky `.ve-nav` sidebar rail with scroll-spy, `.hero-banner` / `.hero` top accent border, left-accent KPI cards, tabular `#f1ede4` tables, `#16202a` dark code blocks, and 3-way cross-link navigation):
 
-- **While running**: injects `<meta http-equiv="refresh" content="3">` (configurable), pulsing live step pill, progress bar, and step-by-step cards updating immediately as each step starts and finishes so the user can open the local `file://` URL in any browser and observe live progress.
-- **On `finalize`**: removes `<meta http-equiv="refresh">`, writes canonical `validation_result.json`, and displays the final verdict banner (`PASS` / `WARN` / `FAIL` / `SKIP`), severity counts, original vs. corrected Mermaid DAG comparison, correction timeline, per-step specialized tables (STAC/availability, 3-way `REP-02..06` truth table, sensitivity delta/CV tolerance bars), filterable consolidated findings table, and collapsible raw JSON.
-- **Subcommands**: `init` (supports `--record-file` to ingest `gee-analysis` `QuestionRecordModel` JSON directly), `start-step`, `record-correction`, `finish-step`, `skip-step`, `finalize`, `render`.
+- **While running**: injects `<meta http-equiv="refresh" content="3">` (configurable) into both `validation_report.html` and `index.html`, pulsing live step pill, progress bar, and step-by-step cards updating immediately as each step starts and finishes so the user can open either local `file://` URL in any browser and observe live progress.
+- **On `finalize`**: removes `<meta http-equiv="refresh">`, writes canonical `validation_result.json`, displays the final verdict banner (`PASS` / `WARN` / `FAIL` / `SKIP`), severity counts, original vs. corrected Mermaid DAG comparison, correction timeline, per-step specialized panels (STAC/availability, 3-way `REP-02..06` truth table, sensitivity delta/CV tolerance bars, and Step 8 Literature & Web Review synthesis + quantitative comparison table + Steps 1–7 triangulation table + verified clickable external sources table), filterable consolidated findings table (with canonical `Code` column), and collapsible raw JSON. By default, `finalize` also generates `question_report.html` (overridable via `--question-report <path>` or disabled via `--no-question-report`) and finishes last by generating `<index-root>/index.html` at the top level of the question output folder (overridable via `--index-root <dir>` / `--index-output <path>` or disabled via `--no-index`), recording `question_report_href`, `index_href`, and portable `index_root_rel` on `LiveValidationState` for 3-way navigation.
+- **Subcommands**: `init` (supports `--record-file` to ingest `gee-analysis` `QuestionRecordModel` JSON and `--index-root` with automatic parent promotion when `--output-dir` is a validation subfolder such as `validation_out`), `start-step`, `record-correction`, `finish-step`, `skip-step`, `finalize` (accepts `--narrative-file`, `--sensitivity-sweep-file`, `--question-report`, `--no-question-report`, `--index-root`, `--index-output`, `--no-index`), `build-question-report` (standalone regeneration/custom-path export that updates `validation_report.html` and `<index-root>/index.html`), `build-index` (standalone recursive folder scanner & `index.html` builder auto-discovering `validation_state.json` and `question_brief.json` at root or inside `validation_out/`), and `render`. All container-created directories and files align UID/GID to the host bind-mount owner (when running as root in Docker) with `0o644` file mode.
+
+### 12.2 Question-Specific Scientific Report (`question_report.html`)
+
+Alongside the diagnostic audit dashboard, `geostars-validation` generates a reader-facing, question-specific scientific monograph (`question_models.py`, `question_renderer.py`, documented in `references/question_brief_schema.md`):
+
+- **Hybrid Deterministic Renderer + Optional `QuestionBrief` JSON**:
+  - `question_models.py` defines Pydantic v2 models (`KPIItem`, `ChartDataset`, `ChartSpec`, `BreakdownTable`, `MethodologyNote`, `CaveatItem`, `ArtifactItem`, `QuestionBrief`) plus `load_question_brief()` and `load_sensitivity_sweep()`.
+  - The host coding agent may supply a structured `question_brief.json` via `--narrative-file` with executive prose, hero KPI cards, custom charts/tables, methodology notes, scientific caveats (with `interpretation` callouts and canonical `check_ids`), and workspace artifacts.
+  - When `--narrative-file` is omitted (or partially populated), `render_question_report_html()` deterministically auto-derives KPI cards from `<RESULT>` XML / extracted numeric items, narrative summary from the candidate answer, caveats from all `CRITICAL`/`WARNING` validation findings, and sensitivity charts from recorded Step 7 metadata and/or `gee-analysis` `sensitivity_results.json`.
+- **Visual & Interactive Features**:
+  - Warm cartographic editorial styling with sticky sidebar TOC and scroll-spy, hero KPI strip, answer/methodology narrative cards, interactive **Chart.js v4** sensitivity sweep charts (`gee-analysis` `sensitivity_results.json` multi-parameter curves + summary table + optional `sensitivity_plot.png` embed) and Step 7 `geostars-sensitivity` charts (baseline-vs-perturbed grouped bars + relative-drift-vs-tolerance bars + perturbation table), structured caveat cards with canonical `XXX-NN` badges (auto-merging any uncited `CRITICAL`/`WARNING` findings), 8-step validation scorecard with an **External Literature & Web Evidence** summary card (Step 8 consensus verdict, synthesis, and clickable citations), zoomable/pannable/fullscreen **Mermaid v11** workflow DAG, collapsible dark code viewer, workspace artifact cards, and 3-way sidebar links to `validation_report.html` and `index.html`.
+  - All HTML text is escaped with `html.escape()`; Chart.js specifications are embedded in `<script type="application/json" id="geostars-chart-data">` with `</` escaped to `<\/` to eliminate XSS injection; files are written atomically with `0o644` permissions (`write_question_report_html()`).
+
+### 12.3 Top-Level Question Folder Asset Index (`index.html`)
+
+Implemented in `index_renderer.py` (`AssetEntry`, `scan_output_directory()`, `render_index_html()`, `write_index_html()`):
+
+- **Top-Level Placement & Complete Recursive Discovery**: Placed at `<index-root>/index.html` (top level of the question output folder, automatically promoted from validation subfolders like `validation_out/`, `validation/`, `val_out/`, or `validation_results/` when `--index-root` is omitted). Recursively scans `<index-root>` and all nested subdirectories (skipping only `index.html` itself, hidden dotfiles/dot-dirs, `__pycache__`, and `.pyc`/`.pyo`) so 100% of generated files (`.json`, `.md`, `.html`, `.py`, `.txt`, `.log`, `.mmd`, `.png`, `.csv`, `.geojson`, extensionless files, and arbitrary extensions) are cataloged into seven structured categories (`reports`, `validation_data`, `media`, `diagrams_docs`, `code`, `geospatial_data`, `other`).
+- **Deterministic Role & Description Enrichment**: Combines `QuestionBrief.artifacts` descriptions (resolved relative to both `state_dir` and `index_root`), well-known GeoSTARS filenames (including `litwebreview_context.json`, `litwebreview_evidence.json`, and `litwebreview_report.md`), and bounded safe sniffing across JSON schemas + generic JSON key/length summaries, Markdown `# Heading`s, HTML `<title>` tags, Python module docstrings (via AST), and plain-text/log previews.
+- **Editorial Offline UI**: Matches `question_report.html` and `validation_report.html` with zero external JS CDN dependencies — includes a sticky sidebar nav, summary KPI cards, Featured Quick-Access cards (`question_report.html`, `validation_report.html`, interactive `*_map.html`, `validation_result.json`), vanilla-JS category filter pills and instant filename/role/description search, collapsible inline previews for image assets (`.png`/`.jpg`/`.svg`/`.webp`), collapsible directory tree, optional external-reference callout, strict `html.escape` + `urllib.parse.quote` XSS safety, and atomic `0o644` writes.
 
 ---
 
-## 13. Verification & Development Commands
+## 13. Bundled Skill: `geostars-litwebreview` (`skills/geostars-litwebreview/`)
+
+Docker-encapsulated `agentskills.io` skill (`geostars-skill-geostars-litwebreview:latest`, extending `geostars-core:base` with `requests>=2.31`, `network = "bridge"`, `mount_cwd = true`, zero internal LLM SDKs or API keys) implementing **Step 8 (`litwebreview`)** of the GeoSTARS EO validation pipeline — usable both inside `geostars-validation` and standalone.
+
+### 13.1 Hybrid Search & Triangulation Architecture
+
+- **Scholarly Literature Search (Containerized, Keyless)**: `./scripts/litreview search` queries three free, keyless academic APIs directly from inside the container (`search_clients.py`):
+  - **OpenAlex** (`https://api.openalex.org/works`) — peer-reviewed journal articles, proceedings, DOIs, citation counts, inverted-index abstract reconstruction.
+  - **arXiv** (`https://export.arxiv.org/api/query`, Atom XML parsed with stdlib `xml.etree.ElementTree`) — Earth observation, remote sensing, climate, and geospatial preprints.
+  - **CrossRef** (`https://api.crossref.org/works`) — publisher DOI metadata, journal titles, publication years, and abstracts.
+  - Includes DOI normalization, cross-backend deduplication (merging OpenAlex/CrossRef/arXiv overlaps by normalized DOI, arXiv ID, URL, or title), domain/venue authority classification (`tier1_authoritative`, `tier2_scientific_preprint`, `tier3_news_report`, `tier4_general_web`), and isolated per-backend failure handling so one unreachable endpoint never aborts the review.
+- **Broad Live Web Search, Comparability Classification & Triangulation (Host Coding Agent)**: The host coding agent supplements container scholarly results with live web searches covering **government & space agencies** (NASA, ESA, Copernicus EMS/C3S, NOAA, USGS, WMO, national meteorological/hydrological agencies), **scientific community reports** (IPCC, WGMS, ReliefWeb, Global Forest Watch, NGOs), **reputable news**, and any other relevant web source. Every retrieved source and metric comparison is explicitly classified by `comparability` (`direct_comparable`, `partially_comparable`, `contextual_only`, `not_comparable`), `mismatch_dimensions` (`spatial_extent`, `temporal_span`, `metric_definition`, `sensor_methodology`, `no_direct_answer`), and `comparability_notes`, then cross-referenced alongside Steps 1–7 outcomes and caveats into `litwebreview_evidence.json`.
+
+- **Optional Opt-In ESA EVE Source (Disabled by Default)**: `geostars-litwebreview` documents `geostars-eve` (`retrieve_eve_passages` / `query_eve` across `ESA EO Knowledge Base`, `EVE open access`, and `Wiley AI Gateway`) as an optional source that is **disabled by default** (`optional_sources.geostars_eve.default_enabled = false`) and must only be consulted when the user explicitly requests ESA EVE (or passes `--include-eve` to `./scripts/litreview prepare`).
+
+### 13.2 Container CLI (`./scripts/litreview`) & Deterministic Scoring (`LIT-00..07`)
+
+All subcommands emit JSON to `stdout`, write host-UID-aligned `0o644` artifacts atomically, and log strictly to `stderr`:
+
+- `prepare` (`--state` / `--validation-result` / `--question` + `--answer-file`, `--include-eve` [default `False`], `--output`): Consolidates the EO question, extracted `<RESULT>` / numeric candidate metrics, Steps 1–7 statuses, `CRITICAL`/`WARNING` caveats, suggested queries, `optional_sources.geostars_eve` opt-in state, and `comparability_guidelines` into `litwebreview_context.json`.
+- `search` (`--query`, `--sources openalex,arxiv,crossref`, `--max-results`, `--from-year`, `--output`): Executes keyless scholarly queries across requested backends and writes normalized, deduplicated candidate `ExternalSource` records.
+- `evaluate` (`--evidence-file`, `--state`, `--tolerance`, `--output`, `--markdown-output`, `--unavailable-reason`): Validates `LitWebReviewInput` (`models.py`) and computes a canonical `ComponentResult(component="litwebreview")` (`evaluator.py`) carrying canonical check IDs:
+  - `LIT-00` (`skipped`): clean skip when `--unavailable-reason` is passed.
+  - `LIT-01` (`answer_comparability`): explicitly assesses whether retrieved sources provide a `direct_comparable` answer vs. only `partially_comparable`, `contextual_only`, `not_comparable`, or `unclassified` items, tracking `mismatch_dimensions` (`spatial_extent`, `temporal_span`, `metric_definition`, `sensor_methodology`, `no_direct_answer`). Emits `PASS` (`INFO`) with exact breakdown when >= 1 `direct_comparable` source exists, and `WARN` (`WARNING`) when no source directly answers the question.
+  - `LIT-02` (`source_coverage`): verifies source breadth across categories and high-authority tiers (`PASS` with >= 2 unique sources including >= 1 `tier1_authoritative`/`tier2_scientific_preprint`; `WARN` for 0 sources or narrow coverage).
+  - `LIT-03` (`quantitative_concordance`): scores candidate vs. external values/ranges (`consistent`, `partially_consistent`, `divergent`, `contradictory`, `uncomparable`) with comparability safeguards: `not_comparable`/`contextual_only` references are scored `uncomparable` (emitting `WARN` when no comparable reference exists for that metric, or `INFO` when a comparable reference already exists) and never trigger false numeric failures; auto-classified divergence on `partially_comparable` references (or references with declared `mismatch_dimensions`) is capped at `divergent` (`WARN`) rather than `contradictory` (`FAIL`).
+  - `LIT-04` (`qualitative_consensus`): maps `consensus_verdict` (`strongly_supported`/`broadly_consistent` -> `PASS`; `partially_consistent`/`inconclusive`/`divergent` -> `WARN`; `contradicted` -> `FAIL`). Auto-derived verdicts are bounded by `LIT-01` comparability: contextual/non-comparable-only evidence resolves to `inconclusive`; partially-comparable-only evidence is capped at `partially_consistent`; `strongly_supported` requires >= 1 `direct_comparable` source alongside >= 3 total sources and a `tier1_authoritative` source.
+  - `LIT-05` (`validation_triangulation`): reconciles external evidence (including contextual/partially comparable studies) against Steps 1–7 flags/caveats (`confirms`, `explains_caveat`, `qualifies`, `contradicts`, `contextualizes`).
+  - `LIT-06` (`contradiction_flag`): surfaces explicit contradictions against comparable authoritative evidence (`CRITICAL` -> `FAIL`, `WARNING` -> `WARN`).
+  - `LIT-07` (`source_verification`): validates URL (`http(s)`), DOI, and arXiv ID integrity (`PASS`/`WARN`), and serves as the fallback code for custom `additional_findings`.
+  - Optionally renders a standalone Markdown dossier (`litwebreview_report.md`, including comparability summary & per-source comparability/mismatch tags) automatically indexed in `<question-dir>/index.html`.
+
+---
+
+## 14. Verification & Development Commands
 
 ```bash
 # Run test suite
@@ -469,13 +588,13 @@ python3 -S -c "import sys; sys.path.insert(0, 'src'); import geostars_core.insta
 ./scripts/install.sh --agent claude --scope local --project-dir /path/to/project
 
 # Static analysis (when dev extras are installed)
-ruff check src skills/gee-analysis/src skills/geostars-validation/src mcp_servers tests
+ruff check src skills/gee-analysis/src skills/geostars-validation/src skills/geostars-litwebreview/src mcp_servers tests
 mypy --strict src
 ```
 
 ---
 
-## 14. Version & Change Log
+## 15. Version & Change Log
 
 | Version | Date | Summary of Changes |
 | :--- | :--- | :--- |
@@ -485,3 +604,13 @@ mypy --strict src
 | `0.3.1` | 2026-12-08 | Added `~/.config/gcloud:/root/.config/gcloud:ro` as an optional mount in `skills/gee-analysis/container.toml` and updated `gee_analysis.auth.initialize_gee()` to cleanly handle `authorized_user` Application Default Credentials (ADC) JSON files and `quota_project_id` fallback alongside service-account keys. |
 | `0.4.0` | 2026-12-08 | Extended `geostars_core.validation` with shared pipeline validation models (`Severity`, `ValidationFinding`, `ComponentResult`, `GroundTruth`, `CorrectionEvent`, `ValidationPipelineResult`, `ValidationStatus.rank`), lenient Mermaid DAG parser (`parse_validation_mermaid`), and `<RESULT>` XML + regex numerical extractor; added `MCPServerLike` typing protocol in `geostars_core.mcp`; refactored the 7-step EO validation workflow (+ Step 8 safe-AST arithmetic verification) from `rramosp/xx` into seven zero-LLM local containerized MCP servers under `mcp_servers/` (`geostars-integrity`, `geostars-sanity`, `geostars-compatibility`, `geostars-formulas`, `geostars-replication`, `geostars-factuality`, `geostars-sensitivity`); added the `geostars-validation` containerized `agentskills.io` skill (`skills/geostars-validation/`) executing all 7 steps independently in order and generating an atomically updated (`0o644`), auto-refreshing HTML progress report via `./scripts/valreport`. |
 | `0.4.1` | 2026-12-08 | Added OpenCode (`opencode`) as a supported coding-agent preset in `geostars_core.installer` (`~/.config/opencode/skills` & `~/.config/opencode/opencode.json` globally; `<project>/.opencode/skills` & `<project>/opencode.json` locally) with native OpenCode MCP JSON entry formatting (`MCPConfigFormat.OPENCODE_JSON`: `"mcp"` key, `"$schema"`, `"type": "local"`, `"command": ["docker", ...]`, `"enabled": true`). |
+| `0.5.0` | 2026-12-09 | Adopted a complete canonical `XXX-NN` check-ID taxonomy (`geostars_core.validation.check_catalog`: `INT-00..08`, `SAN-00..05`, `CMP-00..05`, `FRM-00..04`, `MTH-01..02`, `REP-00..10`, `FAC-00..03`, `SEN-00..10`), preserving all original `rramosp/xx` codes (`INT-07`, `SAN-01`, `REP-02..06`, `FAC-01..02`); added auto-resolved `check_id` field to `ValidationFinding`, wired explicit codes across all 7 `geostars-*` MCP servers and review rubrics, added a `Code` column to `validation_report.html` findings tables, and added unit tests enforcing 100% check-ID coverage. |
+| `0.6.0` | 2026-12-09 | Extended `skills/geostars-validation/` to generate a companion question-specific editorial HTML report (`question_report.html`) alongside `validation_report.html`: added Pydantic v2 `QuestionBrief` schemas (`question_models.py`), `references/question_brief_schema.md`, and deterministic HTML monograph renderer (`question_renderer.py`) featuring warm cartographic styling, sticky sidebar TOC, hero KPI cards, interactive Chart.js v4 sensitivity graphs (supporting both `gee-analysis` `sensitivity_results.json` sweeps and Step 7 `geostars-sensitivity` perturbations), auto-merged `CRITICAL`/`WARNING` caveats with canonical `XXX-NN` badges, 7-step scorecard, zoom/pan/fullscreen Mermaid v11 DAG, XSS-safe JSON chart payloads, and atomic `0o644` writes; added `question_report_href` bidirectional cross-linking between `validation_report.html` and `question_report.html`; extended `./scripts/valreport finalize` with `--narrative-file`, `--sensitivity-sweep-file`, `--question-report`, and `--no-question-report` plus standalone `build-question-report` subcommand; updated `SKILL.md`, `references/report_cli.md`, and unit tests. |
+| `0.6.1` | 2026-12-09 | Fixed headless GEE credential/project mismatch in `mcp_servers/geostars-sanity/src/geostars_sanity_mcp/gee_client.py` and `skills/gee-analysis/src/gee_analysis/auth.py` that caused `SAN-05` `serviceUsageConsumer` permission errors when `~/.config/earthengine/credentials` and `~/.config/gcloud/application_default_credentials.json` referenced different projects: Level 3 default initialization now resolves project in `earthengine-api` precedence order (`GEE_PROJECT`/`EARTHENGINE_PROJECT` -> `~/.config/earthengine/credentials["project"]` -> `~/.config/gcloud/application_default_credentials.json["quota_project_id"]`), and explicit `authorized_user` key files (`GOOGLE_APPLICATION_CREDENTIALS` / `GEE_PRIVATE_KEY_PATH`) always load credentials directly via `google.auth.load_credentials_from_file` so persistent Earth Engine credentials never hijack explicit ADC files; added unit tests covering precedence and rebuilt both Docker images. |
+| `0.7.0` | 2026-12-09 | Added a structured, auto-updating output-folder asset catalog (`index.html`) to `skills/geostars-validation/` (`index_renderer.py`: recursive `scan_output_directory`, 7-category classification, safe JSON/brief description enrichment, featured quick-launch cards, offline vanilla-JS category filter & search, inline image previews, collapsible directory tree, atomic `0o644` writes) and unified `validation_report.html` (`renderer.py`) to match `question_report.html`'s warm cartographic editorial styling (`#f6f4ef` grid canvas, `Instrument Serif` / `DM Sans` / `JetBrains Mono`, sticky `.ve-nav` sidebar, left-accent KPI cards, dark code viewer) with 3-way cross-links (`index.html` <-> `validation_report.html` <-> `question_report.html`); wired `index.html` creation/refresh across all `valreport` commands (writing `index.html` last on `finalize`, with `--index-output`/`--no-index`) plus standalone `valreport build-index`; updated `SKILL.md`, `references/report_cli.md`, unit tests, and rebuilt `geostars-skill-geostars-validation:latest`. |
+| `0.7.1` | 2026-12-09 | Promoted `index.html` to the **top level of the question output folder** (e.g. `<question-dir>/index.html` rather than `<question-dir>/validation_out/index.html`): added portable `index_root_rel` on `LiveValidationState`, `--index-root` flag on `valreport init`/`finalize` with automatic parent promotion for validation subfolders (`validation_out`, `validation`, `val_out`, `validation_results`), `state_dir`-aware resolution in `index_renderer.py`, and auto-discovery of `validation_out/validation_state.json` & `question_brief.json` in `build-index`; expanded comprehensive file indexing (including `.json`, `.md`, `.html`, `.py`, `.txt`, `.log`, extensionless, and arbitrary files) with safe sniffing for generic JSON keys, Markdown headings, HTML `<title>` tags, Python AST docstrings, and text previews; aligned ownership of Docker-created directories and files (`ensure_host_writable_dir` + `atomic_write_text`) to the host bind-mount UID/GID; updated `SKILL.md`, `references/report_cli.md`, tests, and rebuilt `geostars-skill-geostars-validation:latest`. |
+| `0.8.0` | 2026-12-09 | Added **Step 8 (`litwebreview`)** to the GeoSTARS EO validation pipeline as a Docker-encapsulated `agentskills.io` skill (`skills/geostars-litwebreview/`, image `geostars-skill-geostars-litwebreview:latest`, `network = "bridge"`, `./scripts/litreview` with `prepare`, `search`, and `evaluate` subcommands, zero internal LLM SDKs or API keys): extended `VALIDATION_STEP_ORDER` to 8 steps and added canonical `LIT-00..06` checks (`source_coverage`, `quantitative_concordance`, `qualitative_consensus`, `validation_triangulation`, `contradiction_flag`, `source_verification`) to `geostars_core.validation.check_catalog`; implemented keyless OpenAlex, arXiv Atom XML, and CrossRef scholarly API clients with DOI normalization, domain authority classification, and deduplication paired with host-agent live web search across government/space agencies, scientific community reports, reputable news, and general web sources; integrated Step 8 into `skills/geostars-validation/` (`state.py`, specialized Literature & Web Review panels in `validation_report.html`, 8-step scorecard + External Literature & Web Evidence summary card in `question_report.html`, `litwebreview_*` artifact sniffing in `index.html`, and updated `SKILL.md` / `references/`), clarified Step 4 inline arithmetic (`MTH-01..02`) naming, added `tests/unit/test_geostars_litwebreview_skill.py`, and rebuilt all container images. |
+| `0.8.1` | 2026-12-09 | Added explicit direct-answer comparability check **`LIT-01` (`answer_comparability`)** to `geostars-litwebreview` and renumbered former `LIT-01..LIT-06` to **`LIT-02..LIT-07`** (`LIT-02` `source_coverage`, `LIT-03` `quantitative_concordance`, `LIT-04` `qualitative_consensus`, `LIT-05` `validation_triangulation`, `LIT-06` `contradiction_flag`, `LIT-07` `source_verification`) in `geostars_core.validation.check_catalog`; added `ComparabilityLevel` (`direct_comparable`, `partially_comparable`, `contextual_only`, `not_comparable`), `MismatchDimension` (`spatial_extent`, `temporal_span`, `metric_definition`, `sensor_methodology`, `no_direct_answer`), and `comparability_notes` to `ExternalSource` / `MetricComparison` plus `comparability_assessment` on `LitWebReviewInput`; wired comparability safeguards into `LIT-03` (explicit findings for `uncomparable` references without false numeric failures; capping auto-classified divergence on `partially_comparable` references at `WARN`) and `LIT-04` (bounding auto-derived `consensus_verdict` to `inconclusive` for contextual/non-comparable-only sources and `partially_consistent` for partially-comparable-only sources); updated `validation_report.html`, `question_report.html` (also fixing sidebar `across {len(steps)} steps.`), `litwebreview_report.md`, skill docs, unit tests, and rebuilt all Docker images. |
+| `0.9.0` | 2026-12-09 | Extended `scripts/install.sh` (`geostars_core.installer.gee_setup`, 100% Python 3.11+ stdlib-only) with automatic Google Earth Engine access verification and an interactive step-by-step credential setup wizard: runs after Docker image builds and before MCP config generation (unless `--skip-gee-check` or `--list`), inspects all host credential locations in container precedence order, executes a live containerized `ee.Number(1).getInfo()` probe (`geostars-skill-gee-analysis:latest` / `geostars-mcp-geostars-sanity:latest`), informs the user and prints redacted active credentials when access works, or offers guided setup explaining how to obtain credentials, prompting one by one for each field across **Earth Engine User OAuth** (`~/.config/earthengine/credentials`), **GCP Service Account Key** (`~/.config/earthengine/service_account.json`), or **Google Cloud ADC** (`~/.config/gcloud/application_default_credentials.json`), asking for explicit confirmation before atomically writing the `0600` global user file, and re-verifying live GEE access; added Level 2.5 `~/.config/earthengine/service_account.json` loading in `skills/gee-analysis/src/gee_analysis/auth.py` and `mcp_servers/geostars-sanity/src/geostars_sanity_mcp/gee_client.py`; added `tests/unit/test_gee_installer_setup.py`, expanded `tests/integration/test_install_flow.py`, and rebuilt all Docker images. |
+| `0.10.0` | 2026-12-10 | Added clean standalone **ESA Earth Virtual Expert (`geostars-eve`)** local containerized MCP server (`mcp_servers/geostars-eve/`, image `geostars-mcp-geostars-eve:latest`, `network = "bridge"`, zero GEE references) built for the live production **EVE `v1.9+` API** (`https://eve-chat.chat/api` with Bearer `EVE_API_KEY` / persistent `~/.config/eve/credentials.json` auth, replacing the retired `api.eve-chat.chat` `/login` flow and defunct submodule from `rramosp/xx/lib/eve-mcp`): exposes 7 async tools (`check_eve_health`, `check_eve_account`, `list_eve_collections`, `retrieve_eve_passages`, `query_eve`, `list_eve_mcp_servers`, `query_eve_agentic`) with automatic temporary conversation cleanup; added stdlib-only `geostars_core.installer.eve_setup` (live `/users/me` + `/users/me/token-usage` probe, redacted display, interactive `~/.config/eve/credentials.json` `0600` setup wizard, `--skip-eve-check`) wired into `scripts/install.sh` before MCP config generation; integrated `geostars-eve` as an optional, opt-in-only source (explicitly **disabled by default** unless `--include-eve` / explicit user request) in `skills/geostars-litwebreview/`; added `tests/unit/test_eve_mcp_server.py`, expanded `tests/integration/test_install_flow.py`, and verified live Docker execution against `https://eve-chat.chat/api`. |
+| `0.10.1` | 2026-12-10 | Migrated `query_eve` (`query_eve_rag`) in `mcp_servers/geostars-eve/` off EVE's deprecated `/conversations/{id}/stream_messages` endpoint onto the forward-compatible `POST /conversations/{id}/stream-generate-agentic` (and `/generate-agentic` when `stream=False`) with `public_mcp_servers=["eve_retrieval"]` (`DEFAULT_RAG_MCP_SERVERS`) alongside `public_collections`; extracted shared `_collect_agentic_stream()` so both `query_eve` and `query_eve_agentic` preserve `trace`, `trace_id`, `citations`, `sources_retrieved` (populating `sources` when standalone `source` SSE frames are absent), `usage`, `artifact_ids`, and `latencies` from the `final` SSE event; updated `tests/unit/test_eve_mcp_server.py`, rebuilt `geostars-mcp-geostars-eve:latest`, and verified live against production `https://eve-chat.chat/api`. |

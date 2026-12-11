@@ -30,21 +30,25 @@ _STATUS_MAP: dict[Severity, ValidationStatus] = {
 
 COMPATIBILITY_CRITERIA: tuple[dict[str, str], ...] = (
     {
+        "check_id": "CMP-01",
         "check": "dataset_appropriateness",
         "criterion": "Are the chosen Earth Observation datasets scientifically appropriate "
         "(sensor, spatial resolution, spectral bands, temporal coverage) for the question?",
     },
     {
+        "check_id": "CMP-02",
         "check": "operation_ordering",
         "criterion": "Are the processing operations in the graph logically ordered "
         "(e.g., filtering/cloud-masking/scaling before compositing and zonal reduction)?",
     },
     {
+        "check_id": "CMP-03",
         "check": "missing_steps",
         "criterion": "Are required EO preprocessing steps missing (e.g., cloud masking, "
         "radiometric scaling, AOI clipping, projection/CRS alignment, unit conversion)?",
     },
     {
+        "check_id": "CMP-04",
         "check": "domain_concerns",
         "criterion": "Are there domain-specific concerns (wrong spectral bands, resolution "
         "mismatch between fused datasets, temporal mismatch, or inappropriate reducer)?",
@@ -66,16 +70,17 @@ for scientific coherence.
 {metadata_section}
 {hints_section}
 **Evaluate the pipeline against these four criteria:**
-1. **dataset_appropriateness**: Are the datasets scientifically appropriate for the question?
-2. **operation_ordering**: Are the operations in the graph logically ordered?
-3. **missing_steps**: Are there missing steps required for a scientifically valid answer?
-4. **domain_concerns**: Are there domain-specific concerns (wrong bands, resolution mismatch,
-   temporal mismatch, inappropriate reducer)?
+1. **`CMP-01` (`dataset_appropriateness`)**: Are the datasets scientifically appropriate?
+2. **`CMP-02` (`operation_ordering`)**: Are the operations in the graph logically ordered?
+3. **`CMP-03` (`missing_steps`)**: Are there missing steps required for a valid answer?
+4. **`CMP-04` (`domain_concerns`)**: Are there domain-specific concerns (wrong bands,
+   resolution mismatch, temporal mismatch, inappropriate reducer)?
 
 Submit your findings to `evaluate_compatibility` as a JSON list of objects:
 ```json
 [
   {{
+    "check_id": "CMP-01" | "CMP-02" | "CMP-03" | "CMP-04" | "CMP-05",
     "check": "<short_name>",
     "severity": "info" | "warning" | "critical",
     "message": "<concise explanation>"
@@ -142,12 +147,14 @@ def evaluate_compatibility_findings(
         severity = _SEVERITY_MAP.get(raw_sev, Severity.INFO)
         status = _STATUS_MAP[severity]
         check_name = str(item.get("check") or item.get("check_name") or "llm_assessment").strip()
+        explicit_id = str(item.get("check_id") or "").strip()
         message = str(item.get("message", "")).strip()
         raw_details = item.get("details")
         details = raw_details if isinstance(raw_details, dict) else None
         validated.append(
             ValidationFinding(
                 component="compatibility",
+                check_id=explicit_id,
                 check_name=check_name or "llm_assessment",
                 status=status,
                 severity=severity,
@@ -160,6 +167,7 @@ def evaluate_compatibility_findings(
         validated.append(
             ValidationFinding(
                 component="compatibility",
+                check_id="CMP-05",
                 check_name="llm_assessment",
                 status=ValidationStatus.PASS,
                 severity=Severity.INFO,

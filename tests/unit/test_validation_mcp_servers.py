@@ -29,7 +29,12 @@ from geostars_compatibility_mcp.logic import (  # noqa: E402
     prepare_compatibility_review,
 )
 from geostars_compatibility_mcp.server import server as compatibility_server  # noqa: E402
-from geostars_core.validation import Severity, ValidationStatus  # noqa: E402
+from geostars_core.validation import (  # noqa: E402
+    CHECK_CATALOG,
+    CHECK_ID_PATTERN,
+    Severity,
+    ValidationStatus,
+)
 from geostars_factuality_mcp.logic import (  # noqa: E402
     evaluate_factuality_findings,
     prepare_factuality_review,
@@ -53,6 +58,10 @@ from geostars_replication_mcp.logic import (  # noqa: E402
     prepare_replication_brief,
 )
 from geostars_replication_mcp.server import server as replication_server  # noqa: E402
+from geostars_sanity_mcp.gee_client import (  # noqa: E402
+    initialize_gee_headless,
+    reset_gee_init_state,
+)
 from geostars_sanity_mcp.logic import (  # noqa: E402
     prepare_sanity_extraction,
     verify_sanity_references,
@@ -195,6 +204,68 @@ def test_sanity_scope_stac_bands_and_availability() -> None:
         check_availability=False,
     )
     assert missing_ds.status == ValidationStatus.FAIL
+
+
+def test_sanity_gee_project_precedence_prefers_earthengine_over_gcloud_adc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """~/.config/earthengine/credentials['project'] must take priority over gcloud ADC."""
+
+    class _FakeEE:
+        def __init__(self) -> None:
+            self.projects: list[str] = []
+
+        def Initialize(self, *args: Any, project: str | None = None) -> None:
+            if project is not None:
+                self.projects.append(project)
+
+    fake_home = tmp_path / "home"
+    ee_dir = fake_home / ".config" / "earthengine"
+    gcloud_dir = fake_home / ".config" / "gcloud"
+    ee_dir.mkdir(parents=True)
+    gcloud_dir.mkdir(parents=True)
+
+    ee_cred = ee_dir / "credentials"
+    ee_cred.write_text(
+        json.dumps({"refresh_token": "tok-ee", "project": 480102689817}),
+        encoding="utf-8",
+    )
+    (gcloud_dir / "application_default_credentials.json").write_text(
+        json.dumps({"type": "authorized_user", "quota_project_id": "other-gcloud-proj"}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    for var in (
+        "GEE_PROJECT",
+        "EARTHENGINE_PROJECT",
+        "GEE_PRIVATE_KEY_PATH",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    reset_gee_init_state()
+    fake_ee = _FakeEE()
+
+    # 1. Both EE credentials and gcloud ADC exist -> EE project wins
+    proj = initialize_gee_headless(ee_module=fake_ee)
+    assert proj == "480102689817"
+    assert fake_ee.projects[-1] == "480102689817"
+
+    # 2. Explicit GEE_PROJECT overrides both files
+    monkeypatch.setenv("GEE_PROJECT", "explicit-proj")
+    proj_env = initialize_gee_headless(ee_module=fake_ee)
+    assert proj_env == "explicit-proj"
+    assert fake_ee.projects[-1] == "explicit-proj"
+    monkeypatch.delenv("GEE_PROJECT", raising=False)
+
+    # 3. Without EE credentials project -> falls back to gcloud ADC quota_project_id
+    ee_cred.unlink()
+    proj_adc = initialize_gee_headless(ee_module=fake_ee)
+    assert proj_adc == "other-gcloud-proj"
+    assert fake_ee.projects[-1] == "other-gcloud-proj"
+    reset_gee_init_state()
 
 
 # ==================================================================
@@ -453,3 +524,28 @@ async def test_all_seven_mcp_servers_expose_and_execute_tools() -> None:
         {"unavailable_reason": "No runnable code available"},
     )
     assert sen_out["status"] == "skip"
+
+    # Verify every finding emitted across all 7 MCP servers carries a registered XXX-NN check_id
+    for comp_out in (int_out, cmp_out, frm_out, rep_out, fac_out, sen_out):
+        assert comp_out["findings"], f"{comp_out['component']} emitted no findings"
+        for finding in comp_out["findings"]:
+            cid = finding["check_id"]
+            assert CHECK_ID_PATTERN.match(cid), f"Invalid check_id {cid!r} in {finding}"
+            assert cid in CHECK_CATALOG, f"Unregistered check_id {cid!r}"
+
+    # Spot-check specific canonical codes across all 7 servers
+    assert {f["check_id"] for f in int_out["findings"]} >= {
+        "INT-01",
+        "INT-02",
+        "INT-03",
+        "INT-04",
+        "INT-05",
+        "INT-06",
+        "INT-07",
+    }
+    assert san_out["in_eo_scope"] is True
+    assert cmp_out["findings"][0]["check_id"] == "CMP-05"
+    assert {"FRM-01", "MTH-01"}.issubset({f["check_id"] for f in frm_out["findings"]})
+    assert {"REP-07", "REP-08"}.issubset({f["check_id"] for f in rep_out["findings"]})
+    assert fac_out["findings"][0]["check_id"] == "FAC-03"
+    assert sen_out["findings"][0]["check_id"] == "SEN-00"

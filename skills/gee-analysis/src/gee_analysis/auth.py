@@ -51,8 +51,11 @@ def initialize_gee(
        ``GOOGLE_APPLICATION_CREDENTIALS``), supporting both ``service_account``
        keys and ``authorized_user`` ADC files.
     3. Mounted default user credentials (``~/.config/earthengine`` or
-       ``~/.config/gcloud`` ADC) paired with ``GEE_PROJECT``,
-       ``EARTHENGINE_PROJECT``, or ``quota_project_id`` from ADC.
+       ``~/.config/gcloud`` ADC), resolving project in the same order as
+       ``earthengine-api``: ``GEE_PROJECT`` / ``EARTHENGINE_PROJECT`` ->
+       ``~/.config/earthengine/credentials`` (``project``) ->
+       ``~/.config/gcloud/application_default_credentials.json``
+       (``quota_project_id``).
     """
     global _INITIALIZED_PROJECT
     if _INITIALIZED_PROJECT is not None and not force:
@@ -90,13 +93,12 @@ def initialize_gee(
         env_key_path = Path(env_key_raw).expanduser()
         if env_key_path.is_file():
             try:
-                is_gac = env_key_raw == os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
                 project = _init_with_key_file(
                     ee,
                     env_key_path,
                     env_sa,
                     env_project,
-                    use_default_adc=(is_gac or ee_module is not None),
+                    use_default_adc=(ee_module is not None),
                 )
                 _INITIALIZED_PROJECT = project
                 return project
@@ -105,12 +107,34 @@ def initialize_gee(
         else:
             logger.warning("Configured GEE credential path does not exist: %s", env_key_path)
 
+    # Level 2.5: persistent global service account file (~/.config/earthengine/service_account.json)
+    persistent_sa_path = Path.home() / ".config" / "earthengine" / "service_account.json"
+    if persistent_sa_path.is_file():
+        try:
+            project = _init_with_key_file(
+                ee,
+                persistent_sa_path,
+                env_sa,
+                env_project,
+                use_default_adc=(ee_module is not None),
+            )
+            _INITIALIZED_PROJECT = project
+            return project
+        except Exception as exc:
+            logger.warning("Persistent GEE service account initialization failed: %s", exc)
+
     # Level 3: default user credentials (~/.config/earthengine or ~/.config/gcloud ADC)
-    resolved_project = env_project or _read_default_adc_quota_project()
+    resolved_project = (
+        env_project
+        or _read_earthengine_credentials_project()
+        or _read_default_adc_quota_project()
+    )
     if not resolved_project:
         raise RuntimeError(
             "Google Earth Engine project ID is required. Set GEE_PROJECT or "
-            "EARTHENGINE_PROJECT (or provide a service-account / gcloud ADC JSON with project ID)."
+            "EARTHENGINE_PROJECT, configure ~/.config/earthengine/credentials "
+            "(`earthengine set_project`), or provide a service-account / gcloud ADC JSON "
+            "with a project ID."
         )
 
     try:
@@ -129,6 +153,23 @@ def initialize_gee(
     return resolved_project
 
 
+def _read_earthengine_credentials_project() -> str | None:
+    """Read ``project`` from persistent Earth Engine credentials if present on disk."""
+    ee_cred_path = Path.home() / ".config" / "earthengine" / "credentials"
+    if not ee_cred_path.is_file():
+        return None
+    with contextlib.suppress(Exception):
+        data = json.loads(ee_cred_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for key in ("project", "quota_project_id", "project_id"):
+                raw_proj = data.get(key)
+                if isinstance(raw_proj, (str, int)) and not isinstance(raw_proj, bool):
+                    project = str(raw_proj).strip()
+                    if project:
+                        return project
+    return None
+
+
 def _read_default_adc_quota_project() -> str | None:
     """Read ``quota_project_id`` from default gcloud ADC if present on disk."""
     adc_path = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
@@ -138,8 +179,8 @@ def _read_default_adc_quota_project() -> str | None:
         data = json.loads(adc_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             raw_qp = data.get("quota_project_id")
-            if isinstance(raw_qp, str):
-                quota_project = raw_qp.strip()
+            if isinstance(raw_qp, (str, int)) and not isinstance(raw_qp, bool):
+                quota_project = str(raw_qp).strip()
                 if quota_project:
                     return quota_project
     return None
