@@ -8,12 +8,17 @@ from pathlib import Path
 import pytest
 
 from geostars_core.benchmark import (
+    ArmResponse,
+    BenchmarkTrace,
     BenchmarkTrack,
     ExtractedClaim,
     PairedMetricDelta,
     PairwiseJudgement,
     StageTiming,
     StratumComparison,
+    TraceEvent,
+    TraceEventType,
+    TraceStats,
     WorthwhileVerdict,
     bradley_terry_elo,
     classify_r7_verdict,
@@ -291,3 +296,47 @@ def test_stage_timing_inference_and_advanced_dataset_queries() -> None:
     assert split.total_questions == 2
     assert split.generation_prompt == "Run a 2-question smoke check"
     assert split.sampling_duration_s is not None and split.sampling_duration_s >= 0.0
+
+
+def test_trace_event_and_benchmark_trace_models() -> None:
+    ev = TraceEvent(
+        event_type=TraceEventType.RETRY,
+        stage="eve:eve_rag_instruct",
+        arm_id="eve_rag_instruct",
+        question_id="q0005",
+        attempt=2,
+        retry_delay_s=1.5,
+        ok=False,
+        status_code=503,
+        thinking="Evaluating transient failure",
+        error="Service Unavailable",
+    )
+    assert ev.component == "eve"
+    assert ev.is_retry is True
+    assert ev.max_attempts == 2
+    assert ev.event_id.startswith("evt_")
+
+    resp = ArmResponse(
+        question_id="q0005",
+        arm_id="eve_rag_instruct",
+        answer="5 ha",
+        thinking="Step-by-step check",
+        provider_trace={"steps": ["retrieve", "generate"]},
+        retry_count=1,
+        attempts=[{"attempt": 1, "ok": False}, {"attempt": 2, "ok": True}],
+    )
+    assert resp.thinking == "Step-by-step check"
+    assert resp.retry_count == 1
+    assert len(resp.attempts) == 2
+
+    trace = BenchmarkTrace(
+        benchmark_id="bench_1",
+        split_id="split_1",
+        report_file="benchmark_report.html",
+        stats=TraceStats(total_events=1, total_retries=1, total_errors=1),
+        events=[ev],
+    )
+    dumped = trace.model_dump(mode="json")
+    assert dumped["report_file"] == "benchmark_report.html"
+    assert dumped["stats"]["total_retries"] == 1
+    assert dumped["events"][0]["event_type"] == "retry"

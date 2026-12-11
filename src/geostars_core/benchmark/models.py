@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -267,6 +269,7 @@ class ArmResponse(BaseModel):
     snapshot_id: str = ""
     ok: bool = True
     answer: str = ""
+    thinking: str = ""
     numeric_only: bool = False
     claims: list[ExtractedClaim] = Field(default_factory=list)
     sources: list[dict[str, Any]] = Field(default_factory=list)
@@ -284,6 +287,9 @@ class ArmResponse(BaseModel):
     latencies: dict[str, Any] | None = None
     usage: list[dict[str, Any]] | None = None
     trace_id: str | None = None
+    provider_trace: Any = None
+    retry_count: int = 0
+    attempts: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
     raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -541,3 +547,123 @@ class BenchmarkSummary(BaseModel):
     track_comparisons: list[TrackComparison] = Field(default_factory=list)
     per_question_scores: list[RubricScores] = Field(default_factory=list)
     pairwise_judgements: list[PairwiseJudgement] = Field(default_factory=list)
+
+
+class TraceEventType(StrEnum):
+    """Canonical category for an execution trace event."""
+
+    CLI_COMMAND = "cli_command"
+    HTTP_CALL = "http_call"
+    LLM_CALL = "llm_call"
+    THINKING = "thinking"
+    TOOL_CALL = "tool_call"
+    RETRY = "retry"
+    ERROR = "error"
+    JUDGING = "judging"
+    INGESTION = "ingestion"
+    STAGE = "stage"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _new_trace_event_id() -> str:
+    return f"evt_{uuid4().hex[:12]}"
+
+
+class TraceEvent(BaseModel):
+    """Structured record of one call, LLM response, thinking trace, tool action, retry, or error."""
+
+    model_config = ConfigDict(extra="allow")
+
+    event_id: str = Field(default_factory=_new_trace_event_id)
+    timestamp: str = Field(default_factory=_utc_now_iso)
+    started_at: str | None = None
+    ended_at: str | None = None
+    duration_s: float | None = Field(default=None, ge=0.0)
+    event_type: TraceEventType = TraceEventType.LLM_CALL
+    stage: str = ""
+    component: str = ""
+    arm_id: str | None = None
+    question_id: str | None = None
+    provider: str = ""
+    model: str | None = None
+    operation: str = ""
+    attempt: int = Field(default=1, ge=1)
+    max_attempts: int = Field(default=1, ge=1)
+    is_retry: bool = False
+    retry_delay_s: float | None = Field(default=None, ge=0.0)
+    ok: bool = True
+    status_code: int | None = None
+    request: Any = None
+    response: Any = None
+    thinking: str = ""
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    tool_results: list[dict[str, Any]] = Field(default_factory=list)
+    sse_events: list[dict[str, Any]] = Field(default_factory=list)
+    provider_trace: Any = None
+    trace_id: str | None = None
+    usage: dict[str, Any] | list[dict[str, Any]] | None = None
+    latencies: dict[str, Any] | None = None
+    error_type: str | None = None
+    error: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _populate_trace_defaults(self) -> TraceEvent:
+        if not self.component.strip():
+            inferred = infer_timing_component(self.stage) if self.stage.strip() else ""
+            if inferred:
+                self.component = inferred
+            elif self.provider.strip():
+                self.component = infer_timing_component(self.provider)
+            else:
+                self.component = "other"
+        else:
+            self.component = self.component.strip().lower()
+        if self.attempt > 1 or self.event_type == TraceEventType.RETRY:
+            self.is_retry = True
+        if self.max_attempts < self.attempt:
+            self.max_attempts = self.attempt
+        return self
+
+
+class TraceStats(BaseModel):
+    """Aggregate summary counters for a consolidated benchmark execution trace."""
+
+    model_config = ConfigDict(extra="allow")
+
+    total_events: int = 0
+    events_by_type: dict[str, int] = Field(default_factory=dict)
+    events_by_component: dict[str, int] = Field(default_factory=dict)
+    events_by_arm: dict[str, int] = Field(default_factory=dict)
+    total_calls: int = 0
+    total_llm_calls: int = 0
+    total_tool_calls: int = 0
+    total_thinking_events: int = 0
+    total_errors: int = 0
+    total_retries: int = 0
+    total_tokens: int = 0
+
+
+class BenchmarkTrace(BaseModel):
+    """Consolidated execution trace written as JSON adjacent to generated benchmark reports."""
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = "1.0"
+    benchmark_id: str = ""
+    split_id: str = ""
+    generated_at: str = Field(default_factory=_utc_now_iso)
+    report_file: str = ""
+    generation_prompt: str = ""
+    source_files: list[str] = Field(default_factory=list)
+    stats: TraceStats = Field(default_factory=TraceStats)
+    snapshots: list[SystemSnapshot] = Field(default_factory=list)
+    stage_timings: list[StageTiming] = Field(default_factory=list)
+    events: list[TraceEvent] = Field(default_factory=list)
+    responses: list[dict[str, Any]] = Field(default_factory=list)
+    judgements: dict[str, Any] | None = None
+    errors_summary: list[dict[str, Any]] = Field(default_factory=list)
+    retries_summary: list[dict[str, Any]] = Field(default_factory=list)

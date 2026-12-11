@@ -6,12 +6,18 @@ import csv
 import html
 import io
 import json
+import os
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from geostars_benchmark.io_utils import atomic_write_text, ensure_host_writable_dir
+from geostars_benchmark.tracing import (
+    build_benchmark_trace,
+    default_trace_path_for_report,
+    write_benchmark_trace,
+)
 from geostars_core.benchmark.models import (
     RUBRIC_KEYS,
     RUBRIC_LABELS,
@@ -19,9 +25,12 @@ from geostars_core.benchmark.models import (
     TRACK_LABELS,
     ArmResponse,
     BenchmarkSummary,
+    BenchmarkTrace,
     OutcomeCategory,
     SplitManifest,
     StageTiming,
+    SystemSnapshot,
+    TraceEvent,
     WorthwhileVerdict,
 )
 
@@ -243,6 +252,8 @@ def export_summary_markdown_and_latex(
     split: SplitManifest | None = None,
     generation_prompt: str | None = None,
     extra_timings: Sequence[StageTiming] = (),
+    trace: BenchmarkTrace | None = None,
+    trace_href: str | None = None,
 ) -> str:
     """Render copy-ready Markdown and LaTeX benchmark tables for reports and papers."""
     eff_prompt = _resolve_generation_prompt(
@@ -257,10 +268,18 @@ def export_summary_markdown_and_latex(
         f"- **Split ID**: `{summary.split_id}` ({summary.total_questions} questions)",
         f"- **Mode**: {'Reference-grounded' if summary.has_reference_answers else 'Reference-free triangulation'}",
         f"- **Total Recorded Runtime**: {_format_duration(total_runtime_s) if timings else '—'}",
-        "",
-        "## Generation Prompt",
-        "",
     ]
+    if trace_href:
+        trace_desc = f"[`{trace_href}`]({trace_href})"
+        if trace is not None:
+            st = trace.stats
+            trace_desc += (
+                f" ({st.total_events} events, {st.total_llm_calls} LLM calls, "
+                f"{st.total_thinking_events} thinking, {st.total_retries} retries, "
+                f"{st.total_errors} errors)"
+            )
+        lines.append(f"- **Execution Trace JSON**: {trace_desc}")
+    lines.extend(["", "## Generation Prompt", ""])
     if eff_prompt:
         for pline in eff_prompt.splitlines():
             lines.append(f"> {pline}" if pline else ">")
@@ -378,6 +397,8 @@ def render_benchmark_report_html(
     index_href: str = "index.html",
     generation_prompt: str | None = None,
     extra_timings: Sequence[StageTiming] = (),
+    trace: BenchmarkTrace | None = None,
+    trace_href: str | None = None,
 ) -> str:
     """Render the interactive warm cartographic editorial HTML benchmark dashboard."""
     eff_prompt = _resolve_generation_prompt(
@@ -640,15 +661,32 @@ def render_benchmark_report_html(
                     f"<details><summary>Final GEE Script (exec_ok={_esc(resp.final_code.exec_ok)})</summary>"
                     f"<pre class='code-box'>{_esc(resp.final_code.script_code[:2500])}</pre></details>"
                 )
+            thinking_block = ""
+            if resp and resp.thinking:
+                thinking_block = (
+                    "<details><summary>Thinking / Reasoning Trace</summary>"
+                    f"<pre class='think-box'>{_esc(resp.thinking[:3000])}</pre></details>"
+                )
+            error_block = ""
+            if resp and resp.error:
+                error_block = f"<div class='err-box'><strong>Error:</strong> {_esc(resp.error)}</div>"
+            retry_pill = (
+                f"<span class='pill' style='background:#fef3c7;border-color:#f59e0b;color:#92400e'>retries: {resp.retry_count}</span>"
+                if resp and resp.retry_count > 0
+                else ""
+            )
             oc_col = _OUTCOME_COLORS.get(sc.outcome_category.value, "#475569")
             arm_cols.append(
                 "<div class='diff-col'>"
                 f"<div class='diff-head'><code>{_esc(aid)}</code>"
-                f"<span class='oc-badge' style='background:{oc_col}'>{_esc(sc.outcome_category.value)}</span></div>"
+                f"<span style='display:flex;gap:5px;align-items:center'>{retry_pill}"
+                f"<span class='oc-badge' style='background:{oc_col}'>{_esc(sc.outcome_category.value)}</span></span></div>"
                 f"<div class='score-strip'>R1 <b>{sc.r1_accuracy:.1f}</b> · R2 <b>{sc.r2_provenance:.1f}</b> · "
                 f"R3 <b>{sc.r3_scientific_validity:.1f}</b> · R4 <b>{sc.r4_trust_calibration:.1f}</b> · "
                 f"R5 <b>{sc.r5_completeness_generalization:.1f}</b> · R6 <b>{sc.r6_operational_efficiency:.1f}</b></div>"
                 f"<p class='ans-body'>{_esc(ans_preview) or '<span class=muted>(empty)</span>'}</p>"
+                f"{error_block}"
+                f"{thinking_block}"
                 f"{code_block}"
                 f"<div class='muted' style='font-size:0.8rem'>{_esc(sc.rationale)}</div>"
                 "</div>"
@@ -746,6 +784,70 @@ def render_benchmark_report_html(
 
     runtime_kpi_val = _format_duration(total_runtime_s) if timings else "—"
 
+    trace_section_html = ""
+    if trace is not None or trace_href:
+        st = trace.stats if trace is not None else None
+        trace_link_html = (
+            f"<p>Full chronological JSON trace (calls, LLM responses, thinking, tool calls, "
+            f"errors, and retries): <a href='{_esc(trace_href)}'><code>{_esc(trace_href)}</code></a></p>"
+            if trace_href
+            else ""
+        )
+        trace_kpis_html = (
+            "<div class='kpi-strip' style='margin:12px 0 16px'>"
+            f"<div class='kpi'><div class='label'>Traced Events</div><div class='val'>{st.total_events}</div></div>"
+            f"<div class='kpi'><div class='label'>LLM / Judge Calls</div><div class='val'>{st.total_llm_calls}</div></div>"
+            f"<div class='kpi'><div class='label'>Tool Calls</div><div class='val'>{st.total_tool_calls}</div></div>"
+            f"<div class='kpi' style='border-left-color:#6d28d9'><div class='label'>Thinking Captured</div><div class='val'>{st.total_thinking_events}</div></div>"
+            f"<div class='kpi' style='border-left-color:#b45309'><div class='label'>Retries</div><div class='val'>{st.total_retries}</div></div>"
+            f"<div class='kpi' style='border-left-color:#be123c'><div class='label'>Errors</div><div class='val'>{st.total_errors}</div></div>"
+            "</div>"
+            if st is not None
+            else ""
+        )
+        err_retry_rows: list[str] = []
+        if trace is not None:
+            combined_issues: list[tuple[str, dict[str, Any]]] = [
+                ("error", item) for item in trace.errors_summary
+            ] + [("retry", item) for item in trace.retries_summary]
+            seen_issue: set[tuple[str, str]] = set()
+            for kind, item in combined_issues:
+                eid = str(item.get("event_id") or "")
+                if (kind, eid) in seen_issue:
+                    continue
+                seen_issue.add((kind, eid))
+                badge_bg = "#be123c" if kind == "error" else "#b45309"
+                retry_delay = item.get("retry_delay_s")
+                backoff_str = f"{retry_delay}s" if retry_delay is not None else "—"
+                err_retry_rows.append(
+                    "<tr>"
+                    f"<td><span class='oc-badge' style='background:{badge_bg}'>{_esc(kind)}</span></td>"
+                    f"<td><code>{_esc(item.get('stage') or item.get('component') or '—')}</code></td>"
+                    f"<td><code>{_esc(item.get('arm_id') or '—')}</code></td>"
+                    f"<td><code>{_esc(item.get('question_id') or '—')}</code></td>"
+                    f"<td><code>{_esc(item.get('operation') or '—')}</code></td>"
+                    f"<td>{_esc(item.get('attempt', 1))}/{_esc(item.get('max_attempts', 1))}</td>"
+                    f"<td>{_esc(item.get('status_code') if item.get('status_code') is not None else '—')}</td>"
+                    f"<td>{_esc(backoff_str)}</td>"
+                    f"<td class='muted'>{_esc(str(item.get('error') or '—')[:300])}</td>"
+                    "</tr>"
+                )
+        issues_html = (
+            "<details open><summary style='cursor:pointer;font-weight:600;margin-bottom:10px'>"
+            f"Recorded Errors &amp; Retries ({len(err_retry_rows)})</summary>"
+            "<table><thead><tr><th>Kind</th><th>Stage</th><th>Arm</th><th>Question</th>"
+            "<th>Operation</th><th>Attempt</th><th>HTTP</th><th>Backoff</th><th>Message</th></tr></thead>"
+            f"<tbody>{''.join(err_retry_rows)}</tbody></table></details>"
+            if err_retry_rows
+            else "<p class='muted'>No errors or retries recorded in this execution trace.</p>"
+        )
+        trace_section_html = (
+            "<section id='sec-trace' class='card'>"
+            "<h2>Execution Trace, Thinking, Errors &amp; Retries</h2>"
+            f"{trace_link_html}{trace_kpis_html}{issues_html}"
+            "</section>"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -806,6 +908,8 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 .score-strip {{ font-size: 0.8rem; background: #f6f4ef; padding: 5px 8px; border-radius: 5px; margin-bottom: 8px; }}
 .ans-body {{ font-size: 0.86rem; line-height: 1.45; white-space: pre-wrap; margin: 0 0 8px; }}
 .code-box {{ background: var(--code-bg); color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; }}
+.think-box {{ background: #f5f3ff; border: 1px solid #ddd6fe; color: #3b0764; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: 'DM Sans', system-ui, sans-serif; font-size: 0.82rem; white-space: pre-wrap; word-break: break-word; }}
+.err-box {{ background: #fff1f2; border: 1px solid #fecdd3; color: #9f1239; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; margin: 0 0 8px; word-break: break-word; }}
 .prompt-card {{ border-left: 4px solid var(--accent); }}
 .prompt-box {{ margin: 0; padding: 14px 16px; background: #faf7f1; border: 1px solid var(--border); border-radius: 8px; font-family: 'DM Sans', system-ui, sans-serif; font-size: 0.94rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--ink); }}
 .comp-dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }}
@@ -824,8 +928,10 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     <a href="#sec-gen">In-Corpus vs. OOD &amp; Domains</a>
     <a href="#sec-outcomes">R4 Outcomes &amp; Pareto</a>
     {"<a href='#sec-codegen'>GEE Final-Script Audit</a>" if code_arms else ""}
+    {"<a href='#sec-trace'>Execution Trace &amp; Errors</a>" if trace_section_html else ""}
     <a href="#sec-diff">Per-Question Diff Explorer</a>
     <hr style="border:none;border-top:1px solid var(--border);margin:12px 0">
+    {f"<a href='{_esc(trace_href)}'>Execution Trace JSON</a>" if trace_href else ""}
     <a href="{_esc(index_href)}">Asset Directory (index.html)</a>
   </nav>
 
@@ -900,6 +1006,8 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     </section>
 
     {codegen_html}
+
+    {trace_section_html}
 
     <section id="sec-diff" class="card">
       <h2>Side-by-Side Per-Question Diff Explorer</h2>
@@ -978,6 +1086,9 @@ def render_benchmark_index_html(
     split: SplitManifest | None = None,
     generation_prompt: str | None = None,
     extra_timings: Sequence[StageTiming] = (),
+    report_filename: str = "benchmark_report.html",
+    trace: BenchmarkTrace | None = None,
+    trace_href: str | None = None,
 ) -> str:
     """Render an offline editorial ``index.html`` asset directory for the benchmark output folder."""
     eff_prompt = _resolve_generation_prompt(
@@ -1024,6 +1135,24 @@ def render_benchmark_index_html(
         if timings
         else ""
     )
+    trace_pills_html = ""
+    if trace is not None:
+        st = trace.stats
+        trace_pills_html = (
+            "<div class='timing-bar'>"
+            f"<span class='t-pill' style='background:#f5f3ff;border-color:#c4b5fd;color:#4c1d95'>"
+            f"<strong>Trace Events</strong>: {st.total_events}</span>"
+            f"<span class='t-pill'><strong>LLM Calls</strong>: {st.total_llm_calls}</span>"
+            f"<span class='t-pill'><strong>Thinking</strong>: {st.total_thinking_events}</span>"
+            f"<span class='t-pill'><strong>Retries</strong>: {st.total_retries}</span>"
+            f"<span class='t-pill'><strong>Errors</strong>: {st.total_errors}</span>"
+            "</div>"
+        )
+    trace_cta = (
+        f"  <a class=\"cta\" style=\"background:#6d28d9\" href=\"{_esc(trace_href)}\">Execution Trace JSON</a>\n"
+        if trace_href
+        else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Benchmark Asset Index — {_esc(summary.benchmark_id)}</title>
@@ -1047,9 +1176,10 @@ a {{ color:#0369a1; text-decoration:none; }} a:hover {{ text-decoration:underlin
 <p>Benchmark: <code>{_esc(summary.benchmark_id)}</code> · Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions)</p>
 {prompt_html}
 {timing_html}
+{trace_pills_html}
 <div>
-  <a class="cta" href="benchmark_report.html">Open Benchmark Dashboard</a>
-  <a class="cta" style="background:#3f6212" href="summary_tables.md">Markdown / LaTeX Tables</a>
+  <a class="cta" href="{_esc(report_filename)}">Open Benchmark Dashboard</a>
+{trace_cta}  <a class="cta" style="background:#3f6212" href="summary_tables.md">Markdown / LaTeX Tables</a>
   <a class="cta" style="background:#5b6775" href="summary_scores.csv">Download Scores CSV</a>
 </div>
 <table><thead><tr><th>Asset Path</th><th>Type</th><th>Size</th></tr></thead>
@@ -1066,10 +1196,22 @@ def write_benchmark_bundle(
     responses: Sequence[ArmResponse] = (),
     generation_prompt: str | None = None,
     extra_timings: Sequence[StageTiming] = (),
+    report_filename: str = "benchmark_report.html",
+    trace_output_path: str | Path | None = None,
+    trace_events: Sequence[TraceEvent] = (),
+    snapshots: Sequence[SystemSnapshot] = (),
+    judgements_payload: Mapping[str, Any] | None = None,
+    blind_key: Mapping[str, Any] | None = None,
+    trace_source_files: Sequence[str] = (),
 ) -> dict[str, str]:
-    """Write ``benchmark_report.html``, ``summary_scores.csv``, ``summary_tables.md``, and ``index.html``."""
+    """Write HTML dashboard, adjacent ``*_trace.json``, CSV, Markdown/LaTeX, and ``index.html``."""
     out = ensure_host_writable_dir(Path(output_dir))
-    report_path = out / "benchmark_report.html"
+    report_path = out / report_filename
+    trace_path = (
+        Path(trace_output_path)
+        if trace_output_path is not None
+        else default_trace_path_for_report(report_path)
+    )
     csv_path = out / "summary_scores.csv"
     md_path = out / "summary_tables.md"
     index_path = out / "index.html"
@@ -1077,6 +1219,26 @@ def write_benchmark_bundle(
     eff_prompt = _resolve_generation_prompt(
         summary, split=split, generation_prompt=generation_prompt
     )
+    try:
+        trace_href = Path(os.path.relpath(trace_path, out)).as_posix()
+    except ValueError:
+        trace_href = trace_path.name
+
+    trace_doc = build_benchmark_trace(
+        summary=summary,
+        split=split,
+        responses=responses,
+        snapshots=snapshots,
+        trace_events=trace_events,
+        stage_timings=extra_timings,
+        judgements_payload=judgements_payload,
+        blind_key=blind_key,
+        report_file=report_path.name,
+        generation_prompt=eff_prompt,
+        source_files=trace_source_files,
+    )
+    write_benchmark_trace(trace_doc, trace_path)
+
     atomic_write_text(
         report_path,
         render_benchmark_report_html(
@@ -1085,6 +1247,8 @@ def write_benchmark_bundle(
             responses=responses,
             generation_prompt=eff_prompt,
             extra_timings=extra_timings,
+            trace=trace_doc,
+            trace_href=trace_href,
         ),
     )
     atomic_write_text(csv_path, export_summary_csv(summary, split=split))
@@ -1095,6 +1259,8 @@ def write_benchmark_bundle(
             split=split,
             generation_prompt=eff_prompt,
             extra_timings=extra_timings,
+            trace=trace_doc,
+            trace_href=trace_href,
         ),
     )
     atomic_write_text(
@@ -1105,10 +1271,14 @@ def write_benchmark_bundle(
             split=split,
             generation_prompt=eff_prompt,
             extra_timings=extra_timings,
+            report_filename=report_path.name,
+            trace=trace_doc,
+            trace_href=trace_href,
         ),
     )
     return {
         "benchmark_report_html": str(report_path),
+        "benchmark_report_trace_json": str(trace_path),
         "summary_scores_csv": str(csv_path),
         "summary_tables_md": str(md_path),
         "index_html": str(index_path),

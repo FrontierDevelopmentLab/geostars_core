@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sys
 import time
+import traceback
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from geostars_benchmark.arms import BUILTIN_ARMS, resolve_arm_configs
-from geostars_benchmark.eve_runner import check_index_presence, run_eve_arm
+from geostars_benchmark.eve_runner import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BACKOFF_S,
+    check_index_presence,
+    run_eve_arm,
+)
 from geostars_benchmark.ingestors import (
     export_host_tasks,
     ingest_gee_analysis_dir,
@@ -26,12 +33,21 @@ from geostars_benchmark.io_utils import (
     atomic_write_json,
     load_responses_from_paths,
     load_stage_timings_from_paths,
+    read_jsonl,
 )
 from geostars_benchmark.report_renderer import write_benchmark_bundle
 from geostars_benchmark.scoring import (
     build_blind_judge_packets,
     compare_runs,
     summarize_benchmark,
+)
+from geostars_benchmark.tracing import (
+    append_trace_event,
+    build_benchmark_trace,
+    default_trace_path_for_report,
+    discover_trace_paths,
+    load_trace_events_from_paths,
+    write_benchmark_trace,
 )
 from geostars_core.benchmark.dataset import (
     SAMPLING_STRATEGIES,
@@ -49,6 +65,8 @@ from geostars_core.benchmark.models import (
     SplitManifest,
     StageTiming,
     SystemSnapshot,
+    TraceEvent,
+    TraceEventType,
 )
 from geostars_core.core.logging import configure_stderr_logging
 
@@ -82,6 +100,21 @@ def _resolve_timing_log_path(
     return None
 
 
+def _resolve_trace_log_path(
+    explicit_log: str | None,
+    *,
+    default_dir: Path | None = None,
+) -> Path | None:
+    if explicit_log:
+        return Path(explicit_log)
+    env_log = os.environ.get("EOBENCH_TRACE_LOG", "").strip()
+    if env_log:
+        return Path(env_log)
+    if default_dir is not None:
+        return default_dir / "traces.jsonl"
+    return None
+
+
 def _record_cli_timing(
     explicit_log: str | None,
     *,
@@ -92,6 +125,19 @@ def _record_cli_timing(
     if target is None:
         return None
     append_stage_timing(target, timing)
+    return str(target)
+
+
+def _record_cli_trace(
+    explicit_log: str | None,
+    *,
+    default_dir: Path | None,
+    event: TraceEvent,
+) -> str | None:
+    target = _resolve_trace_log_path(explicit_log, default_dir=default_dir)
+    if target is None:
+        return None
+    append_trace_event(target, event)
     return str(target)
 
 
@@ -117,6 +163,50 @@ def _discover_timing_paths(
     return paths
 
 
+def _discover_judgements_and_key(
+    explicit_judgements: str | None,
+    explicit_blind_key: str | None,
+    *,
+    search_dirs: Sequence[Path] = (),
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[str]]:
+    judgements: dict[str, Any] | None = None
+    blind_key: dict[str, Any] | None = None
+    found_files: list[str] = []
+
+    j_path: Path | None = Path(explicit_judgements) if explicit_judgements else None
+    if j_path is None:
+        for base in search_dirs:
+            for cand in (base / "judging" / "judgements.json", base / "judgements.json"):
+                if cand.is_file():
+                    j_path = cand
+                    break
+            if j_path is not None:
+                break
+    if j_path is not None and j_path.is_file():
+        loaded = json.loads(j_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            judgements = loaded
+            found_files.append(str(j_path))
+
+    k_path: Path | None = Path(explicit_blind_key) if explicit_blind_key else None
+    if k_path is None:
+        cand_dirs = [j_path.parent] if j_path is not None else []
+        for base in (*cand_dirs, *search_dirs):
+            for cand in (base / "blind_key.json", base / "judging" / "blind_key.json"):
+                if cand.is_file():
+                    k_path = cand
+                    break
+            if k_path is not None:
+                break
+    if k_path is not None and k_path.is_file():
+        loaded_k = json.loads(k_path.read_text(encoding="utf-8"))
+        if isinstance(loaded_k, dict):
+            blind_key = loaded_k
+            found_files.append(str(k_path))
+
+    return (judgements, blind_key, found_files)
+
+
 def _emit(payload: Any) -> None:
     sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
@@ -125,9 +215,47 @@ def _load_split(path: str | Path) -> SplitManifest:
     return SplitManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
+def _resolve_value_arg(
+    raw_text: str | None,
+    file_path: str | None,
+    json_str: str | None,
+) -> Any:
+    if json_str is not None:
+        return json.loads(json_str)
+    if file_path is not None:
+        content = Path(file_path).read_text(encoding="utf-8")
+        if Path(file_path).suffix.lower() == ".json":
+            try:
+                return json.loads(content)
+            except json.JSONDecodeError:
+                return content
+        return content
+    return raw_text
+
+
 def _cmd_dataset_inspect(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC).isoformat()
+    t0 = time.perf_counter()
     questions = load_eoqa_dataset(args.input)
-    _emit(inspect_dataset(questions))
+    result = inspect_dataset(questions)
+    elapsed_s = round(time.perf_counter() - t0, 4)
+    _record_cli_trace(
+        args.trace_log,
+        default_dir=None,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=datetime.now(UTC).isoformat(),
+            duration_s=elapsed_s,
+            stage="sampling",
+            component="sampling",
+            provider="eobench",
+            operation="eobench dataset inspect",
+            request={"input": str(args.input)},
+            response={"total_questions": result.get("total_questions")},
+        ),
+    )
+    _emit(result)
     return 0
 
 
@@ -156,6 +284,7 @@ def _cmd_dataset_sample(args: argparse.Namespace) -> int:
         source_path=str(args.input),
     )
     elapsed_s = round(time.perf_counter() - t0, 4)
+    ended_at = datetime.now(UTC).isoformat()
     split = split.model_copy(update={"sampling_duration_s": elapsed_s})
     out_path = Path(args.output)
     atomic_write_json(out_path, split.model_dump(mode="json"))
@@ -168,9 +297,38 @@ def _cmd_dataset_sample(args: argparse.Namespace) -> int:
             label=f"Dataset Sample ({args.preset}, strategy={args.strategy})",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=split.total_questions,
             source="measured",
+        ),
+    )
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="sampling",
+            component="sampling",
+            provider="eobench",
+            operation="eobench dataset sample",
+            request={
+                "input": str(args.input),
+                "preset": args.preset,
+                "n": args.n,
+                "seed": args.seed,
+                "strategy": args.strategy,
+                "domains": args.domains,
+                "collections": args.collections,
+            },
+            response={
+                "split_id": split.split_id,
+                "total_questions": split.total_questions,
+                "collection_counts": split.collection_counts,
+                "output": str(out_path),
+            },
         ),
     )
     _emit(
@@ -185,6 +343,7 @@ def _cmd_dataset_sample(args: argparse.Namespace) -> int:
             "generation_prompt_recorded": bool(prompt_text),
             "duration_s": elapsed_s,
             "timing_log": timing_path,
+            "trace_log": trace_path,
         }
     )
     return 0
@@ -209,6 +368,7 @@ def _cmd_dataset_import_custom(args: argparse.Namespace) -> int:
         source_path=str(args.input or "inline"),
     )
     elapsed_s = round(time.perf_counter() - t0, 4)
+    ended_at = datetime.now(UTC).isoformat()
     split = split.model_copy(update={"sampling_duration_s": elapsed_s})
     out_path = Path(args.output)
     atomic_write_json(out_path, split.model_dump(mode="json"))
@@ -221,9 +381,33 @@ def _cmd_dataset_import_custom(args: argparse.Namespace) -> int:
             label=f"Custom Question Import (n={split.total_questions})",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=split.total_questions,
             source="measured",
+        ),
+    )
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="sampling",
+            component="sampling",
+            provider="eobench",
+            operation="eobench dataset import-custom",
+            request={
+                "input": str(args.input) if args.input else None,
+                "inline_count": len(args.question or []),
+                "domain": args.domain,
+            },
+            response={
+                "split_id": split.split_id,
+                "total_questions": split.total_questions,
+                "output": str(out_path),
+            },
         ),
     )
     _emit(
@@ -237,6 +421,7 @@ def _cmd_dataset_import_custom(args: argparse.Namespace) -> int:
             "generation_prompt_recorded": bool(prompt_text),
             "duration_s": elapsed_s,
             "timing_log": timing_path,
+            "trace_log": trace_path,
         }
     )
     return 0
@@ -247,10 +432,21 @@ def _cmd_dataset_check_index(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     split = _load_split(args.split)
     cols = _parse_csv_arg(args.collections) or None
-    updated = asyncio.run(check_index_presence(split, collections=cols, k=args.k))
     out_path = Path(args.output or args.split)
+    trace_target = _resolve_trace_log_path(args.trace_log, default_dir=out_path.parent)
+    updated = asyncio.run(
+        check_index_presence(
+            split,
+            collections=cols,
+            k=args.k,
+            trace_log=trace_target,
+            max_retries=args.max_retries,
+            retry_backoff_s=args.retry_backoff_s,
+        )
+    )
     atomic_write_json(out_path, updated.model_dump(mode="json"))
     elapsed_s = round(time.perf_counter() - t0, 3)
+    ended_at = datetime.now(UTC).isoformat()
     timing_path = _record_cli_timing(
         args.timing_log,
         default_dir=out_path.parent,
@@ -260,13 +456,33 @@ def _cmd_dataset_check_index(args: argparse.Namespace) -> int:
             label="EVE Qdrant Index Presence Check",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=len(updated.questions),
             source="measured",
         ),
     )
     in_cnt = sum(1 for q in updated.questions if q.in_eve_index is True)
     out_cnt = sum(1 for q in updated.questions if q.in_eve_index is False)
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="index_check",
+            component="sampling",
+            provider="eobench",
+            operation="eobench dataset check-index",
+            request={"split": str(args.split), "collections": cols, "k": args.k},
+            response={
+                "total_questions": len(updated.questions),
+                "in_eve_index": in_cnt,
+                "not_in_eve_index": out_cnt,
+            },
+        ),
+    )
     _emit(
         {
             "ok": True,
@@ -277,16 +493,20 @@ def _cmd_dataset_check_index(args: argparse.Namespace) -> int:
             "unknown": len(updated.questions) - in_cnt - out_cnt,
             "duration_s": elapsed_s,
             "timing_log": timing_path,
+            "trace_log": trace_path,
         }
     )
     return 0
 
 
 def _cmd_run_eve(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC).isoformat()
+    t0 = time.perf_counter()
     split = _load_split(args.split)
     arm_ids = _parse_csv_arg(args.arms)
     arms = resolve_arm_configs(arm_ids or None, arms_file=args.arms_file)
     out_dir = Path(args.output_dir)
+    extra_trace_log = _resolve_trace_log_path(args.trace_log, default_dir=None)
 
     async def _run_all() -> list[dict[str, Any]]:
         summaries = []
@@ -299,6 +519,9 @@ def _cmd_run_eve(args: argparse.Namespace) -> int:
                 max_tokens=args.max_tokens,
                 concurrency=args.concurrency,
                 notes=args.notes or "",
+                trace_log=extra_trace_log,
+                max_retries=args.max_retries,
+                retry_backoff_s=args.retry_backoff_s,
             )
             if args.timing_log and snap.duration_s is not None:
                 target = Path(args.timing_log)
@@ -323,6 +546,8 @@ def _cmd_run_eve(args: argparse.Namespace) -> int:
                     "eve_api_version": snap.eve_api_version,
                     "completed": len(resps),
                     "ok_count": sum(1 for r in resps if r.ok),
+                    "error_count": sum(1 for r in resps if not r.ok),
+                    "total_retries": sum(r.retry_count for r in resps),
                     "total_tokens": sum(r.total_tokens or 0 for r in resps),
                     "duration_s": snap.duration_s,
                 }
@@ -330,11 +555,36 @@ def _cmd_run_eve(args: argparse.Namespace) -> int:
         return summaries
 
     arm_reports = asyncio.run(_run_all())
+    elapsed_s = round(time.perf_counter() - t0, 3)
+    ended_at = datetime.now(UTC).isoformat()
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_dir,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="eve",
+            component="eve",
+            provider="eobench",
+            operation="eobench run-eve",
+            request={
+                "split": str(args.split),
+                "arms": [a.arm_id for a in arms],
+                "max_tokens": args.max_tokens,
+                "max_retries": args.max_retries,
+                "concurrency": args.concurrency,
+            },
+            response={"arms": arm_reports},
+        ),
+    )
     _emit(
         {
             "ok": True,
             "split_id": split.split_id,
             "output_dir": str(out_dir),
+            "trace_log": trace_path,
             "estimated_tokens_requested": estimate_eve_tokens(
                 len(split.questions), [a.arm_id for a in arms]
             ),
@@ -351,6 +601,7 @@ def _cmd_export_tasks(args: argparse.Namespace) -> int:
     out_path = Path(args.output)
     payload = export_host_tasks(split, output_path=out_path)
     elapsed_s = round(time.perf_counter() - t0, 4)
+    ended_at = datetime.now(UTC).isoformat()
     _record_cli_timing(
         args.timing_log,
         default_dir=out_path.parent,
@@ -360,9 +611,25 @@ def _cmd_export_tasks(args: argparse.Namespace) -> int:
             label="Export Host Peer Task Prompts",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=payload["total_tasks"],
             source="measured",
+        ),
+    )
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="export_tasks",
+            component="host_agent",
+            provider="eobench",
+            operation="eobench export-tasks",
+            request={"split": str(args.split)},
+            response={"output": str(out_path), "total_tasks": payload["total_tasks"]},
         ),
     )
     _emit(
@@ -371,14 +638,18 @@ def _cmd_export_tasks(args: argparse.Namespace) -> int:
             "output": str(out_path),
             "total_tasks": payload["total_tasks"],
             "duration_s": elapsed_s,
+            "trace_log": trace_path,
         }
     )
     return 0
 
 
 def _cmd_ingest_arm(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC).isoformat()
+    t0 = time.perf_counter()
     mod = ArmModality(args.modality) if args.modality else None
     out_dir = Path(args.output_dir)
+    extra_trace_log = _resolve_trace_log_path(args.trace_log, default_dir=None)
     if args.from_gee_dir:
         resps, snap = ingest_gee_analysis_dir(
             args.from_gee_dir,
@@ -387,6 +658,7 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
             output_dir=out_dir,
             notes=args.notes or "",
             duration_s=args.duration_s,
+            trace_log=extra_trace_log,
         )
     elif args.from_litwebreview_dir:
         resps, snap = ingest_litwebreview_dir(
@@ -395,6 +667,7 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
             output_dir=out_dir,
             notes=args.notes or "",
             duration_s=args.duration_s,
+            trace_log=extra_trace_log,
         )
     elif args.from_jsonl:
         resps, snap = ingest_generic_jsonl(
@@ -404,6 +677,7 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
             output_dir=out_dir,
             notes=args.notes or "",
             duration_s=args.duration_s,
+            trace_log=extra_trace_log,
         )
     else:
         raise ValueError("Provide one of --from-gee-dir, --from-litwebreview-dir, or --from-jsonl.")
@@ -426,6 +700,34 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
                 ),
             )
 
+    elapsed_s = round(time.perf_counter() - t0, 4)
+    _record_cli_trace(
+        args.trace_log,
+        default_dir=out_dir,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=datetime.now(UTC).isoformat(),
+            duration_s=elapsed_s,
+            stage=f"ingest:{args.arm}",
+            component="host_agent",
+            arm_id=args.arm,
+            provider="eobench",
+            operation="eobench ingest-arm",
+            request={
+                "arm": args.arm,
+                "from_gee_dir": args.from_gee_dir,
+                "from_litwebreview_dir": args.from_litwebreview_dir,
+                "from_jsonl": args.from_jsonl,
+            },
+            response={
+                "ingested_count": len(resps),
+                "snapshot_id": snap.snapshot_id,
+                "output_dir": str(out_dir),
+            },
+        ),
+    )
+
     _emit(
         {
             "ok": True,
@@ -434,6 +736,7 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
             "ingested_count": len(resps),
             "duration_s": snap.duration_s,
             "output_dir": str(out_dir),
+            "trace_log": str(extra_trace_log or (out_dir / "traces.jsonl")),
         }
     )
     return 0
@@ -453,6 +756,7 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
         seed=args.seed,
     )
     elapsed_s = round(time.perf_counter() - t0, 4)
+    ended_at = datetime.now(UTC).isoformat()
     _record_cli_timing(
         args.timing_log,
         default_dir=out_dir,
@@ -462,9 +766,28 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
             label="Prepare Blinded Judging Packets",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=len(packets["rubric_packets"]),
             source="measured",
+        ),
+    )
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_dir,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="judge_prepare",
+            component="llm_judging",
+            provider="eobench",
+            operation="eobench judge-prepare",
+            request={"split": str(args.split), "seed": args.seed},
+            response={
+                "rubric_packets": len(packets["rubric_packets"]),
+                "pairwise_packets": len(packets["pairwise_packets"]),
+            },
         ),
     )
     _emit(
@@ -474,6 +797,7 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
             "rubric_packets": len(packets["rubric_packets"]),
             "pairwise_packets": len(packets["pairwise_packets"]),
             "duration_s": elapsed_s,
+            "trace_log": trace_path,
         }
     )
     return 0
@@ -508,7 +832,92 @@ def _cmd_log_timing(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_log_trace(args: argparse.Namespace) -> int:
+    target = Path(args.trace_log)
+    if args.from_file:
+        src = Path(args.from_file)
+        text = src.read_text(encoding="utf-8").strip()
+        records: list[dict[str, Any]]
+        if text.startswith("{"):
+            parsed_obj: Any = None
+            try:
+                parsed_obj = json.loads(text)
+            except json.JSONDecodeError:
+                parsed_obj = None
+            if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("events"), list):
+                records = [r for r in parsed_obj["events"] if isinstance(r, dict)]
+            elif isinstance(parsed_obj, dict):
+                records = [parsed_obj]
+            else:
+                records = read_jsonl(src)
+        else:
+            records = read_jsonl(src)
+        logged_ids: list[str] = []
+        for rec in records:
+            ev = TraceEvent.model_validate(rec)
+            written = append_trace_event(target, ev)
+            logged_ids.append(written.event_id)
+        _emit(
+            {
+                "ok": True,
+                "trace_log": str(target),
+                "logged_count": len(logged_ids),
+                "event_ids": logged_ids,
+            }
+        )
+        return 0
+
+    duration_s: float | None = args.duration_s
+    if duration_s is None and args.started_at and args.ended_at:
+        t_start = datetime.fromisoformat(args.started_at.replace("Z", "+00:00"))
+        t_end = datetime.fromisoformat(args.ended_at.replace("Z", "+00:00"))
+        duration_s = max(0.0, round((t_end - t_start).total_seconds(), 4))
+
+    req_val = _resolve_value_arg(args.request, args.request_file, args.request_json)
+    resp_val = _resolve_value_arg(args.response, args.response_file, args.response_json)
+    thinking_val = _resolve_value_arg(args.thinking, args.thinking_file, None)
+    thinking_str = str(thinking_val) if thinking_val is not None else ""
+    tool_calls = json.loads(args.tool_calls_json) if args.tool_calls_json else []
+    tool_results = json.loads(args.tool_results_json) if args.tool_results_json else []
+    usage = json.loads(args.usage_json) if args.usage_json else None
+    metadata = json.loads(args.metadata_json) if args.metadata_json else {}
+
+    ev = TraceEvent(
+        event_type=TraceEventType(args.event_type),
+        started_at=args.started_at,
+        ended_at=args.ended_at,
+        duration_s=round(max(0.0, float(duration_s)), 4) if duration_s is not None else None,
+        stage=args.stage or "",
+        component=args.component or "",
+        arm_id=args.arm_id,
+        question_id=args.question_id,
+        provider=args.provider or "host_agent",
+        model=args.model,
+        operation=args.operation or "",
+        attempt=args.attempt,
+        max_attempts=args.max_attempts,
+        retry_delay_s=args.retry_delay_s,
+        ok=not bool(args.failed) and not bool(args.error),
+        status_code=args.status_code,
+        request=req_val,
+        response=resp_val,
+        thinking=thinking_str,
+        tool_calls=tool_calls if isinstance(tool_calls, list) else [],
+        tool_results=tool_results if isinstance(tool_results, list) else [],
+        usage=usage,
+        trace_id=args.trace_id,
+        error_type=args.error_type,
+        error=args.error,
+        metadata=metadata if isinstance(metadata, dict) else {},
+    )
+    written = append_trace_event(target, ev)
+    _emit({"ok": True, "trace_log": str(target), "event": written.model_dump(mode="json")})
+    return 0
+
+
 def _cmd_score(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC).isoformat()
+    t0 = time.perf_counter()
     split = _load_split(args.split)
     run_paths = _parse_csv_arg(args.runs)
     raw_resps, raw_snaps = load_responses_from_paths(run_paths)
@@ -547,6 +956,31 @@ def _cmd_score(args: argparse.Namespace) -> int:
     )
     out_path = Path(args.output)
     atomic_write_json(out_path, summary.model_dump(mode="json"))
+    elapsed_s = round(time.perf_counter() - t0, 4)
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=datetime.now(UTC).isoformat(),
+            duration_s=elapsed_s,
+            stage="scoring",
+            component="scoring",
+            provider="eobench",
+            operation="eobench score",
+            request={
+                "split": str(args.split),
+                "runs": run_paths,
+                "judgements": args.judgements,
+            },
+            response={
+                "benchmark_id": summary.benchmark_id,
+                "arms": [a.arm_id for a in summary.arms],
+                "track_comparisons": len(summary.track_comparisons),
+            },
+        ),
+    )
     _emit(
         {
             "ok": True,
@@ -555,6 +989,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
             "arms": [a.arm_id for a in summary.arms],
             "generation_prompt_recorded": bool(summary.generation_prompt),
             "stage_timings_count": len(summary.stage_timings),
+            "trace_log": trace_path,
             "track_verdicts": [
                 {
                     "matchup_id": tc.matchup_id,
@@ -571,6 +1006,8 @@ def _cmd_score(args: argparse.Namespace) -> int:
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
+    started_at = datetime.now(UTC).isoformat()
+    t0 = time.perf_counter()
     split = _load_split(args.split)
     raw_a, snaps_a = load_responses_from_paths([args.eve_run])
     raw_b, snaps_b = load_responses_from_paths([args.peer_run])
@@ -605,18 +1042,45 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         generation_prompt=prompt_text or None,
         stage_timings=loaded_timings,
     )
-    atomic_write_json(Path(args.output), summary.model_dump(mode="json"))
+    out_path = Path(args.output)
+    atomic_write_json(out_path, summary.model_dump(mode="json"))
     tc = summary.track_comparisons[0] if summary.track_comparisons else None
+    elapsed_s = round(time.perf_counter() - t0, 4)
+    trace_path = _record_cli_trace(
+        args.trace_log,
+        default_dir=out_path.parent,
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=datetime.now(UTC).isoformat(),
+            duration_s=elapsed_s,
+            stage="compare",
+            component="scoring",
+            provider="eobench",
+            operation="eobench compare",
+            request={
+                "eve_arm": args.eve_arm,
+                "peer_arm": args.peer_arm,
+                "track": args.track,
+            },
+            response={
+                "matchup_id": tc.matchup_id if tc else None,
+                "r7_verdict": tc.r7_verdict.value if tc else None,
+                "n_paired": tc.n_paired if tc else 0,
+            },
+        ),
+    )
     _emit(
         {
             "ok": True,
-            "output": str(args.output),
+            "output": str(out_path),
             "matchup_id": tc.matchup_id if tc else None,
             "r7_verdict": tc.r7_verdict.value if tc else None,
             "r7_summary": tc.r7_summary if tc else "",
             "n_paired": tc.n_paired if tc else 0,
             "generation_prompt_recorded": bool(summary.generation_prompt),
             "stage_timings_count": len(summary.stage_timings),
+            "trace_log": trace_path,
         }
     )
     return 0
@@ -629,9 +1093,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
     split = _load_split(args.split) if args.split else None
     run_paths = _parse_csv_arg(args.runs) if args.runs else []
     responses: list[ArmResponse] = []
+    snapshots: list[SystemSnapshot] = []
     if run_paths:
-        raw_resps, _ = load_responses_from_paths(run_paths)
+        raw_resps, raw_snaps = load_responses_from_paths(run_paths)
         responses = [ArmResponse.model_validate(r) for r in raw_resps]
+        snapshots = [SystemSnapshot.model_validate(s) for s in raw_snaps]
 
     cli_prompt = _resolve_prompt_arg(args.prompt, args.prompt_file)
     effective_prompt = (
@@ -651,6 +1117,29 @@ def _cmd_report(args: argparse.Namespace) -> int:
         extra_paths=[args.summary, args.split, args.output_dir, args.timing_log, *run_paths],
     )
     extra_timings = load_stage_timings_from_paths(timing_paths)
+
+    search_dirs: list[Path] = [Path(args.output_dir), Path(args.summary).parent]
+    if args.split:
+        search_dirs.append(Path(args.split).parent)
+    judgements, blind_key, judge_files = _discover_judgements_and_key(
+        args.judgements,
+        args.blind_key,
+        search_dirs=search_dirs,
+    )
+    trace_paths = discover_trace_paths(
+        args.traces,
+        extra_paths=[
+            args.summary,
+            args.split,
+            args.output_dir,
+            args.trace_log,
+            args.judgements,
+            *run_paths,
+        ],
+    )
+    loaded_events, trace_sources = load_trace_events_from_paths(trace_paths)
+    all_trace_sources = [*trace_sources, *judge_files, *run_paths]
+
     written = write_benchmark_bundle(
         summary,
         output_dir=args.output_dir,
@@ -658,31 +1147,165 @@ def _cmd_report(args: argparse.Namespace) -> int:
         responses=responses,
         generation_prompt=effective_prompt,
         extra_timings=extra_timings,
+        report_filename=args.report_name,
+        trace_output_path=args.trace_output,
+        trace_events=loaded_events,
+        snapshots=snapshots,
+        judgements_payload=judgements,
+        blind_key=blind_key,
+        trace_source_files=all_trace_sources,
     )
     elapsed_s = round(time.perf_counter() - t0, 4)
+    ended_at = datetime.now(UTC).isoformat()
     _record_cli_timing(
         args.timing_log,
         default_dir=Path(args.output_dir),
         timing=StageTiming(
             stage="reporting",
             component="reporting",
-            label="Render HTML Dashboard, Index, CSV & Markdown/LaTeX",
+            label="Render HTML Dashboard, Trace JSON, Index, CSV & Markdown/LaTeX",
             duration_s=elapsed_s,
             started_at=started_at,
-            ended_at=datetime.now(UTC).isoformat(),
+            ended_at=ended_at,
             item_count=summary.total_questions,
             source="measured",
         ),
     )
+    _record_cli_trace(
+        args.trace_log,
+        default_dir=Path(args.output_dir),
+        event=TraceEvent(
+            event_type=TraceEventType.CLI_COMMAND,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_s=elapsed_s,
+            stage="reporting",
+            component="reporting",
+            provider="eobench",
+            operation="eobench report",
+            request={"summary": str(args.summary), "report_name": args.report_name},
+            response=written,
+        ),
+    )
+    trace_stats = json.loads(
+        Path(written["benchmark_report_trace_json"]).read_text(encoding="utf-8")
+    ).get("stats")
     _emit(
         {
             "ok": True,
             "generation_prompt_recorded": bool(effective_prompt),
             "render_duration_s": elapsed_s,
+            "trace_stats": trace_stats,
             **written,
         }
     )
     return 0
+
+
+def _cmd_export_trace(args: argparse.Namespace) -> int:
+    if not args.for_report and not args.output:
+        raise ValueError("Specify --for-report <report_path> and/or --output <trace_json_path>.")
+
+    report_path = Path(args.for_report) if args.for_report else None
+    out_path = (
+        Path(args.output)
+        if args.output
+        else default_trace_path_for_report(report_path or Path("benchmark_report.html"))
+    )
+    report_name = report_path.name if report_path is not None else out_path.stem
+
+    summary = (
+        BenchmarkSummary.model_validate_json(Path(args.summary).read_text(encoding="utf-8"))
+        if args.summary
+        else None
+    )
+    split = _load_split(args.split) if args.split else None
+    run_paths = _parse_csv_arg(args.runs) if args.runs else []
+    responses: list[ArmResponse] = []
+    snapshots: list[SystemSnapshot] = []
+    if run_paths:
+        raw_resps, raw_snaps = load_responses_from_paths(run_paths)
+        responses = [ArmResponse.model_validate(r) for r in raw_resps]
+        snapshots = [SystemSnapshot.model_validate(s) for s in raw_snaps]
+
+    search_dirs: list[Path] = [out_path.parent]
+    if report_path is not None:
+        search_dirs.append(report_path.parent)
+    if args.summary:
+        search_dirs.append(Path(args.summary).parent)
+    if args.split:
+        search_dirs.append(Path(args.split).parent)
+
+    judgements, blind_key, judge_files = _discover_judgements_and_key(
+        args.judgements,
+        args.blind_key,
+        search_dirs=search_dirs,
+    )
+    timing_paths = _discover_timing_paths(
+        args.timings,
+        extra_paths=[
+            args.summary,
+            args.split,
+            args.for_report,
+            args.output,
+            args.timing_log,
+            *run_paths,
+        ],
+    )
+    loaded_timings = load_stage_timings_from_paths(timing_paths)
+    trace_paths = discover_trace_paths(
+        args.traces,
+        extra_paths=[
+            args.summary,
+            args.split,
+            args.for_report,
+            args.output,
+            args.trace_log,
+            args.judgements,
+            *run_paths,
+        ],
+    )
+    loaded_events, trace_sources = load_trace_events_from_paths(trace_paths)
+    prompt_text = _resolve_prompt_arg(args.prompt, args.prompt_file)
+
+    trace_doc = build_benchmark_trace(
+        summary=summary,
+        split=split,
+        responses=responses,
+        snapshots=snapshots,
+        trace_events=loaded_events,
+        stage_timings=loaded_timings,
+        judgements_payload=judgements,
+        blind_key=blind_key,
+        report_file=report_name,
+        generation_prompt=prompt_text or None,
+        source_files=[*trace_sources, *judge_files, *run_paths],
+    )
+    write_benchmark_trace(trace_doc, out_path)
+    _emit(
+        {
+            "ok": True,
+            "trace_json": str(out_path),
+            "report_file": report_name,
+            "stats": trace_doc.stats.model_dump(mode="json"),
+        }
+    )
+    return 0
+
+
+def _resolve_error_trace_log(args: argparse.Namespace) -> Path | None:
+    explicit = getattr(args, "trace_log", None)
+    if explicit:
+        return Path(explicit)
+    env_log = os.environ.get("EOBENCH_TRACE_LOG", "").strip()
+    if env_log:
+        return Path(env_log)
+    for attr in ("output_dir", "output", "for_report"):
+        val = getattr(args, attr, None)
+        if val:
+            p = Path(val)
+            return (p / "traces.jsonl") if attr == "output_dir" else (p.parent / "traces.jsonl")
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -703,6 +1326,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ds_ins = ds_sub.add_parser("inspect", help="Inspect eoqa_benchmark.json distributions.")
     ds_ins.add_argument("--input", required=True)
+    ds_ins.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     ds_ins.set_defaults(func=_cmd_dataset_inspect)
 
     ds_samp = ds_sub.add_parser("sample", help="Create a frozen stratified split.")
@@ -743,6 +1367,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt-file", default=None, help="Path to UTF-8 file containing the generation prompt."
     )
     ds_samp.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
+    ds_samp.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     ds_samp.add_argument("--output", required=True)
     ds_samp.set_defaults(func=_cmd_dataset_sample)
 
@@ -758,6 +1383,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt-file", default=None, help="Path to UTF-8 file containing the generation prompt."
     )
     ds_cust.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
+    ds_cust.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     ds_cust.add_argument("--output", required=True)
     ds_cust.set_defaults(func=_cmd_dataset_import_custom)
 
@@ -767,7 +1393,10 @@ def build_parser() -> argparse.ArgumentParser:
     ds_idx.add_argument("--split", required=True)
     ds_idx.add_argument("--collections", default=None)
     ds_idx.add_argument("--k", type=int, default=5)
+    ds_idx.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
+    ds_idx.add_argument("--retry-backoff-s", type=float, default=DEFAULT_RETRY_BACKOFF_S)
     ds_idx.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
+    ds_idx.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     ds_idx.add_argument("--output", default=None)
     ds_idx.set_defaults(func=_cmd_dataset_check_index)
 
@@ -784,7 +1413,20 @@ def build_parser() -> argparse.ArgumentParser:
     re_p.add_argument("--no-resume", action="store_true")
     re_p.add_argument("--max-tokens", type=int, default=None)
     re_p.add_argument("--concurrency", type=int, default=1)
+    re_p.add_argument(
+        "--max-retries",
+        type=int,
+        default=DEFAULT_MAX_RETRIES,
+        help="Automatic retries on transient EVE HTTP/network errors (default: 2).",
+    )
+    re_p.add_argument(
+        "--retry-backoff-s",
+        type=float,
+        default=DEFAULT_RETRY_BACKOFF_S,
+        help="Initial exponential retry backoff in seconds (default: 1.0).",
+    )
     re_p.add_argument("--timing-log", default=None, help="Optional shared JSONL timing log file.")
+    re_p.add_argument("--trace-log", default=None, help="Optional shared JSONL trace log file.")
     re_p.add_argument("--notes", default="")
     re_p.set_defaults(func=_cmd_run_eve)
 
@@ -792,6 +1434,7 @@ def build_parser() -> argparse.ArgumentParser:
     et_p = sub.add_parser("export-tasks", help="Export per-question prompts for external skills.")
     et_p.add_argument("--split", required=True)
     et_p.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
+    et_p.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     et_p.add_argument("--output", required=True)
     et_p.set_defaults(func=_cmd_export_tasks)
 
@@ -812,6 +1455,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional measured wall-clock seconds spent executing this peer arm.",
     )
     ia_p.add_argument("--timing-log", default=None, help="Optional shared JSONL timing log file.")
+    ia_p.add_argument("--trace-log", default=None, help="Optional shared JSONL trace log file.")
     ia_p.add_argument("--notes", default="")
     ia_p.set_defaults(func=_cmd_ingest_arm)
 
@@ -824,6 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
     jp_p.add_argument("--output-dir", required=True)
     jp_p.add_argument("--seed", type=int, default=42)
     jp_p.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
+    jp_p.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     jp_p.set_defaults(func=_cmd_judge_prepare)
 
     # log-timing
@@ -852,6 +1497,78 @@ def build_parser() -> argparse.ArgumentParser:
     lt_p.add_argument("--notes", default="")
     lt_p.set_defaults(func=_cmd_log_timing)
 
+    # log-trace
+    tr_p = sub.add_parser(
+        "log-trace",
+        help="Append host-side call, LLM response, thinking, tool, retry, or error trace event(s).",
+    )
+    tr_p.add_argument("--trace-log", required=True, help="Target JSONL trace log path.")
+    tr_p.add_argument(
+        "--from-file",
+        default=None,
+        help="Optional JSONL or JSON file of TraceEvent dicts to append in batch.",
+    )
+    tr_p.add_argument(
+        "--event-type",
+        default=TraceEventType.LLM_CALL.value,
+        choices=[t.value for t in TraceEventType],
+    )
+    tr_p.add_argument("--stage", default="")
+    tr_p.add_argument("--component", default=None)
+    tr_p.add_argument("--arm-id", default=None)
+    tr_p.add_argument("--question-id", default=None)
+    tr_p.add_argument("--provider", default="host_agent")
+    tr_p.add_argument("--model", default=None)
+    tr_p.add_argument("--operation", default="")
+    tr_p.add_argument("--attempt", type=int, default=1)
+    tr_p.add_argument("--max-attempts", type=int, default=1)
+    tr_p.add_argument("--retry-delay-s", type=float, default=None)
+    tr_p.add_argument("--failed", action="store_true", help="Mark event ok=False.")
+    tr_p.add_argument("--status-code", type=int, default=None)
+    tr_p.add_argument("--duration-s", type=float, default=None)
+    tr_p.add_argument("--started-at", default=None)
+    tr_p.add_argument("--ended-at", default=None)
+    tr_p.add_argument("--request", default=None)
+    tr_p.add_argument("--request-file", default=None)
+    tr_p.add_argument("--request-json", default=None)
+    tr_p.add_argument("--response", default=None)
+    tr_p.add_argument("--response-file", default=None)
+    tr_p.add_argument("--response-json", default=None)
+    tr_p.add_argument("--thinking", default=None)
+    tr_p.add_argument("--thinking-file", default=None)
+    tr_p.add_argument("--tool-calls-json", default=None)
+    tr_p.add_argument("--tool-results-json", default=None)
+    tr_p.add_argument("--usage-json", default=None)
+    tr_p.add_argument("--trace-id", default=None)
+    tr_p.add_argument("--error-type", default=None)
+    tr_p.add_argument("--error", default=None)
+    tr_p.add_argument("--metadata-json", default=None)
+    tr_p.set_defaults(func=_cmd_log_trace)
+
+    # export-trace
+    xt_p = sub.add_parser(
+        "export-trace",
+        help="Compile and write an adjacent *_trace.json file for any generated report.",
+    )
+    xt_p.add_argument(
+        "--for-report",
+        default=None,
+        help="Report path (e.g. ./bench_out/custom.md -> ./bench_out/custom_trace.json).",
+    )
+    xt_p.add_argument("--output", default=None, help="Explicit output path for trace JSON.")
+    xt_p.add_argument("--summary", default=None)
+    xt_p.add_argument("--split", default=None)
+    xt_p.add_argument("--runs", default=None)
+    xt_p.add_argument("--traces", default=None, help="Comma-separated trace JSONL/JSON paths/dirs.")
+    xt_p.add_argument("--trace-log", default=None)
+    xt_p.add_argument("--judgements", default=None)
+    xt_p.add_argument("--blind-key", default=None)
+    xt_p.add_argument("--timings", default=None)
+    xt_p.add_argument("--timing-log", default=None)
+    xt_p.add_argument("--prompt", default=None)
+    xt_p.add_argument("--prompt-file", default=None)
+    xt_p.set_defaults(func=_cmd_export_trace)
+
     # score
     sc_p = sub.add_parser("score", help="Compute R1-R7 scorecard across all runs and tracks.")
     sc_p.add_argument("--split", required=True)
@@ -867,6 +1584,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timings", default=None, help="Comma-separated timing JSONL/JSON files or dirs."
     )
     sc_p.add_argument("--timing-log", default=None, help="Optional timing log file to include.")
+    sc_p.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     sc_p.add_argument("--output", required=True)
     sc_p.set_defaults(func=_cmd_score)
 
@@ -894,16 +1612,40 @@ def build_parser() -> argparse.ArgumentParser:
         "--timings", default=None, help="Comma-separated timing JSONL/JSON files or dirs."
     )
     cp_p.add_argument("--timing-log", default=None, help="Optional timing log file to include.")
+    cp_p.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
     cp_p.add_argument("--output", required=True)
     cp_p.set_defaults(func=_cmd_compare)
 
     # report
     rp_p = sub.add_parser(
-        "report", help="Render benchmark_report.html, index.html, CSV & Markdown/LaTeX."
+        "report",
+        help="Render benchmark_report.html, adjacent benchmark_report_trace.json, index, CSV & MD.",
     )
     rp_p.add_argument("--summary", required=True)
     rp_p.add_argument("--split", default=None)
     rp_p.add_argument("--runs", default=None)
+    rp_p.add_argument(
+        "--report-name",
+        default="benchmark_report.html",
+        help="HTML report filename inside --output-dir (default: benchmark_report.html).",
+    )
+    rp_p.add_argument(
+        "--trace-output",
+        default=None,
+        help="Explicit trace JSON path (default: <report_stem>_trace.json adjacent to report).",
+    )
+    rp_p.add_argument(
+        "--traces",
+        default=None,
+        help="Comma-separated extra trace JSONL/JSON files or directories to merge.",
+    )
+    rp_p.add_argument("--trace-log", default=None, help="Optional JSONL trace log file.")
+    rp_p.add_argument(
+        "--judgements", default=None, help="Optional judgements.json to include in trace."
+    )
+    rp_p.add_argument(
+        "--blind-key", default=None, help="Optional blind_key.json for unblinding trace."
+    )
     rp_p.add_argument("--prompt", default=None, help="Verbatim user generation prompt.")
     rp_p.add_argument(
         "--prompt-file", default=None, help="Path to UTF-8 file containing the generation prompt."
@@ -927,7 +1669,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_stderr_logging()
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except Exception as exc:
+        err_trace = _resolve_error_trace_log(args)
+        if err_trace is not None:
+            with contextlib.suppress(Exception):
+                append_trace_event(
+                    err_trace,
+                    TraceEvent(
+                        event_type=TraceEventType.ERROR,
+                        stage=str(getattr(args, "command", "cli") or "cli"),
+                        provider="eobench",
+                        operation=f"eobench {getattr(args, 'command', '')}".strip(),
+                        ok=False,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                        metadata={"traceback": traceback.format_exc()[-2000:]},
+                    ),
+                )
+        raise
 
 
 if __name__ == "__main__":

@@ -65,6 +65,8 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
 
 ```json
 {
+  "judging_duration_s": 42.5,
+  "thinking": "Optional overall blind judging notes or reasoning trace.",
   "rubric_judgements": [
     {
       "packet_id": "pkt_q0001_cand_1",
@@ -77,6 +79,7 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
       "r5_completeness_generalization": 4.5,
       "outcome_category": "correct_grounded",
       "failure_attribution": "none",
+      "thinking": "Optional per-packet judging thought process captured into benchmark_report_trace.json.",
       "rationale": "Matches all 4 numeric claims from the reference answer with verified DOI."
     }
   ],
@@ -88,6 +91,7 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
       "track": "track2_rag",
       "winner": "Candidate_A",
       "dimension_winners": {"R1": "Candidate_A", "R2": "tie", "R3": "Candidate_A"},
+      "thinking": "Optional pairwise comparison reasoning captured into benchmark_report_trace.json.",
       "rationale": "Candidate_A retrieved the exact study and matched all thresholds."
     }
   ]

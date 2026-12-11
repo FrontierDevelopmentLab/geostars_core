@@ -40,6 +40,14 @@ user-supplied custom EO questions (with or without reference answers).
      - `"judging_duration_s": <seconds>` in `judgements.json` (for blind LLM judging), and/or
      - `./scripts/eobench log-timing --timing-log ./bench_out/timings.jsonl --stage <stage> --duration-s <sec> ...` (for sampling via MCP, host-agent runs, or blind judging).
    - `score`, `compare`, and `report` automatically discover `timings.jsonl` files and render the **Execution Timing Breakdown** chart and tables in `benchmark_report.html`, `index.html`, and `summary_tables.md`.
+4. **Store Complete Execution Traces Adjacent to Every Generated Report (`*_trace.json`)**:
+   - Every generated report **MUST** have an adjacent JSON trace file in the same directory (`<report_stem>_trace.json` — default **`benchmark_report_trace.json`** next to `benchmark_report.html`) recording **all calls, LLM responses, thinking/reasoning, tool calls/results, errors, and retries** (with all API keys / Bearer tokens automatically redacted).
+   - `./scripts/eobench` commands (`dataset`, `run-eve`, `export-tasks`, `ingest-arm`, `judge-prepare`, `score`, `compare`, `report`) automatically append structured `TraceEvent`s to `traces.jsonl` (including EVE HTTP/SSE calls, thinking/reasoning frames, `final["trace"]`, automatic transient-error retries, and CLI/runtime errors).
+   - For host-side actions outside the container (MCP dataset calls, `host_llm`, `geostars-litwebreview`, `gee-analysis`, `host_gee_codegen`, blind LLM judging, retries, or errors):
+     - Log events via `./scripts/eobench log-trace --trace-log ./bench_out/traces.jsonl ...` (supports `--event-type`, `--request`/`--response`/`--thinking` or `--*-file`, `--attempt`, `--max-attempts`, `--retry-delay-s`, `--error`, or batch `--from-file`), AND/OR
+     - Include `thinking`, `attempts`/`retries`, `error`, and `trace` fields directly in peer JSONL records and `judgements.json`.
+   - `./scripts/eobench report` automatically discovers `traces.jsonl`, run `responses.jsonl`/`snapshots.json`, and `judgements.json`, and writes **`benchmark_report_trace.json`** alongside `benchmark_report.html` (linked from `benchmark_report.html`, `index.html`, and `summary_tables.md`).
+   - If you author **any additional or standalone report** (e.g., `./bench_out/executive_summary.md` or `./bench_out/custom_report.html`), you **must** also generate an adjacent trace JSON file (`./bench_out/executive_summary_trace.json` / `./bench_out/custom_report_trace.json`) via `./scripts/eobench export-trace --for-report <report_path> ...`.
 
 ## Paired Modality Tracks (Apples-to-Apples)
 
@@ -121,11 +129,13 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
   --arms eve_retrieve,eve_llm_instruct,eve_llm_fallback,eve_rag_instruct,eve_agentic \
   --output-dir ./bench_out/runs/eve_current \
   --timing-log ./bench_out/timings.jsonl \
+  --trace-log ./bench_out/traces.jsonl \
+  --max-retries 2 \
   --max-tokens 350000 \
   --resume
 ```
 
-- Automatically captures an immutable `SystemSnapshot` (`/health` API version, `llm_type`, resolved models, collections, MCP servers, wall-clock `duration_s`), logs per-arm `eve:<arm_id>` timings to `timings.jsonl`, cleans up every temporary conversation, respects `--max-tokens`, and checkpoints resumable JSONL.
+- Automatically captures an immutable `SystemSnapshot` (`/health` API version, `llm_type`, resolved models, collections, MCP servers, wall-clock `duration_s`), logs per-arm `eve:<arm_id>` timings to `timings.jsonl` and full HTTP/SSE/thinking/retry/error events to `traces.jsonl`, retries transient `408`/`429`/`5xx`/network errors with exponential backoff (`--max-retries`, `--retry-backoff-s`), cleans up every temporary conversation, respects `--max-tokens`, and checkpoints resumable JSONL.
 - For **Track 4 (`eve_gee_codegen_*`)**, `run-eve` saves the **final returned Python script** per question under `./bench_out/runs/eve_current/codegen/<arm_id>/<qid>.py`. Execute those scripts with our `gee-analysis` skill (`./scripts/gee exec`) and ingest the executed records back via `ingest-arm` (with `--duration-s` for execution time) so EVE and host code run in the **exact same GEE container**.
 
 ### 3. Run & Ingest External Skill Peers (Tracks 1–4)
@@ -156,7 +166,21 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
        --timing-log ./bench_out/timings.jsonl \
        --output-dir ./bench_out/runs/gee_analysis
      ```
-   - **Track 1 (`host_llm`) or custom baseline**: write JSONL/JSON records and ingest via `--from-jsonl` with `--duration-s` and `--timing-log`.
+   - **Track 1 (`host_llm`) or custom baseline**: write JSONL/JSON records (including optional `thinking`, `attempts`/`retries`, `error`, and `trace` fields) and ingest via `--from-jsonl` with `--duration-s`, `--timing-log`, and `--trace-log`.
+3. Log any additional host-side calls, thinking/reasoning, tool invocations, errors, or retries directly to `./bench_out/traces.jsonl`:
+   ```bash
+   ./scripts/eobench log-trace \
+     --trace-log ./bench_out/traces.jsonl \
+     --event-type llm_call \
+     --stage host_agent:host_llm \
+     --arm-id host_llm \
+     --question-id q0005 \
+     --operation host_parametric_answer \
+     --request "What was the area of the March 2018 Hrvatska Kostajnica landslide?" \
+     --response "Area ~5 ha with ~61 m drop." \
+     --thinking "Recalling published SAR/UAV survey figures..." \
+     --duration-s 3.4
+   ```
 
 ### 4. Blind Qualitative Judging (Host Coding Agent) & Deterministic Scoring
 
@@ -208,16 +232,30 @@ Compare two EVE snapshots (e.g., `v1.9.1` vs. `v2.0`) on the same frozen split:
   --output ./bench_out/evolution_summary.json
 ```
 
-Render the editorial HTML dashboard (`benchmark_report.html`), `index.html`, `summary_scores.csv`, and `summary_tables.md` (Markdown + LaTeX) — **including the verbatim generation prompt and full Execution Timing Breakdown**:
+Render the editorial HTML dashboard (`benchmark_report.html`), **adjacent execution trace JSON (`benchmark_report_trace.json`)**, `index.html`, `summary_scores.csv`, and `summary_tables.md` (Markdown + LaTeX) — **including the verbatim generation prompt, full Execution Timing Breakdown, and trace/error/retry summary**:
 
 ```bash
 ./scripts/eobench report \
   --summary ./bench_out/benchmark_summary.json \
   --split ./bench_out/split_manifest.json \
   --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
+  --judgements ./bench_out/judging/judgements.json \
+  --blind-key ./bench_out/judging/blind_key.json \
   --prompt-file ./bench_out/generation_prompt.txt \
   --timings ./bench_out/timings.jsonl \
+  --traces ./bench_out/traces.jsonl \
   --output-dir ./bench_out
+```
+
+For any additional or standalone custom report (`<name>.html` or `<name>.md`), generate its adjacent `<name>_trace.json`:
+
+```bash
+./scripts/eobench export-trace \
+  --for-report ./bench_out/executive_summary.md \
+  --summary ./bench_out/benchmark_summary.json \
+  --split ./bench_out/split_manifest.json \
+  --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview \
+  --traces ./bench_out/traces.jsonl
 ```
 
 ## References

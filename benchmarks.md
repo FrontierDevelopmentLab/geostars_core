@@ -61,7 +61,7 @@ The benchmarking subsystem is split cleanly into three layers: a pure-Python sha
 ```text
 src/geostars_core/benchmark/                # Shared library (Pydantic v2 + stdlib math/stats)
 ├── __init__.py                             # Public re-exports
-├── models.py                               # 6 StrEnums, rubric/timing constants, and 17 Pydantic v2 schemas (+ StageTiming)
+├── models.py                               # 7 StrEnums, rubric/timing constants, and 20 Pydantic v2 schemas (+ StageTiming, TraceEvent, TraceStats, BenchmarkTrace)
 ├── dataset.py                              # Flat question/answer loader, custom import, composable filtering/search, multi-strategy & quota sampler, token estimator
 ├── numeric.py                              # <RESULT> XML + prose claim parser, EO unit canonicalizer, scope-matched scorer
 └── statistics.py                           # Paired bootstrap 95% CI, McNemar, Wilcoxon, Bradley-Terry Elo, R7 classifier
@@ -76,7 +76,7 @@ mcp_servers/geostars-benchmark-dataset/     # Local containerized stdio MCP serv
     └── server.py                           # FastMCP/MCPServer tool registrations
 
 skills/geostars-benchmark/                  # Containerized agentskills.io skill (`./scripts/eobench`)
-├── SKILL.md                                # Skill frontmatter, mandatory prompt/MCP/timing rules & workflow
+├── SKILL.md                                # Skill frontmatter, mandatory prompt/MCP/timing/trace rules & workflow
 ├── container.toml                          # Docker runtime manifest (image, bridge network, env passthrough, mounts, CLI)
 ├── Dockerfile                              # Extends geostars-core:base with httpx>=0.27
 ├── references/
@@ -85,12 +85,13 @@ skills/geostars-benchmark/                  # Containerized agentskills.io skill
 └── src/geostars_benchmark/
     ├── __init__.py
     ├── arms.py                             # 15 built-in ArmConfigs, 12 default track pairs, GEE codegen prompt template
-    ├── eve_runner.py                       # Async EVE HTTP/SSE client, SystemSnapshot (+ duration_s), check-index, resumable runner
-    ├── ingestors.py                        # Native adapters for gee-analysis, geostars-litwebreview, JSONL (+ duration_s) & task exporter
+    ├── tracing.py                          # Secret redaction, thinking extraction, traces.jsonl discovery, BenchmarkTrace builder & writer
+    ├── eve_runner.py                       # Async EVE HTTP/SSE client with retries/backoff, full SSE thinking/trace capture, SystemSnapshot, resumable runner
+    ├── ingestors.py                        # Native adapters for gee-analysis, geostars-litwebreview, JSONL (+ duration_s, thinking/retries/traces) & task exporter
     ├── scoring.py                          # Deterministic R1–R6 engine, blind packets/unblinder, stage-timing merger, Track 1–5 aggregator
-    ├── report_renderer.py                  # Warm editorial benchmark_report.html, index.html, CSV & Markdown/LaTeX (+ prompt & timings)
+    ├── report_renderer.py                  # Warm editorial benchmark_report.html, adjacent benchmark_report_trace.json, index.html, CSV & Markdown/LaTeX
     ├── io_utils.py                         # Host-UID-aligned atomic file, JSONL & timings.jsonl persistence helpers
-    └── cli.py                              # Unified `eobench` argparse CLI (12 subcommands incl. `log-timing`)
+    └── cli.py                              # Unified `eobench` argparse CLI (14 subcommands incl. `log-timing`, `log-trace`, `export-trace`)
 ```
 
 ### Container Runtime & Credentials (`container.toml`)
@@ -943,22 +944,24 @@ While deterministic scoring runs out of the box (simply omit `--judgements` on `
 
 ## 7. End-to-End Workflow, CLI Reference & Output Bundle
 
-### Complete `./scripts/eobench` Command Reference (12 Subcommands)
+### Complete `./scripts/eobench` Command Reference (14 Subcommands)
 
 | Subcommand | Required / Key Flags | Purpose & Output |
 | :--- | :--- | :--- |
-| `dataset inspect` | `--input` | Prints JSON distributions of collections, domains, years, archetypes, and reference coverage for `eoqa_benchmark.json`. |
-| `dataset sample` | `--input`, `--output`, `--preset {smoke,standard,full,custom}`, `--n`, `--seed`, `--strategy`, `--domains`, `--exclude-domains`, `--collections`, `--archetypes`, `--exclude-archetypes`, `--ids`, `--exclude-ids`, `--year-min`, `--year-max`, `--query`, `--prompt` / `--prompt-file`, `--timing-log` | Writes a frozen `SplitManifest` JSON (with `generation_prompt` & `sampling_duration_s`) and logs `sampling` timing to `timings.jsonl`. |
-| `dataset import-custom` | `--output`, `--input` (JSON/YAML/CSV/txt) and/or repeatable `--question`, `--domain`, `--seed`, `--prompt` / `--prompt-file`, `--timing-log` | Imports user-supplied EO questions (with or without reference answers) into a `SplitManifest` and logs `sampling` timing. |
-| `dataset check-index` | `--split`, `--collections`, `--k` (default `5`), `--timing-log`, `--output` | Zero-token `POST /retrieve` check tagging `in_eve_index` and `index_check_top_score` on every question with a `source_paper`, logging `index_check` timing. |
-| `run-eve` | `--split`, `--output-dir`, `--arms` (CSV, default `eve_rag_instruct`), `--arms-file`, `--no-resume`, `--max-tokens`, `--concurrency` (default `1`), `--timing-log`, `--notes` | Runs EVE arms with immutable `SystemSnapshot`s (+ wall-clock `duration_s`), resumable `responses.jsonl`, automatic `eve:<arm_id>` timing logs, conversation cleanup, and Track 4 `codegen/<arm>/<qid>.py` export. |
-| `export-tasks` | `--split`, `--output`, `--timing-log` | Exports `host_tasks.json` containing clean questions, `gee_codegen_prompt`s, and per-track execution instructions for external peers. |
-| `ingest-arm` | `--arm`, `--output-dir`, one of `--from-gee-dir` / `--from-litwebreview-dir` / `--from-jsonl`, optional `--modality`, `--duration-s`, `--timing-log`, `--notes` | Converts native `gee-analysis`, `geostars-litwebreview`, or generic JSONL outputs into standard `responses.jsonl` + `snapshots.json` (+ measured `host_agent:<arm_id>` timing when `--duration-s` is provided). |
-| `judge-prepare` | `--split`, `--runs` (CSV of run dirs/JSONLs), `--output-dir`, `--seed`, `--timing-log` | Generates randomized `blind_packets.json` and `blind_key.json` for blinded host-agent evaluation and logs `judge_prepare` timing. |
+| `dataset inspect` | `--input`, optional `--trace-log` | Prints JSON distributions of collections, domains, years, archetypes, and reference coverage for `eoqa_benchmark.json`. |
+| `dataset sample` | `--input`, `--output`, `--preset {smoke,standard,full,custom}`, `--n`, `--seed`, `--strategy`, `--domains`, `--exclude-domains`, `--collections`, `--archetypes`, `--exclude-archetypes`, `--ids`, `--exclude-ids`, `--year-min`, `--year-max`, `--query`, `--prompt` / `--prompt-file`, `--timing-log`, `--trace-log` | Writes a frozen `SplitManifest` JSON (with `generation_prompt` & `sampling_duration_s`) and logs `sampling` timing + CLI trace. |
+| `dataset import-custom` | `--output`, `--input` (JSON/YAML/CSV/txt) and/or repeatable `--question`, `--domain`, `--seed`, `--prompt` / `--prompt-file`, `--timing-log`, `--trace-log` | Imports user-supplied EO questions (with or without reference answers) into a `SplitManifest` and logs `sampling` timing + CLI trace. |
+| `dataset check-index` | `--split`, `--collections`, `--k` (default `5`), `--max-retries` (default `2`), `--retry-backoff-s` (default `1.0`), `--timing-log`, `--trace-log`, `--output` | Zero-token `POST /retrieve` check tagging `in_eve_index` and `index_check_top_score` on every question with a `source_paper`, logging timings and HTTP/retry/error traces. |
+| `run-eve` | `--split`, `--output-dir`, `--arms` (CSV, default `eve_rag_instruct`), `--arms-file`, `--no-resume`, `--max-tokens`, `--concurrency` (default `1`), `--max-retries` (default `2`), `--retry-backoff-s` (default `1.0`), `--timing-log`, `--trace-log`, `--notes` | Runs EVE arms with immutable `SystemSnapshot`s (+ wall-clock `duration_s`), automatic transient-error retries, resumable `responses.jsonl` (+ `thinking`, `provider_trace`, `attempts`), automatic `timings.jsonl` & `traces.jsonl` logging, conversation cleanup, and Track 4 `codegen/<arm>/<qid>.py` export. |
+| `export-tasks` | `--split`, `--output`, `--timing-log`, `--trace-log` | Exports `host_tasks.json` containing clean questions, `gee_codegen_prompt`s, and per-track execution instructions for external peers. |
+| `ingest-arm` | `--arm`, `--output-dir`, one of `--from-gee-dir` / `--from-litwebreview-dir` / `--from-jsonl`, optional `--modality`, `--duration-s`, `--timing-log`, `--trace-log`, `--notes` | Converts native `gee-analysis`, `geostars-litwebreview`, or generic JSONL outputs into standard `responses.jsonl` + `snapshots.json` + `traces.jsonl` (preserving `thinking`, `attempts`/`retries`, `error`, and `provider_trace`). |
+| `judge-prepare` | `--split`, `--runs` (CSV of run dirs/JSONLs), `--output-dir`, `--seed`, `--timing-log`, `--trace-log` | Generates randomized `blind_packets.json` and `blind_key.json` for blinded host-agent evaluation and logs `judge_prepare` timing + trace. |
 | `log-timing` | `--timing-log`, `--stage`, `--duration-s` (or `--started-at` + `--ended-at`), optional `--component`, `--label`, `--item-count`, `--arm-id`, `--source`, `--notes` | Appends a wall-clock `StageTiming` entry to `timings.jsonl` for host-orchestrated phases (`llm_judging`, `host_agent`, MCP `sampling`, etc.). |
-| `score` | `--split`, `--runs`, `--output`, optional `--judgements`, `--blind-key`, `--benchmark-id`, `--prompt` / `--prompt-file`, `--timings`, `--timing-log` | Computes deterministic signals, merges optional blind judgements (including `judging_duration_s`), auto-discovers `timings.jsonl` files, embeds `generation_prompt` and `stage_timings`, and writes `benchmark_summary.json`. |
-| `compare` | `--split`, `--eve-run`, `--peer-run`, `--eve-arm`, `--peer-arm`, `--output`, optional `--eve-label`, `--peer-label`, `--track` (default `track5_evolution`), `--prompt` / `--prompt-file`, `--timings`, `--timing-log` | Performs a dedicated head-to-head comparison between two separate run folders (Track 5 EVE evolutions or any custom pair) with prompt provenance and merged stage timings. |
-| `report` | `--summary`, `--output-dir`, optional `--split`, `--runs`, `--prompt` / `--prompt-file` (**required** unless recorded on summary/split; `--allow-empty-prompt` for legacy runs), `--timings`, `--timing-log` | Enforces prompt provenance and renders the full visual and tabular report bundle (`benchmark_report.html`, `index.html`, `summary_scores.csv`, `summary_tables.md`) with Generation Prompt and Execution Timing Breakdown. |
+| `log-trace` | `--trace-log`, `--from-file` OR single-event flags (`--event-type`, `--stage`, `--component`, `--arm-id`, `--question-id`, `--provider`, `--model`, `--operation`, `--attempt`, `--max-attempts`, `--retry-delay-s`, `--failed`, `--status-code`, `--duration-s`, `--request`/`--request-file`/`--request-json`, `--response`/`--response-file`/`--response-json`, `--thinking`/`--thinking-file`, `--error-type`, `--error`, `--metadata-json`) | Appends secret-redacted `TraceEvent` record(s) for host-side calls, LLM responses, thinking/reasoning, tool calls, blind judging, retries, or errors into `traces.jsonl`. |
+| `export-trace` | `--for-report` and/or `--output`, optional `--summary`, `--split`, `--runs`, `--traces`, `--trace-log`, `--judgements`, `--blind-key`, `--timings`, `--prompt` / `--prompt-file` | Compiles and writes an adjacent `<report_stem>_trace.json` (`BenchmarkTrace`) for any standalone or custom report. |
+| `score` | `--split`, `--runs`, `--output`, optional `--judgements`, `--blind-key`, `--benchmark-id`, `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Computes deterministic signals, merges optional blind judgements (including `judging_duration_s`), auto-discovers `timings.jsonl` files, embeds `generation_prompt` and `stage_timings`, and writes `benchmark_summary.json`. |
+| `compare` | `--split`, `--eve-run`, `--peer-run`, `--eve-arm`, `--peer-arm`, `--output`, optional `--eve-label`, `--peer-label`, `--track` (default `track5_evolution`), `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Performs a dedicated head-to-head comparison between two separate run folders (Track 5 EVE evolutions or any custom pair) with prompt provenance and merged stage timings. |
+| `report` | `--summary`, `--output-dir`, optional `--split`, `--runs`, `--report-name` (default `benchmark_report.html`), `--trace-output`, `--traces`, `--trace-log`, `--judgements`, `--blind-key`, `--prompt` / `--prompt-file` (**required** unless recorded on summary/split; `--allow-empty-prompt` for legacy runs), `--timings`, `--timing-log` | Enforces prompt provenance and renders the full report bundle: `benchmark_report.html`, **adjacent `benchmark_report_trace.json`** (all calls, LLM responses, thinking, tool calls, errors, retries), `index.html`, `summary_scores.csv`, and `summary_tables.md`. |
 
 ### Rendered Output Bundle (`eobench report`)
 
@@ -968,25 +971,28 @@ A completed benchmark output directory typically has this layout:
 bench_out/
 ├── generation_prompt.txt            # Exact verbatim user prompt used to generate the benchmark
 ├── timings.jsonl                    # Append-only wall-clock StageTiming log across all phases
+├── traces.jsonl                     # Append-only secret-redacted TraceEvent log across all phases
 ├── split_manifest.json              # Frozen SplitManifest (with generation_prompt, sampling_duration_s, optional in_eve_index)
 ├── host_tasks.json                  # Exported prompts for external peers
 ├── runs/
 │   ├── eve_current/
-│   │   ├── responses.jsonl          # Resumable per-(question, arm) ArmResponses
+│   │   ├── responses.jsonl          # Resumable per-(question, arm) ArmResponses (+ thinking, provider_trace, attempts)
 │   │   ├── snapshots.json           # Immutable SystemSnapshots (+ duration_s)
 │   │   ├── timings.jsonl            # Per-arm wall-clock EVE execution timings
+│   │   ├── traces.jsonl             # Per-arm HTTP/SSE/thinking/retry/error TraceEvents
 │   │   └── codegen/<arm>/<qid>.py   # Track 4 final extracted GEE scripts
-│   ├── litwebreview/                # Ingested geostars-litwebreview run (+ timings.jsonl)
-│   └── gee_analysis/                # Ingested gee-analysis run (+ timings.jsonl)
+│   ├── litwebreview/                # Ingested geostars-litwebreview run (+ timings.jsonl, traces.jsonl)
+│   └── gee_analysis/                # Ingested gee-analysis run (+ timings.jsonl, traces.jsonl)
 ├── judging/
 │   ├── blind_packets.json           # Anonymized shuffled packets
 │   ├── blind_key.json               # Unblinding map
-│   └── judgements.json              # Host coding agent blind scores (+ judging_duration_s)
+│   └── judgements.json              # Host coding agent blind scores (+ judging_duration_s, optional thinking)
 ├── benchmark_summary.json           # Complete BenchmarkSummary JSON (+ generation_prompt & stage_timings)
-├── benchmark_report.html            # Warm cartographic editorial HTML dashboard
-├── index.html                       # Offline asset directory linking all outputs (+ prompt & timing pills)
+├── benchmark_report.html            # Warm cartographic editorial HTML dashboard (+ Execution Trace & Errors section)
+├── benchmark_report_trace.json      # Consolidated secret-redacted BenchmarkTrace JSON adjacent to benchmark_report.html
+├── index.html                       # Offline asset directory linking all outputs (+ prompt, timing & trace pills)
 ├── summary_scores.csv               # 19-column flat per-(question, arm) CSV
-└── summary_tables.md                # Copy-ready Markdown tables (+ Generation Prompt, Timing Breakdown) + booktabs LaTeX table
+└── summary_tables.md                # Copy-ready Markdown tables (+ Generation Prompt, Trace link, Timing Breakdown) + booktabs LaTeX table
 ```
 
 #### Interactive Sections in `benchmark_report.html`
@@ -1020,7 +1026,7 @@ All contracts live in `src/geostars_core/benchmark/models.py` (Pydantic v2 with 
 | `SystemSnapshot` | Immutable execution provenance (`snapshot_id`, `captured_at`, `eve_api_version`, `resolved_models`, `prompt_template_hash`, `split_id`, `duration_s`, and effective arm parameters). |
 | `ExtractedClaim` | Unit-canonicalized numeric claim (`value`, `range_low/high`, `uncertainty`, `approximate`, `unit`, `canonical_unit`, `canonical_value/low/high`, `unit_family`, `variable_name`, `scope_text`, `source_ref`, `comparability`). |
 | `FinalCodeArtifact` | Final GEE script audit (`script_code`, `script_path`, `mermaid_dag`, `ast_ok`, `exec_ok`, `valid/invalid_datasets`, `valid/invalid_bands`, `static_risk_count`, `static_risks`, `formula_issues`, `result_items`). |
-| `ArmResponse` | Single `(question, arm)` execution record (`ok`, `answer`, `numeric_only`, `claims`, `sources`, `citations`, `tool_calls`, `tool_results`, `final_code`, `validation_summary`, `latency_s`, `ttft_s`, token counts, `usage`, `trace_id`, `error`). |
+| `ArmResponse` | Single `(question, arm)` execution record (`ok`, `answer`, `thinking`, `numeric_only`, `claims`, `sources`, `citations`, `tool_calls`, `tool_results`, `final_code`, `validation_summary`, `latency_s`, `ttft_s`, token counts, `usage`, `trace_id`, `provider_trace`, `retry_count`, `attempts`, `error`). |
 | `DeterministicSignals` | Automated quantitative, retrieval, code-audit, abstention, and default `auto_r1`–`auto_r6` values attached to each score. |
 | `RubricScores` | Unified per-`(question, arm)` `R1`–`R6` scores, `outcome_category`, `failure_attribution`, `judged_by`, `rationale`, and `signals`. |
 | `PairwiseJudgement` | Unblinded pairwise preference (`question_id`, `matchup_id`, `track`, `arm_a`, `arm_b`, `winner`, `dimension_winners`, `rationale`, `blind_order_swapped`). |
@@ -1031,3 +1037,7 @@ All contracts live in `src/geostars_core/benchmark/models.py` (Pydantic v2 with 
 | `ArmSummary` | Aggregate arm scorecard (`rubric_means`, `outcome_counts`, `failure_counts`, `p50`/`p95` latency, tokens, `exec_ok_rate`, `paper_hit_rate`, corpus/index/domain `R1` breakdowns). |
 | `StageTiming` | Wall-clock timing record for a benchmark component/stage (`stage`, auto-inferred `component`, `label`, `duration_s`, `started_at`, `ended_at`, `item_count`, `arm_id`, `source`, `notes`). |
 | `BenchmarkSummary` | Top-level serialized artifact consumed by `eobench report` (`generation_prompt`, `stage_timings`, `arms`, `track_comparisons`, `per_question_scores`, `pairwise_judgements`). |
+| `TraceEventType` | Canonical trace event category (`cli_command`, `http_call`, `llm_call`, `thinking`, `tool_call`, `retry`, `error`, `judging`, `ingestion`, `stage`). |
+| `TraceEvent` | Single chronological execution trace entry (`event_id`, `timestamp`, `duration_s`, `event_type`, `stage`, `component`, `arm_id`, `question_id`, `provider`, `model`, `operation`, `attempt`/`max_attempts`, `is_retry`, `retry_delay_s`, `ok`, `status_code`, `request`, `response`, `thinking`, `tool_calls`, `tool_results`, `sse_events`, `provider_trace`, `trace_id`, `usage`, `latencies`, `error_type`, `error`, `metadata`). |
+| `TraceStats` | Aggregate trace counts (`total_events`, breakdowns by type/component/arm, `total_calls`, `total_llm_calls`, `total_tool_calls`, `total_thinking_events`, `total_errors`, `total_retries`, `total_tokens`). |
+| `BenchmarkTrace` | Consolidated, secret-redacted JSON trace written adjacent to every generated report (`benchmark_report_trace.json` / `<report_stem>_trace.json`), containing `stats`, `snapshots`, `stage_timings`, chronological `events`, complete `responses`, `judgements`, `errors_summary`, and `retries_summary`. |

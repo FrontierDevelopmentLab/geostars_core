@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,11 @@ from geostars_benchmark.io_utils import (
     read_jsonl,
     write_jsonl,
 )
+from geostars_benchmark.tracing import (
+    append_trace_event,
+    extract_thinking_from_payload,
+    extract_thinking_from_text,
+)
 from geostars_core.benchmark.models import (
     ArmModality,
     ArmResponse,
@@ -24,6 +30,8 @@ from geostars_core.benchmark.models import (
     SplitManifest,
     StageTiming,
     SystemSnapshot,
+    TraceEvent,
+    TraceEventType,
 )
 from geostars_core.benchmark.numeric import convert_to_canonical, extract_claims_from_text
 
@@ -121,6 +129,214 @@ def _infer_qid(path: Path, data: dict[str, Any]) -> str:
     return path.parent.name
 
 
+def _extract_peer_trace_fields(
+    raw: Mapping[str, Any],
+    answer_text: str,
+) -> tuple[str, Any, int, list[dict[str, Any]], dict[str, Any]]:
+    """Extract thinking, provider trace, retry count, attempts, and extra metadata from a record."""
+    thinking = extract_thinking_from_payload(raw)
+    if not thinking:
+        thinking = extract_thinking_from_text(answer_text)
+    provider_trace = (
+        raw.get("provider_trace")
+        if raw.get("provider_trace") is not None
+        else (
+            raw.get("trace")
+            if raw.get("trace") is not None
+            else raw.get("execution_trace")
+        )
+    )
+    if not thinking and provider_trace is not None:
+        thinking = extract_thinking_from_payload(provider_trace)
+
+    raw_attempts = raw.get("attempts") or raw.get("retries")
+    attempts: list[dict[str, Any]] = (
+        [dict(a) for a in raw_attempts if isinstance(a, Mapping)]
+        if isinstance(raw_attempts, list)
+        else []
+    )
+    raw_rc = raw.get("retry_count")
+    if isinstance(raw_rc, int) and raw_rc >= 0:
+        retry_count = raw_rc
+    elif attempts:
+        retry_count = max(0, len(attempts) - 1)
+    else:
+        retry_count = 0
+
+    meta: dict[str, Any] = {}
+    if isinstance(raw.get("raw_metadata"), Mapping):
+        meta.update(dict(raw["raw_metadata"]))
+    for extra_key in (
+        "stderr",
+        "returncode",
+        "model",
+        "provider",
+        "queries",
+        "search_errors",
+        "prompt",
+        "request",
+    ):
+        if raw.get(extra_key) is not None and extra_key not in meta:
+            meta[extra_key] = raw[extra_key]
+    return (thinking, provider_trace, retry_count, attempts, meta)
+
+
+def _emit_ingested_traces(
+    *,
+    responses: Sequence[ArmResponse],
+    raw_records_by_qid: Mapping[str, Mapping[str, Any]],
+    arm_id: str,
+    provider: str,
+    source_desc: str,
+    output_dir: Path | None,
+    trace_log: str | Path | None,
+) -> None:
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    for cand in (
+        (output_dir / "traces.jsonl") if output_dir is not None else None,
+        Path(trace_log) if trace_log is not None else None,
+    ):
+        if cand is None:
+            continue
+        res = cand.resolve()
+        if res not in seen:
+            seen.add(res)
+            targets.append(cand)
+    if not targets:
+        return
+
+    comp = "eve" if provider == "eve" or arm_id.startswith("eve_") else "host_agent"
+    stage = f"{comp}:{arm_id}"
+
+    def _log(ev: TraceEvent) -> None:
+        for target in targets:
+            append_trace_event(target, ev)
+
+    for resp in responses:
+        raw = raw_records_by_qid.get(resp.question_id, {})
+        raw_trace_events = raw.get("trace_events")
+        if isinstance(raw_trace_events, list):
+            for idx, item in enumerate(raw_trace_events):
+                if not isinstance(item, Mapping):
+                    continue
+                rec = dict(item)
+                rec.setdefault("event_id", f"ing_{arm_id}_{resp.question_id}_ev{idx + 1}")
+                rec.setdefault("stage", stage)
+                rec.setdefault("component", comp)
+                rec.setdefault("arm_id", arm_id)
+                rec.setdefault("question_id", resp.question_id)
+                rec.setdefault("provider", provider)
+                _log(TraceEvent.model_validate(rec))
+
+        total_att = max(1, len(resp.attempts), resp.retry_count + 1)
+        for idx, att in enumerate(resp.attempts, start=1):
+            att_num = int(att.get("attempt") or idx)
+            att_ok = bool(att.get("ok", True))
+            if att_num > 1 or not att_ok or att.get("error"):
+                _log(
+                    TraceEvent(
+                        event_id=f"ing_{arm_id}_{resp.question_id}_att{att_num}",
+                        event_type=(
+                            TraceEventType.RETRY
+                            if (att.get("will_retry") or att_num > 1)
+                            else TraceEventType.ERROR
+                        ),
+                        stage=stage,
+                        component=comp,
+                        arm_id=arm_id,
+                        question_id=resp.question_id,
+                        provider=provider,
+                        model=str(resp.raw_metadata["model"])
+                        if resp.raw_metadata.get("model")
+                        else None,
+                        operation=str(att.get("operation") or f"{resp.modality.value}_attempt"),
+                        attempt=att_num,
+                        max_attempts=total_att,
+                        is_retry=att_num > 1 or bool(att.get("will_retry")),
+                        retry_delay_s=float(att["retry_delay_s"])
+                        if isinstance(att.get("retry_delay_s"), (int, float))
+                        else None,
+                        duration_s=float(att["duration_s"])
+                        if isinstance(att.get("duration_s"), (int, float))
+                        else None,
+                        ok=att_ok,
+                        status_code=int(att["status_code"])
+                        if isinstance(att.get("status_code"), int)
+                        else None,
+                        error_type=str(att["error_type"]) if att.get("error_type") else None,
+                        error=str(att["error"]) if att.get("error") else None,
+                    )
+                )
+
+        _log(
+            TraceEvent(
+                event_id=f"ing_{arm_id}_{resp.question_id}",
+                event_type=TraceEventType.LLM_CALL,
+                stage=stage,
+                component=comp,
+                arm_id=arm_id,
+                question_id=resp.question_id,
+                provider=provider,
+                model=str(resp.raw_metadata["model"]) if resp.raw_metadata.get("model") else None,
+                operation=f"ingest:{resp.modality.value}",
+                attempt=total_att,
+                max_attempts=total_att,
+                is_retry=resp.retry_count > 0,
+                duration_s=resp.latency_s,
+                ok=resp.ok,
+                request=resp.raw_metadata.get("request") or resp.raw_metadata.get("prompt"),
+                response={
+                    "answer": resp.answer,
+                    "numeric_only": resp.numeric_only,
+                    "sources": resp.sources,
+                    "citations": resp.citations,
+                    "final_code": (
+                        resp.final_code.model_dump(mode="json")
+                        if resp.final_code is not None
+                        else None
+                    ),
+                    "validation_summary": resp.validation_summary,
+                },
+                thinking=resp.thinking,
+                tool_calls=list(resp.tool_calls),
+                tool_results=list(resp.tool_results),
+                provider_trace=resp.provider_trace,
+                trace_id=resp.trace_id,
+                usage=resp.usage
+                if resp.usage is not None
+                else (
+                    {"total_tokens": resp.total_tokens} if resp.total_tokens is not None else None
+                ),
+                error=resp.error,
+                metadata={
+                    "ingested_from": source_desc,
+                    "retry_count": resp.retry_count,
+                    "stderr": resp.raw_metadata.get("stderr"),
+                },
+            )
+        )
+
+    _log(
+        TraceEvent(
+            event_type=TraceEventType.INGESTION,
+            stage=stage,
+            component=comp,
+            arm_id=arm_id,
+            provider=provider,
+            operation="ingest_arm",
+            ok=True,
+            metadata={
+                "source": source_desc,
+                "ingested_count": len(responses),
+                "ok_count": sum(1 for r in responses if r.ok),
+                "error_count": sum(1 for r in responses if not r.ok),
+                "total_retries": sum(r.retry_count for r in responses),
+            },
+        )
+    )
+
+
 def _write_ingested_timing(
     out: Path,
     *,
@@ -157,6 +373,7 @@ def ingest_gee_analysis_dir(
     output_dir: str | Path | None = None,
     notes: str = "",
     duration_s: float | None = None,
+    trace_log: str | Path | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest native ``gee-analysis`` ``QuestionRecord`` JSONs (+ optional validation)."""
     root = Path(source_dir)
@@ -173,7 +390,8 @@ def ingest_gee_analysis_dir(
             "step8_litwebreview.json",
             "snapshots.json",
             "split_manifest.json",
-        }:
+            "benchmark_report_trace.json",
+        } or p.name.endswith("_trace.json"):
             continue
         record_files.append(p)
 
@@ -188,11 +406,13 @@ def ingest_gee_analysis_dir(
     )
 
     responses: list[ArmResponse] = []
+    raw_by_qid: dict[str, Mapping[str, Any]] = {}
     for rpath in record_files:
         raw = json.loads(rpath.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             continue
         qid = _infer_qid(rpath, raw)
+        raw_by_qid[qid] = raw
 
         # Optional sibling validation_result.json
         val_data: dict[str, Any] | None = None
@@ -301,6 +521,9 @@ def ingest_gee_analysis_dir(
                 "severity_counts": val_data.get("severity_counts"),
             }
 
+        thinking, p_trace, retry_cnt, attempts, raw_meta = _extract_peer_trace_fields(
+            raw, answer_text
+        )
         responses.append(
             ArmResponse(
                 question_id=qid,
@@ -309,8 +532,11 @@ def ingest_gee_analysis_dir(
                 snapshot_id=snap.snapshot_id,
                 ok=exec_ok is not False and not raw.get("error"),
                 answer=answer_text,
+                thinking=thinking,
                 numeric_only=_is_numeric_only_answer(answer_text, claims),
                 claims=claims,
+                tool_calls=list(raw.get("tool_calls") or []),
+                tool_results=list(raw.get("tool_results") or []),
                 final_code=final_code,
                 validation_summary=val_summary,
                 latency_s=float(raw["latency_s"])
@@ -319,16 +545,20 @@ def ingest_gee_analysis_dir(
                 total_tokens=int(raw["total_tokens"])
                 if isinstance(raw.get("total_tokens"), (int, float))
                 else None,
+                provider_trace=p_trace,
+                retry_count=retry_cnt,
+                attempts=attempts,
                 error=str(raw["error"]) if raw.get("error") else None,
+                raw_metadata=raw_meta,
             )
         )
 
-    if output_dir is not None:
-        out = Path(output_dir)
-        write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
-        atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+    out_path = Path(output_dir) if output_dir is not None else None
+    if out_path is not None:
+        write_jsonl(out_path / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
+        atomic_write_json(out_path / "snapshots.json", [snap.model_dump(mode="json")])
         _write_ingested_timing(
-            out,
+            out_path,
             arm_id=arm_id,
             label=arm_cfg.label if arm_cfg else arm_id,
             provider=snap.provider,
@@ -336,6 +566,15 @@ def ingest_gee_analysis_dir(
             item_count=len(responses),
             notes=notes,
         )
+    _emit_ingested_traces(
+        responses=responses,
+        raw_records_by_qid=raw_by_qid,
+        arm_id=arm_id,
+        provider=snap.provider,
+        source_desc=str(root),
+        output_dir=out_path,
+        trace_log=trace_log,
+    )
     return (responses, snap)
 
 
@@ -346,6 +585,7 @@ def ingest_litwebreview_dir(
     output_dir: str | Path | None = None,
     notes: str = "",
     duration_s: float | None = None,
+    trace_log: str | Path | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest native ``geostars-litwebreview`` evidence & Step 8 JSONs (multi-result fair)."""
     root = Path(source_dir)
@@ -354,7 +594,14 @@ def ingest_litwebreview_dir(
         ev_files = [
             p
             for p in sorted(root.rglob("*.json"))
-            if p.name not in {"step8_litwebreview.json", "snapshots.json", "split_manifest.json"}
+            if p.name
+            not in {
+                "step8_litwebreview.json",
+                "snapshots.json",
+                "split_manifest.json",
+                "benchmark_report_trace.json",
+            }
+            and not p.name.endswith("_trace.json")
         ]
 
     ts = datetime.now(UTC)
@@ -368,11 +615,13 @@ def ingest_litwebreview_dir(
     )
 
     responses: list[ArmResponse] = []
+    raw_by_qid: dict[str, Mapping[str, Any]] = {}
     for ev_path in ev_files:
         ev = json.loads(ev_path.read_text(encoding="utf-8"))
         if not isinstance(ev, dict):
             continue
         qid = _infer_qid(ev_path, ev)
+        raw_by_qid[qid] = ev
 
         step8_data: dict[str, Any] | None = None
         step8_path = ev_path.parent / "step8_litwebreview.json"
@@ -460,6 +709,9 @@ def ingest_litwebreview_dir(
         if not claims and synthesis:
             claims = extract_claims_from_text(synthesis, source_ref=arm_id)
 
+        thinking, p_trace, retry_cnt, attempts, raw_meta = _extract_peer_trace_fields(
+            ev, synthesis
+        )
         responses.append(
             ArmResponse(
                 question_id=qid,
@@ -468,6 +720,7 @@ def ingest_litwebreview_dir(
                 snapshot_id=snap.snapshot_id,
                 ok=not bool(ev.get("unavailable_reason")),
                 answer=synthesis,
+                thinking=thinking,
                 numeric_only=False,
                 claims=claims,
                 sources=sources,
@@ -480,21 +733,27 @@ def ingest_litwebreview_dir(
                     }
                     for s in sources
                 ],
+                tool_calls=list(ev.get("tool_calls") or []),
+                tool_results=list(ev.get("tool_results") or []),
                 validation_summary=step8_data,
                 latency_s=float(ev["latency_s"])
                 if isinstance(ev.get("latency_s"), (int, float))
                 else None,
+                provider_trace=p_trace,
+                retry_count=retry_cnt,
+                attempts=attempts,
                 error=str(ev["unavailable_reason"]) if ev.get("unavailable_reason") else None,
+                raw_metadata=raw_meta,
             )
         )
 
-    if output_dir is not None:
-        out = Path(output_dir)
-        write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
-        atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+    out_path = Path(output_dir) if output_dir is not None else None
+    if out_path is not None:
+        write_jsonl(out_path / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
+        atomic_write_json(out_path / "snapshots.json", [snap.model_dump(mode="json")])
         lit_cfg = BUILTIN_ARMS.get(arm_id)
         _write_ingested_timing(
-            out,
+            out_path,
             arm_id=arm_id,
             label=lit_cfg.label if lit_cfg else arm_id,
             provider=snap.provider,
@@ -502,6 +761,15 @@ def ingest_litwebreview_dir(
             item_count=len(responses),
             notes=notes,
         )
+    _emit_ingested_traces(
+        responses=responses,
+        raw_records_by_qid=raw_by_qid,
+        arm_id=arm_id,
+        provider=snap.provider,
+        source_desc=str(root),
+        output_dir=out_path,
+        trace_log=trace_log,
+    )
     return (responses, snap)
 
 
@@ -513,6 +781,7 @@ def ingest_generic_jsonl(
     output_dir: str | Path | None = None,
     notes: str = "",
     duration_s: float | None = None,
+    trace_log: str | Path | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
     """Ingest generic JSON/JSONL records (e.g. ``host_llm``, ``host_gee_codegen``, custom peers)."""
     records = read_jsonl(Path(source_file))
@@ -530,10 +799,12 @@ def ingest_generic_jsonl(
     )
 
     responses: list[ArmResponse] = []
+    raw_by_qid: dict[str, Mapping[str, Any]] = {}
     for rec in records:
         qid = str(rec.get("question_id") or rec.get("id") or "").strip()
         if not qid:
             continue
+        raw_by_qid[qid] = rec
         answer = str(rec.get("answer") or "")
         raw_claims = rec.get("claims")
         claims = (
@@ -543,6 +814,7 @@ def ingest_generic_jsonl(
         )
         raw_fc = rec.get("final_code")
         final_code = FinalCodeArtifact.model_validate(raw_fc) if isinstance(raw_fc, dict) else None
+        thinking, p_trace, retry_cnt, attempts, raw_meta = _extract_peer_trace_fields(rec, answer)
         responses.append(
             ArmResponse(
                 question_id=qid,
@@ -551,6 +823,7 @@ def ingest_generic_jsonl(
                 snapshot_id=snap.snapshot_id,
                 ok=bool(rec.get("ok", True)) and not bool(rec.get("error")),
                 answer=answer,
+                thinking=thinking,
                 numeric_only=bool(rec.get("numeric_only"))
                 if isinstance(rec.get("numeric_only"), bool)
                 else _is_numeric_only_answer(answer, claims),
@@ -566,19 +839,34 @@ def ingest_generic_jsonl(
                 latency_s=float(rec["latency_s"])
                 if isinstance(rec.get("latency_s"), (int, float))
                 else None,
+                input_tokens=int(rec["input_tokens"])
+                if isinstance(rec.get("input_tokens"), (int, float))
+                else None,
+                output_tokens=int(rec["output_tokens"])
+                if isinstance(rec.get("output_tokens"), (int, float))
+                else None,
+                reasoning_tokens=int(rec["reasoning_tokens"])
+                if isinstance(rec.get("reasoning_tokens"), (int, float))
+                else None,
                 total_tokens=int(rec["total_tokens"])
                 if isinstance(rec.get("total_tokens"), (int, float))
                 else None,
+                usage=rec.get("usage") if isinstance(rec.get("usage"), list) else None,
+                trace_id=str(rec["trace_id"]) if rec.get("trace_id") else None,
+                provider_trace=p_trace,
+                retry_count=retry_cnt,
+                attempts=attempts,
                 error=str(rec["error"]) if rec.get("error") else None,
+                raw_metadata=raw_meta,
             )
         )
 
-    if output_dir is not None:
-        out = Path(output_dir)
-        write_jsonl(out / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
-        atomic_write_json(out / "snapshots.json", [snap.model_dump(mode="json")])
+    out_path = Path(output_dir) if output_dir is not None else None
+    if out_path is not None:
+        write_jsonl(out_path / "responses.jsonl", [r.model_dump(mode="json") for r in responses])
+        atomic_write_json(out_path / "snapshots.json", [snap.model_dump(mode="json")])
         _write_ingested_timing(
-            out,
+            out_path,
             arm_id=arm_id,
             label=arm_cfg.label if arm_cfg else arm_id,
             provider=snap.provider,
@@ -586,6 +874,15 @@ def ingest_generic_jsonl(
             item_count=len(responses),
             notes=notes,
         )
+    _emit_ingested_traces(
+        responses=responses,
+        raw_records_by_qid=raw_by_qid,
+        arm_id=arm_id,
+        provider=snap.provider,
+        source_desc=str(source_file),
+        output_dir=out_path,
+        trace_log=trace_log,
+    )
     return (responses, snap)
 
 
