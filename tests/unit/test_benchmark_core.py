@@ -1,0 +1,245 @@
+"""Unit tests for ``geostars_core.benchmark`` (dataset, numeric matching, statistics, R7)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from geostars_core.benchmark import (
+    BenchmarkTrack,
+    ExtractedClaim,
+    PairedMetricDelta,
+    PairwiseJudgement,
+    StratumComparison,
+    WorthwhileVerdict,
+    bradley_terry_elo,
+    classify_r7_verdict,
+    create_stratified_split,
+    extract_claims_from_text,
+    inspect_dataset,
+    load_custom_questions,
+    load_eoqa_dataset,
+    mcnemar_test,
+    paired_bootstrap_ci,
+    score_numeric_claims,
+    wilcoxon_signed_rank_test,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BENCHMARK_JSON = REPO_ROOT / "data" / "eoqa_benchmark.json"
+
+
+def test_load_real_eoqa_dataset_uses_final_qa_only_and_stratifies() -> None:
+    if not BENCHMARK_JSON.is_file():
+        pytest.skip("data/eoqa_benchmark.json not present")
+
+    questions = load_eoqa_dataset(BENCHMARK_JSON)
+    assert len(questions) == 2393
+
+    # Verify steps & original_question are completely disregarded
+    for q in questions[:15]:
+        assert "steps" not in q.metadata
+        assert "original_question" not in q.metadata
+        assert q.question
+        assert q.reference_answer
+
+    summary = inspect_dataset(questions)
+    assert summary["total_questions"] == 2393
+    assert summary["source_collections"] == {"eve_jan2026": 2293, "websearch": 100}
+    assert len(summary["domains"]) == 13
+
+    smoke = create_stratified_split(questions, preset="smoke", seed=42)
+    assert smoke.total_questions == 20
+    assert smoke.collection_counts == {"eve_jan2026": 10, "websearch": 10}
+    # Deterministic with same seed
+    smoke2 = create_stratified_split(questions, preset="smoke", seed=42)
+    assert [q.id for q in smoke.questions] == [q.id for q in smoke2.questions]
+
+    standard = create_stratified_split(questions, preset="standard", seed=7)
+    assert standard.total_questions == 160
+    assert standard.collection_counts == {"eve_jan2026": 60, "websearch": 100}
+
+
+def test_load_custom_questions_json_yaml_csv_and_inline(tmp_path: Path) -> None:
+    csv_file = tmp_path / "custom.csv"
+    csv_file.write_text(
+        "id,question,reference_answer,domain\n"
+        'u1,"What was the flood area?",12.5 km2,water\n'
+        'u2,"How much ice retreated?",,cryosphere\n',
+        encoding="utf-8",
+    )
+    loaded_csv = load_custom_questions(input_path=csv_file)
+    assert len(loaded_csv) == 2
+    assert loaded_csv[0].reference_answer == "12.5 km2"
+    assert loaded_csv[1].reference_answer is None
+
+    yaml_file = tmp_path / "custom.yaml"
+    yaml_file.write_text(
+        "questions:\n"
+        "  - id: y1\n"
+        "    question: Estimate burnt area in Attica 2024\n"
+        "    domain: wildfires\n",
+        encoding="utf-8",
+    )
+    loaded_yaml = load_custom_questions(
+        input_path=yaml_file,
+        inline_questions=["How fast did Mont Blanc retreat since 2000?"],
+        domain="cryosphere",
+    )
+    assert len(loaded_yaml) == 2
+    assert loaded_yaml[0].id == "y1"
+    assert loaded_yaml[1].source_collection == "user_custom"
+    assert loaded_yaml[1].reference_answer is None
+
+    # JSON custom file with final_qa or plain question
+    json_file = tmp_path / "custom.json"
+    json_file.write_text(
+        json.dumps([{"id": "j1", "question": "Area of lake?", "reference_answer": "45 ha"}]),
+        encoding="utf-8",
+    )
+    loaded_json = load_custom_questions(input_path=json_file)
+    assert len(loaded_json) == 1
+    assert loaded_json[0].reference_answer == "45 ha"
+
+
+def test_multi_result_and_numeric_only_unit_aware_scoring() -> None:
+    # 1. Numeric-only <RESULT> XML with unit conversion: 0.048 km² == 4.8 ha (4% from ~5 ha)
+    ref_text = (
+        "The landslide encompassed an area of ~5 ha, with a ~61 m elevation drop during 2018-2019."
+    )
+    ref_claims = extract_claims_from_text(ref_text, source_ref="reference")
+    # Calendar years 2018-2019 must NOT be extracted as physical measurements
+    assert all(c.value not in {2018.0, 2019.0, 2018.5} for c in ref_claims)
+    assert len(ref_claims) == 2
+
+    gee_xml = (
+        "<RESULT>landslide_area: 0.048 km²</RESULT>\n<RESULT>elevation_drop: 59.4 m</RESULT>\n"
+    )
+    gee_claims = extract_claims_from_text(gee_xml, source_ref="gee_analysis")
+    summary = score_numeric_claims(ref_claims, gee_claims)
+    assert summary.matched_5pct == 2
+    assert summary.recall_5pct == 1.0
+    assert summary.unit_accuracy_rate == 1.0
+    assert summary.median_rel_error is not None and summary.median_rel_error < 0.05
+
+    # 2. Multi-result retrieval fairness: uncertainty ± and clearly labeled not_comparable extra
+    ref_greenland = extract_claims_from_text(
+        "CryoSat-2 and ICESat-2 from 2010 to 2022 show mean ice volume loss of "
+        "196 ± 37 km³/yr and interior elevation agreement of \u22120.2 ± 1.5 cm/yr."
+    )
+    lit_claims = [
+        *extract_claims_from_text(
+            "Mean ice volume loss 210 km³/yr (within 196 ± 37 km³/yr) "
+            "and interior \u22120.1 cm/yr.",
+            source_ref="10.1029/2024gl110822",
+            comparability="direct_comparable",
+        ),
+        ExtractedClaim(
+            value=9999.0,
+            unit="km³/yr",
+            canonical_unit="km³/yr",
+            canonical_value=9999.0,
+            unit_family="volume_rate",
+            scope_text="global cumulative 1900-2020",
+            source_ref="other_paper",
+            comparability="not_comparable",
+        ),
+    ]
+    multi_summary = score_numeric_claims(ref_greenland, lit_claims)
+    assert multi_summary.recall_5pct == 1.0
+    assert multi_summary.median_rel_error == 0.0
+
+
+def test_paired_statistics_bradley_terry_and_r7_verdicts() -> None:
+    a = [4.5, 4.2, 4.0, 4.8, 3.9, 4.4, 4.1, 4.6]
+    b = [3.0, 3.1, 2.8, 3.5, 2.9, 3.2, 3.0, 3.3]
+    delta, lo, hi = paired_bootstrap_ci(a, b, n_resamples=1000, seed=42)
+    assert delta > 1.0
+    assert lo > 0.8 and hi > lo
+
+    w_p = wilcoxon_signed_rank_test(a, b)
+    assert w_p is not None and w_p < 0.05
+
+    m_p = mcnemar_test([True] * 8, [False] * 8)
+    assert m_p is not None and m_p < 0.01
+
+    judgements = [
+        PairwiseJudgement(
+            question_id=f"q{i}",
+            track=BenchmarkTrack.TRACK2_RAG_VS_WEB,
+            arm_a="eve_rag",
+            arm_b="litreview",
+            winner="arm_a" if i < 6 else "arm_b",
+        )
+        for i in range(8)
+    ]
+    elo = bradley_terry_elo(judgements, ["eve_rag", "litreview"])
+    assert elo["eve_rag"] > elo["litreview"]
+
+    # Clear advantage
+    verdict, _, _ = classify_r7_verdict(
+        eve_means={"R1": 4.3, "R4": 4.2, "R6": 3.8},
+        peer_means={"R1": 3.1, "R4": 3.0, "R6": 3.5},
+        paired_deltas={
+            "R1": PairedMetricDelta(
+                metric="R1", eve_mean=4.3, peer_mean=3.1, delta=1.2, ci95_low=0.9, ci95_high=1.5
+            ),
+            "R4": PairedMetricDelta(
+                metric="R4", eve_mean=4.2, peer_mean=3.0, delta=1.2, ci95_low=0.8, ci95_high=1.6
+            ),
+            "R6": PairedMetricDelta(
+                metric="R6", eve_mean=3.8, peer_mean=3.5, delta=0.3, ci95_low=0.0, ci95_high=0.6
+            ),
+        },
+        strata=[],
+        wins=7,
+        losses=1,
+    )
+    assert verdict == WorthwhileVerdict.CLEAR_ADVANTAGE
+
+    # Niche advantage: trails overall slightly, wins strongly in_eve_index
+    verdict_niche, _, conds = classify_r7_verdict(
+        eve_means={"R1": 3.5, "R4": 3.4, "R6": 3.6},
+        peer_means={"R1": 3.8, "R4": 3.7, "R6": 2.7},
+        paired_deltas={
+            "R1": PairedMetricDelta(
+                metric="R1", eve_mean=3.5, peer_mean=3.8, delta=-0.3, ci95_low=-0.6, ci95_high=0.05
+            ),
+            "R4": PairedMetricDelta(
+                metric="R4", eve_mean=3.4, peer_mean=3.7, delta=-0.3, ci95_low=-0.6, ci95_high=0.05
+            ),
+            "R6": PairedMetricDelta(
+                metric="R6", eve_mean=3.6, peer_mean=2.7, delta=0.9, ci95_low=0.6, ci95_high=1.2
+            ),
+        },
+        strata=[
+            StratumComparison(
+                stratum_type="in_eve_index",
+                stratum_value="true",
+                n_paired=10,
+                eve_r1=4.4,
+                peer_r1=3.9,
+                delta_r1=0.5,
+                eve_r4=4.3,
+                peer_r4=4.0,
+                delta_r4=0.3,
+            ),
+            StratumComparison(
+                stratum_type="in_eve_index",
+                stratum_value="false",
+                n_paired=10,
+                eve_r1=2.6,
+                peer_r1=3.7,
+                delta_r1=-1.1,
+                eve_r4=2.5,
+                peer_r4=3.4,
+                delta_r4=-0.9,
+            ),
+        ],
+        wins=4,
+        losses=5,
+    )
+    assert verdict_niche == WorthwhileVerdict.NICHE_ADVANTAGE
+    assert any("in_eve_index=true" in c for c in conds)

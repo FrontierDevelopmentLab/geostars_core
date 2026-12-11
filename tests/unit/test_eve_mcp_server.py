@@ -43,7 +43,9 @@ from geostars_eve_mcp.logic import (  # noqa: E402
     check_health,
     list_collections,
     list_mcp_servers,
+    list_models,
     query_eve_agentic,
+    query_eve_llm,
     query_eve_rag,
     retrieve_passages,
 )
@@ -189,12 +191,34 @@ async def test_eve_client_and_all_seven_logic_operations() -> None:
                 },
             )
 
+        if request.method == "GET" and path == "/api/models":
+            return httpx.Response(
+                200,
+                json={
+                    "platform": [
+                        {"id": "eve-instruct", "llm_type": "eve_jsc"},
+                        {"id": "mistral-small-latest", "llm_type": "fallback"},
+                        {"id": "jsc-mistral-large", "llm_type": "jsc_large"},
+                    ],
+                    "providers": [],
+                    "custom": [],
+                },
+            )
+
         if (
             request.method == "POST"
             and path == "/api/conversations/conv-abc/stream-generate-agentic"
         ):
             body = json.loads(request.content.decode())
-            if body.get("public_mcp_servers") == ["eve_retrieval"]:
+            if body.get("public_mcp_servers") == [] and body.get("public_collections") == []:
+                sse_body = (
+                    'data: {"type": "token", "content": "Pure LLM reply from '
+                    + str(body.get("llm_type"))
+                    + '."}\n'
+                    'data: {"type": "final", "trace_id": "tr-llm-0", '
+                    '"latencies": {"total_ms": 210}}\n'
+                )
+            elif body.get("public_mcp_servers") == ["eve_retrieval"]:
                 sse_body = (
                     'data: {"type": "token", "content": "Sentinel-2 "}\n'
                     'data: {"type": "token", "content": "has 13 spectral bands."}\n'
@@ -302,6 +326,17 @@ async def test_eve_client_and_all_seven_logic_operations() -> None:
         assert servers["count"] == 2
         assert [s["name"] for s in servers["mcp_servers"]] == ["effis", "gdacs"]
 
+        models_res = await list_models(client=client)
+        assert models_res["ok"] is True
+        assert models_res["platform_count"] == 3
+
+        llm_res = await query_eve_llm("What is Sentinel-2?", llm_type="eve_jsc", client=client)
+        assert llm_res["ok"] is True
+        assert llm_res["answer"] == "Pure LLM reply from eve_jsc."
+        assert llm_res["public_mcp_servers"] == []
+        assert llm_res["public_collections"] == []
+        assert llm_res["trace_id"] == "tr-llm-0"
+
         agentic = await query_eve_agentic(
             "Wildfire burnt area in Greece?",
             mcp_servers="effis,gdacs",
@@ -319,8 +354,8 @@ async def test_eve_client_and_all_seven_logic_operations() -> None:
         assert agentic["latencies"] == {"total_ms": 1150}
         assert agentic["usage"] == [{"input_tokens": 510, "output_tokens": 95}]
 
-    # All three RAG/agentic calls cleaned up their temporary conversations
-    assert len(deleted_convs) == 3
+    # All four RAG/LLM/agentic calls cleaned up their temporary conversations
+    assert len(deleted_convs) == 4
     # Deprecated /stream_messages route is never called
     assert all("stream_messages" not in path for _, path, _ in seen_requests)
     # Unauthenticated endpoints did not send Authorization header
@@ -336,7 +371,7 @@ async def test_eve_client_and_all_seven_logic_operations() -> None:
         with pytest.raises(EVEAuthError, match="EVE API key is required"):
             await check_account(client=no_key_client)
 
-    # All 7 tools are registered on the MCP server instance
+    # All 9 tools are registered on the MCP server instance
     tools = await eve_mcp_server.list_tools()
     tool_names = {t.name for t in tools}
     assert tool_names == {
@@ -346,6 +381,8 @@ async def test_eve_client_and_all_seven_logic_operations() -> None:
         "retrieve_eve_passages",
         "query_eve",
         "list_eve_mcp_servers",
+        "list_eve_models",
+        "query_eve_llm",
         "query_eve_agentic",
     }
 

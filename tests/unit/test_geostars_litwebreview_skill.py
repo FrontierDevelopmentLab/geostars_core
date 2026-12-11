@@ -16,6 +16,13 @@ for _rel in (
     if str(_src) not in sys.path:
         sys.path.insert(0, str(_src))
 
+from geostars_core.installer import ComponentKind, load_container_manifest  # noqa: E402
+from geostars_core.skills import validate_skill_dir  # noqa: E402
+from geostars_core.validation import (  # noqa: E402
+    CHECK_CATALOG,
+    CHECK_ID_PATTERN,
+    ValidationStatus,
+)
 from geostars_litwebreview.cli import main as litreview_main  # noqa: E402
 from geostars_litwebreview.evaluator import (  # noqa: E402
     evaluate_litwebreview,
@@ -32,14 +39,6 @@ from geostars_litwebreview.models import (  # noqa: E402
 from geostars_litwebreview.search_clients import (  # noqa: E402
     classify_source_type_and_tier,
     search_scholarly_sources,
-)
-
-from geostars_core.installer import ComponentKind, load_container_manifest  # noqa: E402
-from geostars_core.skills import validate_skill_dir  # noqa: E402
-from geostars_core.validation import (  # noqa: E402
-    CHECK_CATALOG,
-    CHECK_ID_PATTERN,
-    ValidationStatus,
 )
 from geostars_validation.cli import main as valreport_main  # noqa: E402
 

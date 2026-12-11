@@ -398,3 +398,73 @@ async def query_eve_agentic(
                 logger.warning("Failed to delete temporary EVE conversation %s: %s", conv_id, exc)
 
         return result
+
+
+async def list_models(
+    *,
+    client: EVEClient | None = None,
+) -> dict[str, Any]:
+    """List platform, provider, and custom models exposed by EVE (``GET /models``)."""
+    async with _managed_client(client) as eve:
+        raw = await eve.get("/models", auth_required=True, timeout=20.0)
+        payload = raw if isinstance(raw, dict) else {"raw": raw}
+        raw_platform = payload.get("platform")
+        platform: list[Any] = raw_platform if isinstance(raw_platform, list) else []
+        return {
+            "ok": True,
+            "base_url": eve.base_url,
+            "platform_count": len(platform),
+            "models": payload,
+        }
+
+
+async def query_eve_llm(
+    question: str,
+    *,
+    llm_type: str = "eve_jsc",
+    custom_model_id: str | None = None,
+    temperature: float = 0.0,
+    max_new_tokens: int = 4096,
+    client: EVEClient | None = None,
+) -> dict[str, Any]:
+    """Query an EVE platform model directly with no RAG collections and no MCP servers.
+
+    Uses ``POST /conversations/{id}/stream-generate-agentic`` with empty
+    ``public_collections=[]`` and ``public_mcp_servers=[]`` (avoiding the legacy
+    ``/generate-llm`` route) and always deletes the temporary conversation in ``finally``.
+    """
+    if not question.strip():
+        raise ValueError("question must be a non-empty string.")
+
+    async with _managed_client(client) as eve:
+        conv = await eve.post(
+            "/conversations",
+            json_body={"name": "geostars-eve-llm"},
+            auth_required=True,
+        )
+        conv_id = str(conv["id"])
+
+        body: dict[str, Any] = {
+            "query": question.strip(),
+            "public_collections": [],
+            "public_mcp_servers": [],
+            "temperature": float(temperature),
+            "max_new_tokens": int(max_new_tokens),
+        }
+        if llm_type.strip():
+            body["llm_type"] = llm_type.strip()
+        if custom_model_id and custom_model_id.strip():
+            body["custom_model_id"] = custom_model_id.strip()
+
+        try:
+            result = await _collect_agentic_stream(eve, conv_id, body)
+            result["llm_type"] = body.get("llm_type")
+            result["public_collections"] = []
+            result["public_mcp_servers"] = []
+        finally:
+            try:
+                await eve.delete(f"/conversations/{conv_id}", auth_required=True)
+            except Exception as exc:
+                logger.warning("Failed to delete temporary EVE conversation %s: %s", conv_id, exc)
+
+        return result

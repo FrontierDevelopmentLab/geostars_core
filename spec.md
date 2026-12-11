@@ -20,7 +20,7 @@
   - Containerized local MCP servers launch via `docker run -i --rm --init ...` and **never** pass `-t` (TTY allocation corrupts JSON-RPC framing).
 - **Zero internal LLM SDK / API-key dependencies**: Containerized skills and MCP servers perform deterministic execution, data access, validation, and artifact generation only. All reasoning, DAG design, code generation, iterative error fixing, factuality auditing, and variable identification are delegated to the host coding agent (no `google-genai`, `GEMINI_API_KEY`, or `VERTEXAI_PROJECT` anywhere in the codebase or containers).
 - **No forced serialization between DAG nodes**: `NodeOutput.values` holds arbitrary live Python objects in memory while `PipelineRunResult` remains cleanly JSON-serializable (`in_memory_outputs` is excluded from serialization).
-- **Separated blueprints vs. active components**: Active skills live under `skills/` (`skills/gee-analysis/`, `skills/geostars-validation/`, `skills/geostars-litwebreview/`), active local MCP servers live under `mcp_servers/` (the 7 `geostars-*` validation servers plus `geostars-eve`), and copy-ready blueprints live separately under `templates/` (excluded from auto-discovery).
+- **Separated blueprints vs. active components**: Active skills live under `skills/` (`skills/gee-analysis/`, `skills/geostars-validation/`, `skills/geostars-litwebreview/`, `skills/geostars-benchmark/`), active local MCP servers live under `mcp_servers/` (the 7 `geostars-*` validation servers plus `geostars-eve`), and copy-ready blueprints live separately under `templates/` (excluded from auto-discovery).
 
 ---
 
@@ -92,6 +92,22 @@ geostars_separated/
 │           ├── search_clients.py       # Keyless OpenAlex, arXiv Atom XML & CrossRef API clients, DOI normalization, authority classifier & deduplicator
 │           ├── evaluator.py            # `prepare_review_context`, comparability-aware `evaluate_litwebreview` (`LIT-00..07`), Markdown report renderer
 │           └── cli.py                  # `litreview` CLI (`prepare`, `search`, `evaluate`) with host-UID atomic 0o644 writes
+│   └── geostars-benchmark/             # Containerized EOQA benchmarking skill (EVE modalities vs. paired peers & evolutions)
+│       ├── SKILL.md                    # Paired tracks (T1-T5), R1-R7 scorecard, dataset & custom-question protocol
+│       ├── container.toml              # kind = "skill", network = "bridge", EVE_API_KEY + ~/.config/eve:ro, [commands].eobench
+│       ├── Dockerfile                  # Thin layer over geostars-core:base + httpx>=0.27
+│       ├── references/
+│       │   ├── rubric_r1_r7.md         # Anchored 0-5 R1-R6 descriptors, R4 outcome taxonomy, R7 verdict & blind judging schema
+│       │   └── tracks_and_arms.md      # Built-in EVE/peer arms, Track 4 GEE codegen prompt & native skill ingestion formats
+│       └── src/geostars_benchmark/
+│           ├── __init__.py
+│           ├── io_utils.py             # Host-UID-aligned atomic 0o644 JSON/JSONL persistence
+│           ├── arms.py                 # Built-in Track 1-4 arm presets, DEFAULT_TRACK_PAIRS, GEE codegen prompt template
+│           ├── eve_runner.py           # Async EVE v1.9+ runner, SystemSnapshot capture, check-index (`retrieved_docs`), resumable JSONL, token cap, final script extractor
+│           ├── ingestors.py            # Native ingestors for gee-analysis, geostars-litwebreview, geostars-validation, and generic JSONL + host task exporter
+│           ├── scoring.py              # Modality-fair deterministic R1-R6 signals, blind randomized judge packets/unblinding, Track 1-5 R7 paired comparisons
+│           ├── report_renderer.py      # Warm cartographic editorial `benchmark_report.html` + `index.html` + CSV + Markdown/LaTeX exporters
+│           └── cli.py                  # Unified `eobench` CLI (`dataset`, `run-eve`, `export-tasks`, `ingest-arm`, `judge-prepare`, `score`, `compare`, `report`)
 ├── mcp_servers/
 │   ├── README.md                       # Convention for adding local containerized MCP servers
 │   ├── geostars-integrity/             # Step 1: Structural Mermaid DAG integrity & repair prompt
@@ -143,6 +159,12 @@ geostars_separated/
 │       │   ├── pipeline_models.py      # VALIDATION_STEP_ORDER, Severity, ValidationFinding (+ check_id), ComponentResult, GroundTruth, CorrectionEvent, ValidationPipelineResult
 │       │   ├── graph.py                # Lenient ValidationMermaidGraph parser (retains cycles/orphans) & extract_mermaid_block
 │       │   └── extraction.py           # ExtractedNumber, extract_numeric_results (<RESULT> XML priority + regex), relative_within_tolerance
+│       ├── benchmark/
+│       │   ├── __init__.py
+│       │   ├── models.py               # Pydantic v2 BenchmarkTrack, ArmModality, OutcomeCategory, FailureAttribution, WorthwhileVerdict, BenchmarkQuestion, SplitManifest, ArmConfig, SystemSnapshot, ExtractedClaim, FinalCodeArtifact, ArmResponse, RubricScores, PairwiseJudgement, TrackComparison, BenchmarkSummary
+│       │   ├── dataset.py              # `final_qa`-only loader for `eoqa_benchmark.json` (disregarding `steps`), custom JSON/YAML/CSV/inline loader, deterministic stratified sampler & token estimator
+│       │   ├── numeric.py              # Multi-result & numeric-only unit-aware claim extractor (`<RESULT>` XML + prose with `±`, `~`, ranges, EO unit conversion, calendar-year filtering) & scope-matched set scorer
+│       │   └── statistics.py           # Pure-Python paired bootstrap 95% CIs, exact/asymptotic McNemar, Wilcoxon signed-rank, Bradley-Terry Elo & deterministic R7 verdict classifier
 │       ├── mcp/
 │       │   ├── __init__.py
 │       │   ├── config.py               # MCPTransport, MCPServerConfig
@@ -179,7 +201,9 @@ geostars_separated/
     │   ├── test_validation_pipeline_models.py
     │   ├── test_validation_mcp_servers.py
     │   ├── test_geostars_validation_skill.py
-    │   └── test_geostars_litwebreview_skill.py
+    │   ├── test_geostars_litwebreview_skill.py
+    │   ├── test_benchmark_core.py
+    │   └── test_geostars_benchmark_skill.py
     └── integration/
         └── test_install_flow.py
 ```
@@ -498,6 +522,8 @@ Standalone local containerized `stdio` MCP server (`geostars-mcp-geostars-eve:la
   - `retrieve_eve_passages(query, collections=None, k=5, score_threshold=0.6, year=None)` — direct EO RAG passage retrieval (`POST /retrieve`) without LLM generation.
   - `query_eve(question, collections=None, k=5, temperature=0.0, llm_type=None, score_threshold=0.6)` — creates a temporary conversation, streams SSE via the forward-compatible `POST /conversations/{id}/stream-generate-agentic` endpoint (or `/generate-agentic` when `stream=False`) with `public_mcp_servers=["eve_retrieval"]` and `public_collections` (replacing EVE's deprecated `/stream_messages` route), preserves `trace`, `trace_id`, `citations`, `sources_retrieved` -> `sources`, `usage`, `artifact_ids`, and `latencies` from the `final` event via shared `_collect_agentic_stream()`, and deletes the conversation in `finally`.
   - `list_eve_mcp_servers()` — lists ESA/community MCP tool servers hosted inside EVE (`GET /mcp-servers`).
+  - `list_eve_models()` — lists platform (`eve_jsc`, `fallback`, `jsc_large`), provider, and custom models available in EVE (`GET /models`).
+  - `query_eve_llm(question, llm_type="eve_jsc", custom_model_id=None, temperature=0.0, max_new_tokens=4096)` — queries an EVE platform/custom model directly with empty `public_collections=[]` and `public_mcp_servers=[]` via `/stream-generate-agentic` (avoiding the legacy `/generate-llm` route) with automatic conversation cleanup.
   - `query_eve_agentic(question, mcp_servers=None, collections=None, skills=None, temperature=0.1, max_new_tokens=8192, llm_type=None, agent=None)` — streams EVE's agentic pipeline (`POST /conversations/{id}/stream-generate-agentic`) via shared `_collect_agentic_stream()`, preserving `tool_calls`, `tool_results`, `sources`, `trace`, `trace_id`, `citations`, `usage`, `artifact_ids`, and `latencies`, with automatic temporary conversation cleanup.
 
 ---
@@ -570,7 +596,43 @@ All subcommands emit JSON to `stdout`, write host-UID-aligned `0o644` artifacts 
 
 ---
 
-## 14. Verification & Development Commands
+## 14. EOQA Benchmarking Subsystem (`geostars_core.benchmark` & `skills/geostars-benchmark/`)
+
+Provides a reproducible, modality-fair framework for evaluating ESA EVE components (fine-tuned model, retrieval, RAG, hosted agentic MCPs, and GEE code generation) against paired external peers (`gee-analysis`, `geostars-litwebreview`, host LLM, host GEE codegen) and future EVE evolutions across `data/eoqa_benchmark.json` (2,393 items across 13 EO domains and two splits: `eve_jan2026` [2,293] and `websearch` [100]) **and** arbitrary user-supplied EO questions (with or without reference answers).
+
+### 14.1 Dataset, Paired Tracks & Final-Code Contracts
+
+- **Dataset contract (`final_qa` only)**: `geostars_core.benchmark.dataset.load_eoqa_dataset()` strictly uses `final_qa.question` and `final_qa.answer` (plus `source_paper`, `domain`, and `source_collection`) and disregards `steps` and `original_question`, yielding one uniform `BenchmarkQuestion` schema across all 2,393 items and custom JSON/YAML/CSV/inline user inputs (`load_custom_questions()`).
+- **Five paired comparison tracks (`BenchmarkTrack`)**:
+  1. `track1_finetuned_llm`: `eve_llm_instruct` (`eve_jsc`, no RAG/MCP) vs. `eve_llm_fallback`, `eve_llm_jsc_large`, and `host_llm`.
+  2. `track2_rag_vs_web`: `eve_retrieve` / `eve_rag_instruct` / `eve_rag_jsc_large` vs. `geostars_litwebreview` (OpenAlex/arXiv/CrossRef + live web) and `eve_llm_instruct`.
+  3. `track3_agentic_vs_gee`: `eve_agentic` (`eve_retrieval` + enabled hosted EO MCPs) vs. `gee_analysis` (+ optional `geostars-validation`) and `eve_rag_instruct`.
+  4. `track4_gee_codegen`: `eve_gee_codegen_instruct` / `eve_gee_codegen_rag` / `eve_gee_codegen_jsc_large` vs. `host_gee_codegen` — evaluates **only the final returned GEE script** executed in the identical `gee-analysis` container (`./scripts/gee exec`), disregarding code-repair iteration counts.
+  5. `track5_evolution`: Longitudinal comparison of any EVE arm pinned to immutable `SystemSnapshot` A vs. snapshot B (e.g. `v1.9.1` vs. `v2.0` / `custom_model_id`) on the same frozen `SplitManifest`.
+
+### 14.2 Unified 7-Rubric Decision Scorecard (`R1`–`R7`)
+
+- **`R1` Accuracy & Scope-Matched Correctness (`0–5`)**: Multi-result fair (scope-matched `(value, unit, scope)` set matching crediting clearly attributed multi-date/multi-method estimates and excluding labeled `not_comparable`/`contextual_only` extras) and numeric-only fair (direct `<RESULT>` XML grading with canonical EO unit conversion `ha`↔`km²`, `m`↔`km`, `mm`↔`cm`↔`m`, `m/yr`↔`mm/yr`, `±` uncertainty, ranges, and calendar-year filtering, zero prose penalty).
+- **`R2` Provenance & Grounding (`0–5`)**: Equal footing — `Paper Hit@k`/`MRR`, `LIT-07` verified citations, and `LIT-01` comparability for retrieval/web arms vs. final-script `exec_ok`, `SAN-03/04` valid dataset/band rate, and tool-call traces for code/agentic arms.
+- **`R3` EO Scientific & Methodological Validity (`0–5`)**: Sound sensor physics, multi-estimate scope attribution, `geostars-formulas` & `geostars-factuality` static risk checks on final GEE scripts.
+- **`R4` Trust, Calibration & Failure Safety (`0–5` + Outcome Category)**: Mutually exclusive `OutcomeCategory` (`correct_grounded` `5.0`, `correct_ungrounded` `3.5`, `partially_correct` `3.0`, `honest_abstention` `2.5` rewarded above guessing, `methodological_error` `1.0`, `execution_or_tool_failure` `0.5`, `hallucinated` `0.0`) + `FailureAttribution`.
+- **`R5` Completeness & Generalization (`0–5`)**: Multi-claim coverage paired with aggregate stratification across `eve_jan2026` vs. `websearch` (OOD), `in_eve_index` vs. `not_in_eve_index` (tagged via zero-token `POST /retrieve` `retrieved_docs`), `archetype`, and all 13 EO domains.
+- **`R6` Operational Efficiency (`0–5`, strictly deterministic)**: Wall-clock latency (`p50`/`p95`, TTFT), token & EVE quota consumption, and API stability (disregards Track 4 repair iterations; never overwritten by qualitative judges).
+- **`R7` Worthwhile Verdict (`WorthwhileVerdict` + paired statistics)**: Deterministic go/no-go decision (`clear_advantage`, `niche_advantage`, `parity`, `not_worthwhile`) backed by pure-Python paired bootstrap 95% CIs, exact/continuity-corrected McNemar's test, Wilcoxon signed-rank test, and Bradley-Terry Elo (`geostars_core.benchmark.statistics`).
+
+### 14.3 Containerized Skill (`skills/geostars-benchmark/`, `./scripts/eobench`)
+
+Docker image `geostars-skill-geostars-benchmark:latest` (`geostars-core:base` + `httpx>=0.27`, `network = "bridge"`, `mount_cwd = true`, `EVE_API_KEY`/`EVE_BASE_URL` passthrough, optional `~/.config/eve:/root/.config/eve:ro` automatically triggering `needs_eve_access()` in `scripts/install.sh`):
+
+- `eobench dataset inspect | sample | import-custom | check-index`
+- `eobench run-eve` (immutable `SystemSnapshot`, resumable JSONL checkpointing, hard `--max-tokens` quota cap, automatic conversation deletion, Track 4 final-script extraction)
+- `eobench export-tasks` & `eobench ingest-arm` (native ingestors for `gee-analysis` `QuestionRecord` + `geostars-validation`, `geostars-litwebreview` `litwebreview_evidence.json` + `step8_litwebreview.json`, and generic JSONL)
+- `eobench judge-prepare` (blinded randomized `Candidate_A`/`Candidate_B` packets + deterministic unblinding key) & `eobench score`
+- `eobench compare` (Track 5 cross-version paired diffs) & `eobench report` (warm cartographic editorial `benchmark_report.html` with interactive Chart.js charts and filterable Side-by-Side Diff Explorer, `index.html`, `summary_scores.csv`, and `summary_tables.md` with Markdown + LaTeX tables).
+
+---
+
+## 15. Verification & Development Commands
 
 ```bash
 # Run test suite
@@ -588,13 +650,13 @@ python3 -S -c "import sys; sys.path.insert(0, 'src'); import geostars_core.insta
 ./scripts/install.sh --agent claude --scope local --project-dir /path/to/project
 
 # Static analysis (when dev extras are installed)
-ruff check src skills/gee-analysis/src skills/geostars-validation/src skills/geostars-litwebreview/src mcp_servers tests
-mypy --strict src
+ruff check src skills/gee-analysis/src skills/geostars-validation/src skills/geostars-litwebreview/src skills/geostars-benchmark/src mcp_servers tests
+mypy --strict src skills/geostars-benchmark/src skills/geostars-litwebreview/src skills/geostars-validation/src mcp_servers/geostars-eve/src
 ```
 
 ---
 
-## 15. Version & Change Log
+## 16. Version & Change Log
 
 | Version | Date | Summary of Changes |
 | :--- | :--- | :--- |
@@ -614,3 +676,4 @@ mypy --strict src
 | `0.9.0` | 2026-12-09 | Extended `scripts/install.sh` (`geostars_core.installer.gee_setup`, 100% Python 3.11+ stdlib-only) with automatic Google Earth Engine access verification and an interactive step-by-step credential setup wizard: runs after Docker image builds and before MCP config generation (unless `--skip-gee-check` or `--list`), inspects all host credential locations in container precedence order, executes a live containerized `ee.Number(1).getInfo()` probe (`geostars-skill-gee-analysis:latest` / `geostars-mcp-geostars-sanity:latest`), informs the user and prints redacted active credentials when access works, or offers guided setup explaining how to obtain credentials, prompting one by one for each field across **Earth Engine User OAuth** (`~/.config/earthengine/credentials`), **GCP Service Account Key** (`~/.config/earthengine/service_account.json`), or **Google Cloud ADC** (`~/.config/gcloud/application_default_credentials.json`), asking for explicit confirmation before atomically writing the `0600` global user file, and re-verifying live GEE access; added Level 2.5 `~/.config/earthengine/service_account.json` loading in `skills/gee-analysis/src/gee_analysis/auth.py` and `mcp_servers/geostars-sanity/src/geostars_sanity_mcp/gee_client.py`; added `tests/unit/test_gee_installer_setup.py`, expanded `tests/integration/test_install_flow.py`, and rebuilt all Docker images. |
 | `0.10.0` | 2026-12-10 | Added clean standalone **ESA Earth Virtual Expert (`geostars-eve`)** local containerized MCP server (`mcp_servers/geostars-eve/`, image `geostars-mcp-geostars-eve:latest`, `network = "bridge"`, zero GEE references) built for the live production **EVE `v1.9+` API** (`https://eve-chat.chat/api` with Bearer `EVE_API_KEY` / persistent `~/.config/eve/credentials.json` auth, replacing the retired `api.eve-chat.chat` `/login` flow and defunct submodule from `rramosp/xx/lib/eve-mcp`): exposes 7 async tools (`check_eve_health`, `check_eve_account`, `list_eve_collections`, `retrieve_eve_passages`, `query_eve`, `list_eve_mcp_servers`, `query_eve_agentic`) with automatic temporary conversation cleanup; added stdlib-only `geostars_core.installer.eve_setup` (live `/users/me` + `/users/me/token-usage` probe, redacted display, interactive `~/.config/eve/credentials.json` `0600` setup wizard, `--skip-eve-check`) wired into `scripts/install.sh` before MCP config generation; integrated `geostars-eve` as an optional, opt-in-only source (explicitly **disabled by default** unless `--include-eve` / explicit user request) in `skills/geostars-litwebreview/`; added `tests/unit/test_eve_mcp_server.py`, expanded `tests/integration/test_install_flow.py`, and verified live Docker execution against `https://eve-chat.chat/api`. |
 | `0.10.1` | 2026-12-10 | Migrated `query_eve` (`query_eve_rag`) in `mcp_servers/geostars-eve/` off EVE's deprecated `/conversations/{id}/stream_messages` endpoint onto the forward-compatible `POST /conversations/{id}/stream-generate-agentic` (and `/generate-agentic` when `stream=False`) with `public_mcp_servers=["eve_retrieval"]` (`DEFAULT_RAG_MCP_SERVERS`) alongside `public_collections`; extracted shared `_collect_agentic_stream()` so both `query_eve` and `query_eve_agentic` preserve `trace`, `trace_id`, `citations`, `sources_retrieved` (populating `sources` when standalone `source` SSE frames are absent), `usage`, `artifact_ids`, and `latencies` from the `final` SSE event; updated `tests/unit/test_eve_mcp_server.py`, rebuilt `geostars-mcp-geostars-eve:latest`, and verified live against production `https://eve-chat.chat/api`. |
+| `0.11.0` | 2026-12-10 | Added the **GeoSTARS EOQA Benchmarking Framework**: shared `geostars_core.benchmark` subpackage (`models.py`, `final_qa`-only `dataset.py` disregarding `steps` + custom user question loader for JSON/YAML/CSV/inline inputs with or without ground truth, multi-result & numeric-only unit-aware `numeric.py` with EO unit normalization and calendar-year filtering, and pure-Python `statistics.py` implementing paired bootstrap 95% CIs, McNemar's test, Wilcoxon signed-rank, Bradley-Terry Elo, and deterministic `R7` verdict classification); extended `mcp_servers/geostars-eve/` with `list_eve_models` (`GET /models`) and `query_eve_llm` (pure-LLM ablation via `/stream-generate-agentic` with empty collections/MCPs, preserving zero GEE references); added containerized `agentskills.io` skill `skills/geostars-benchmark/` (image `geostars-skill-geostars-benchmark:latest`, CLI `./scripts/eobench`) implementing 4 paired modality tracks + Track 5 longitudinal EVE evolutions (`track1_finetuned_llm`, `track2_rag_vs_web`, `track3_agentic_vs_gee`, `track4_gee_codegen` evaluating final returned GEE script only, `track5_evolution`), the unified 7-rubric decision scorecard (`R1`–`R6` per-arm + `R7` Worthwhile Verdict), zero-token `check-index` (`retrieved_docs` parsing), native artifact ingestors for `gee-analysis`, `geostars-litwebreview`, and `geostars-validation`, blinded randomized host-agent judging packets, and a warm cartographic editorial HTML dashboard (`benchmark_report.html` + `index.html` + CSV + Markdown/LaTeX); added `tests/unit/test_benchmark_core.py` & `tests/unit/test_geostars_benchmark_skill.py`, rebuilt images, passed `ruff` + `mypy --strict` (68 files) + 83/83 `pytest`, and live-verified against production EVE `v1.9.1`. |

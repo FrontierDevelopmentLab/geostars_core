@@ -51,6 +51,13 @@ External literature and web triangulation skill implementing **Step 8 (`litwebre
 - **Keyless Scholarly Search (`./scripts/litreview search ...`)**: Queries **OpenAlex**, **arXiv** (Atom XML), and **CrossRef** directly inside the container with zero API keys, normalizing DOIs, classifying source authority tiers, and deduplicating hits across backends.
 - **Broad Web Triangulation, Comparability & Deterministic Scoring (`./scripts/litreview evaluate ...`)**: Combines container scholarly hits with host-agent live web search across **government & space agencies** (NASA, ESA, Copernicus, NOAA, USGS, WMO), **scientific community reports** (IPCC, WGMS, ReliefWeb, GFW), **reputable news**, and any other relevant web source, explicitly classifying whether each source provides a direct comparable answer vs. partially comparable or contextual/non-comparable evidence (tracking spatial extent, temporal span, metric definition, and methodology mismatches), and evaluates canonical checks `LIT-00..07` (`answer_comparability`, `source_coverage`, `quantitative_concordance`, `qualitative_consensus`, `validation_triangulation`, `contradiction_flag`, `source_verification`) into a canonical `ComponentResult` JSON and optional Markdown dossier (`litwebreview_report.md`). Optionally integrates `geostars-eve` (`--include-eve`), **disabled by default** unless explicitly requested by the user.
 
+### 4. `geostars-benchmark` ([skills/geostars-benchmark/](skills/geostars-benchmark/))
+End-to-end Earth Observation QA benchmarking skill evaluating ESA EVE modalities against paired external skills and future EVE evolutions (Docker image: `geostars-skill-geostars-benchmark:latest`, `network = "bridge"`, command wrapper: `./scripts/eobench`).
+
+- **Dataset (`final_qa` only) & Custom User Questions (`./scripts/eobench dataset ...`)**: Inspects and creates frozen stratified splits from `data/eoqa_benchmark.json` (`eve_jan2026` + `websearch` OOD, strictly using `final_qa` and disregarding `steps`), imports custom user EO questions (JSON/YAML/CSV or inline `--question`, with or without reference answers), and runs zero-token `check-index` (`POST /retrieve`) to stratify in-index vs. out-of-index performance.
+- **Paired Modality Tracks (`T1`–`T5`)**: Evaluates `EVE-Instruct` vs. Mistral Small/Large & host LLM (`T1`), `EVE RAG` vs. `geostars-litwebreview` (`T2`), `EVE Agentic` vs. `gee-analysis` (`T3`), `EVE` vs. host agent GEE code generation on the **final returned script** (`T4`, disregarding repair iterations), and longitudinal EVE version-to-version diffs via immutable `SystemSnapshot`s (`T5`).
+- **Unified 7-Rubric Decision Scorecard (`R1`–`R7`) & Editorial Dashboard**: Multi-result and numeric-only fair deterministic signals + blinded randomized host-agent judging (`judge-prepare` / `score` / `compare`) with paired bootstrap 95% CIs, McNemar/Wilcoxon tests, Bradley-Terry Elo, and `R7` Worthwhile Verdicts (`clear_advantage`, `niche_advantage`, `parity`, `not_worthwhile`), rendered into a warm cartographic `benchmark_report.html`, `index.html`, CSV, and Markdown/LaTeX tables.
+
 ---
 
 ## Provided Local MCP Servers (`mcp_servers/`)
@@ -66,7 +73,7 @@ Eight locally containerized `stdio` MCP servers (seven implementing Steps 1–7 
 | 5 | **`geostars-replication`** | `none` | `prepare_replication`, `evaluate_replication` | Independent GEE re-execution brief, `<RESULT>` XML + regex numerical extraction, ground-truth tolerance checks, 3-way Truth Table classification (`REP-02` through `REP-06`), and direct candidate-vs-replication matching when no ground truth is supplied. |
 | 6 | **`geostars-factuality`** | `none` | `prepare_factuality`, `evaluate_factuality` | Deterministic static Python AST + GEE regex risk scan (missing `filterBounds`, bare `except:`, unguarded `.first()`/`.getInfo()`, hardcoded dates) paired with `FAC-01` (`code_inspection`) and `FAC-02` (`weak_points`) review rubric and evaluator. |
 | 7 | **`geostars-sensitivity`** | `none` | `generate_perturbations`, `evaluate_sensitivity` | 4-axis Mermaid DAG perturbation generator (`temporal_shift`, `spatial_shift`, `threshold_variation`, `dataset_substitution`) and statistical sensitivity evaluator (`bounds_check`, `variance_check` CV, `convergence_check`, or clean `SKIP` when no runnable code is available). |
-| ESA EVE | **`geostars-eve`** | `bridge` | `check_eve_health`, `check_eve_account`, `list_eve_collections`, `retrieve_eve_passages`, `query_eve`, `list_eve_mcp_servers`, `query_eve_agentic` | Clean standalone client for the **European Space Agency Earth Virtual Expert (EVE) API (`v1.9+`, `https://eve-chat.chat/api`)**: health/account/quota checks, public EO collection listing (`ESA EO Knowledge Base`, `EVE open access`, `Wiley AI Gateway`, `Wikipedia EO`), direct RAG passage retrieval, RAG queries (via `/stream-generate-agentic` with `eve_retrieval`), and EVE's hosted agentic MCP pipeline preserving sources, citations, tool traces, latencies, and token usage (authenticates via `EVE_API_KEY` or persistent `~/.config/eve/credentials.json`). |
+| ESA EVE | **`geostars-eve`** | `bridge` | `check_eve_health`, `check_eve_account`, `list_eve_collections`, `retrieve_eve_passages`, `query_eve`, `list_eve_mcp_servers`, `list_eve_models`, `query_eve_llm`, `query_eve_agentic` | Clean standalone client for the **European Space Agency Earth Virtual Expert (EVE) API (`v1.9+`, `https://eve-chat.chat/api`)**: health/account/quota checks, public EO collection & platform model listing (`eve_jsc`, `fallback`, `jsc_large`), pure-LLM ablation queries, direct RAG passage retrieval, RAG queries (via `/stream-generate-agentic` with `eve_retrieval`), and EVE's hosted agentic MCP pipeline preserving sources, citations, tool traces, latencies, and token usage (authenticates via `EVE_API_KEY` or persistent `~/.config/eve/credentials.json`). |
 
 ---
 
@@ -79,7 +86,8 @@ Eight locally containerized `stdio` MCP servers (seven implementing Steps 1–7 
 ├── skills/
 │   ├── gee-analysis/          # GEE dataset discovery, DAG analysis, execution & sweeps
 │   ├── geostars-validation/   # Ordered 8-step validation orchestrator & editorial HTML bundle
-│   └── geostars-litwebreview/ # Step 8: Literature & web triangulation skill (OpenAlex/arXiv/CrossRef + web)
+│   ├── geostars-litwebreview/ # Step 8: Literature & web triangulation skill (OpenAlex/arXiv/CrossRef + web)
+│   └── geostars-benchmark/    # EOQA benchmarking skill (EVE modalities vs. paired peers & evolutions, R1-R7)
 ├── mcp_servers/
 │   ├── geostars-integrity/    # Step 1: Mermaid DAG structural integrity
 │   ├── geostars-sanity/       # Step 2: EO scope, GEE STAC & live imagery availability
@@ -135,6 +143,83 @@ When installing MCP servers for targets without a local MCP config file (such as
 
 ---
 
+## Example Prompts for Your Coding Agent
+
+Once installed via `./scripts/install.sh`, you interact with the skills and local `geostars-*` MCP servers by asking your host coding agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, etc.) in plain language. Every prompt below is **self-contained** and can be pasted directly into a fresh session.
+
+### 1. `gee-analysis` — Google Earth Engine Analysis & Discovery
+
+- **Dataset discovery & imagery availability**:
+  > *"Find Sentinel-1 and Sentinel-2 datasets available in Google Earth Engine for mapping the October 2024 Valencia floods, inspect their bands and scale factors, and check if cloud-free optical imagery exists between October 25 and November 10, 2024."*
+- **End-to-end GEE analysis with DAG, `<RESULT>` output & interactive map**:
+  > *"Using `gee-analysis`, estimate the flooded area in km² around L'Albufera and the Turia basin (Valencia, Spain) following the October 29, 2024 flash flood using Sentinel-1 SAR backscatter change. Draft the Mermaid DAG, run the GEE script, export an interactive HTML map, and save the `QuestionRecord` in `./valencia_floods_2024/`."*
+- **Parametric raster analysis & time series**:
+  > *"Using `gee-analysis`, run a multi-period NDVI and NBR burn-severity analysis for the August 2024 Attica wildfire in Greece using Sentinel-2 SR imagery and report the burnt area in hectares."*
+- **End-to-end parameter sensitivity sweep**:
+  > *"Using `gee-analysis`, map the October 29, 2024 Valencia flood extent around L'Albufera with Sentinel-1 SAR backscatter change, then run a parameter sensitivity sweep varying the backscatter drop threshold from -1.5 dB to -3.5 dB and the speckle filter radius, and generate the sensitivity plot and Markdown report."*
+
+### 2. `geostars-validation` — Full 8-Step EO Validation & Editorial Reports
+
+- **Solve and validate an EO question end-to-end**:
+  > *"Estimate the flooded area in km² around L'Albufera (Valencia, Spain) following the October 29, 2024 flash flood using Sentinel-1 SAR in Google Earth Engine, then run all 8 steps of `geostars-validation` and produce `index.html`, `validation_report.html`, and `question_report.html` in `./valencia_validation/`."*
+- **Validate a specific EO claim and inline workflow against ground truth**:
+  > *"Run `geostars-validation` on the candidate claim 'The August 2024 Attica wildfire in Greece burned 10,400 ha' with ground truth 10,000 ha (±15%) and workflow `COPERNICUS/S2_SR_HARMONIZED` (July vs. August 2024 -> cloud mask -> NBR -> dNBR > 0.1 -> burnt area in ha), producing the full editorial report bundle in `./attica_audit/`."*
+
+### 3. `geostars-litwebreview` — Literature & Web Triangulation (Step 8 or Standalone)
+
+- **Standalone literature & agency cross-check (EVE off by default)**:
+  > *"Use `geostars-litwebreview` to cross-check the claim that the Mont Blanc massif lost 23% of its glacier area between 2000 and 2024 against peer-reviewed journals, arXiv preprints, Copernicus/ESA/WGMS reports, and news. Flag any sources that aren't directly comparable in spatial extent or time span (`LIT-01`) and save `litwebreview_report.md`."*
+- **Explicitly opting in to include ESA EVE as an additional source**:
+  > *"Use `geostars-litwebreview` with `geostars-eve` explicitly enabled (`--include-eve`) to cross-check the claim that the October 29, 2024 Valencia flash flood inundated ~145 km² around L'Albufera and the Turia basin, combining ESA EVE passages with OpenAlex, arXiv, CrossRef, and live web/agency reports."*
+
+### 4. `geostars-benchmark` — Benchmarking ESA EVE Modalities vs. External Skills & Versions
+
+- **Dataset inspection & index-presence audit (`eoqa_benchmark.json`, `final_qa` only)**:
+  > *"Use `geostars-benchmark` to inspect `data/eoqa_benchmark.json`, create a 20-question balanced `smoke` split (10 `eve_jan2026` + 10 `websearch` OOD) in `./bench_index/`, and run `check-index` to see which source papers are already indexed in EVE."*
+- **Track 1 — Evaluate ESA EVE fine-tuning lift (`EVE-Instruct` vs. base/large/host LLMs)**:
+  > *"Using `geostars-benchmark`, sample 10 balanced questions (5 `eve_jan2026` + 5 `websearch`) from `data/eoqa_benchmark.json` and run Track 1: execute `eve_llm_instruct`, `eve_llm_fallback`, and `eve_llm_jsc_large` alongside your own parametric `host_llm` answers (no tools), score `R1`–`R7`, and tell me whether EO fine-tuning brings a clear advantage."*
+- **Track 2 — Compare EVE RAG vs. `geostars-litwebreview`**:
+  > *"Using `geostars-benchmark`, sample 10 balanced questions from `data/eoqa_benchmark.json`, run `check-index`, execute `eve_retrieve` and `eve_rag_instruct`, run `geostars-litwebreview` (with EVE disabled) on the same 10 questions, perform blinded `R1`–`R7` scoring, and generate `benchmark_report.html` showing in-index vs. out-of-index performance."*
+- **Track 3 — Compare EVE Agentic vs. `gee-analysis`**:
+  > *"Using `geostars-benchmark`, sample 5 wildfire and landslide questions from `data/eoqa_benchmark.json`, benchmark `eve_agentic` against our `gee-analysis` skill on them, score `R1`–`R7` without penalizing numeric-only GEE outputs, and render `benchmark_report.html`."*
+- **Track 4 — Compare EVE vs. Host Agent GEE Code Generation (final script only)**:
+  > *"Using `geostars-benchmark`, sample 5 wildfire and water questions from `data/eoqa_benchmark.json` and run Track 4: have `eve_gee_codegen_rag` and you (`host_gee_codegen`) each produce a final `gee_main()` script, execute both final scripts through `gee-analysis`, score `R1`–`R7` (disregarding repair iterations), and render `benchmark_report.html`."*
+- **Benchmark your own custom EO questions (reference-free triangulation mode)**:
+  > *"Import these 3 custom EO questions into `geostars-benchmark` (no ground truth): (1) 'What was the burnt area of the August 2024 Attica wildfire?', (2) 'How much glacier area did Mont Blanc lose from 2000 to 2024?', (3) 'What was the peak flooded area in Valencia on Oct 30, 2024?'. Run `eve_rag_instruct`, `eve_agentic`, `gee-analysis`, and `geostars-litwebreview`, perform blinded judging, and generate `benchmark_report.html`."*
+- **Track 5 — Compare two EVE configurations or versions on a frozen split**:
+  > *"Using `geostars-benchmark`, sample a frozen 10-question split from `data/eoqa_benchmark.json`, run `eve_rag_instruct` (`llm_type='eve_jsc'`) and `eve_rag_jsc_large` (`llm_type='jsc_large'`, or an alternate `EVE_BASE_URL` / `custom_model_id` snapshot) into two run folders, and use `eobench compare` (Track 5) to report paired `R1`–`R6` deltas, per-question regressions/wins, and the `R7` verdict."*
+
+### 5. Local `geostars-*` MCP Servers (Direct Targeted Queries)
+
+You can also ask the host agent to invoke individual MCP servers directly without running a full workflow:
+
+- **`geostars-eve` (ESA Earth Virtual Expert)**:
+  - *"Check EVE API health, my account token quota, available platform models, and public EO collections using `geostars-eve`."*
+  - *"Use `retrieve_eve_passages` on `ESA EO Knowledge Base` and `Wiley AI Gateway` to find passages on Sentinel-1 C-band InSAR coherence decorrelation over vegetated landslides (without spending LLM generation tokens)."*
+  - *"Ask `query_eve` how Sentinel-2 Level-2A surface reflectance scaling changed in processing baseline 04.00, and return its citations and trace ID."*
+  - *"Compare `query_eve_llm` with `llm_type='eve_jsc'` vs. `llm_type='jsc_large'` on explaining SAR foreshortening vs. layover."*
+  - *"List EVE's hosted MCP servers and run `query_eve_agentic` with `effis` and `gdacs` to summarize recent wildfire burnt-area records in Greece."*
+- **`geostars-integrity` (Step 1 — DAG structure)**:
+  - *"Check this Mermaid EO workflow DAG with `geostars-integrity` for cycles, orphan nodes, missing dataset roots, or type mismatches (`INT-01`–`INT-08`): `graph TD; A[COPERNICUS/S2_SR_HARMONIZED] --> B[Cloud Mask]; B --> C[Compute NDVI]; C --> D[Mean Area km2]; E[Orphan Node];`."*
+- **`geostars-sanity` (Step 2 — EO scope, GEE STAC & live availability)**:
+  - *"Verify with `geostars-sanity` that `COPERNICUS/S2_SR_HARMONIZED` (bands `B4`, `B8`, `B11`) and `COPERNICUS/S1_GRD` (bands `VV`, `VH`) exist in the official GEE STAC catalog and have live imagery over the Pyrenees (`[0.0, 42.3, 2.0, 43.0]`) between June 1 and September 30, 2024."*
+- **`geostars-compatibility` (Step 3 — EO scientific coherence)**:
+  - *"Audit the scientific coherence with `geostars-compatibility` of an Amazon deforestation workflow (2020–2024) that takes raw `COPERNICUS/S2_SR_HARMONIZED` bands directly into annual mean NDVI and thresholds NDVI < 0.4 without cloud masking or reflectance scaling."*
+- **`geostars-formulas` (Step 4 — spectral indices, units & inline arithmetic)**:
+  - *"Check with `geostars-formulas` whether `(B8 - B4) / (B8 + B4)` for Sentinel-2 NDVI, `(B3 - B8) / (B3 + B8)` for NDWI, and `LST * 0.02 - 273.15` for MODIS Kelvin-to-Celsius are valid, and verify the arithmetic that a glacier shrinking from 158.0 km² to 128.9 km² represents an 18.4% loss (`MTH-01`/`MTH-02`)."*
+- **`geostars-replication` (Step 5 — independent GEE replication)**:
+  - *"Use `geostars-replication` to independently test the candidate claim that mean Sentinel-2 SR NDVI over Yosemite National Park in July 2024 was 0.52 (tolerance ±15%) by writing and executing an independent GEE script and classifying the outcome on the `REP-02`–`REP-06` truth table."*
+- **`geostars-factuality` (Step 6 — static GEE code scan & weak points)**:
+  - *"Scan this GEE Python snippet with `geostars-factuality` for anti-patterns and `FAC-01`/`FAC-02` weak points: `col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterDate('2024-07-01', '2024-08-01'); img = col.first(); val = img.reduceRegion(ee.Reducer.mean(), roi, 10).getInfo()`."*
+- **`geostars-sensitivity` (Step 7 — 4-axis perturbation & stability analysis)**:
+  - *"Use `geostars-sensitivity` to generate temporal, spatial, threshold, and dataset-substitution perturbations for a Sentinel-2 `dNBR > 0.1` burnt-area workflow over the August 2024 Attica wildfire in Greece, run them in GEE, and evaluate bounds, CV, and convergence (`SEN-06`–`SEN-08`)."*
+
+### 6. End-to-End Multi-Skill Workflow Example
+
+> *"Answer this EO question from scratch: 'How much glacier area did the Mont Blanc massif lose between 2000 and 2024 using Landsat 5/7/8/9 NDSI?' First run `gee-analysis` (with a threshold sensitivity sweep and interactive map), then run the full 8-step `geostars-validation` pipeline (including `geostars-litwebreview`) to produce `index.html`, `validation_report.html`, and `question_report.html`, and finally benchmark that GEE answer against `eve_rag_instruct` and `eve_agentic` using `geostars-benchmark`."*
+
+---
+
 ## Adding New Components
 
 - **New Skill**: Copy `templates/skill/` into `skills/<skill-name>/` and follow [skills/README.md](skills/README.md).
@@ -144,7 +229,7 @@ When installing MCP servers for targets without a local MCP config file (such as
 
 ```bash
 PYTHONPATH=src python3 -m pytest -v
-ruff check src skills/gee-analysis/src skills/geostars-validation/src skills/geostars-litwebreview/src mcp_servers tests
+ruff check src skills/gee-analysis/src skills/geostars-validation/src skills/geostars-litwebreview/src skills/geostars-benchmark/src mcp_servers tests
 mypy --strict src
 ```
 

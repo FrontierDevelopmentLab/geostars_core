@@ -279,7 +279,12 @@ def test_shell_install_script_runs_with_stdlib_only_host_python(
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
     assert payload == {
-        "skills": ["gee-analysis", "geostars-litwebreview", "geostars-validation"],
+        "skills": [
+            "gee-analysis",
+            "geostars-benchmark",
+            "geostars-litwebreview",
+            "geostars-validation",
+        ],
         "mcp_servers": [
             "geostars-compatibility",
             "geostars-eve",

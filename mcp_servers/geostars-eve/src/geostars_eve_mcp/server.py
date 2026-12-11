@@ -11,11 +11,15 @@ from geostars_eve_mcp.logic import (
     check_health,
     list_collections,
     list_mcp_servers,
+    list_models,
     query_eve_rag,
     retrieve_passages,
 )
 from geostars_eve_mcp.logic import (
     query_eve_agentic as run_eve_agentic,
+)
+from geostars_eve_mcp.logic import (
+    query_eve_llm as run_eve_llm,
 )
 
 server = create_mcp_server(
@@ -140,6 +144,37 @@ async def query_eve_agentic(
         )
     except Exception as exc:
         return format_tool_error(exc, code="eve_agentic_failed")
+
+
+@server.tool()
+async def list_eve_models() -> dict[str, Any]:
+    """List platform, provider, and custom models available in ESA EVE (GET /models)."""
+    try:
+        return await list_models()
+    except Exception as exc:
+        return format_tool_error(exc, code="eve_models_failed")
+
+
+@server.tool()
+async def query_eve_llm(
+    question: str,
+    llm_type: str = "eve_jsc",
+    custom_model_id: str | None = None,
+    temperature: float = 0.0,
+    max_new_tokens: int = 4096,
+) -> dict[str, Any]:
+    """Query an ESA EVE model directly with no RAG collections and no MCP servers
+    (e.g. llm_type='eve_jsc', 'fallback', or 'jsc_large') for pure-model evaluation."""
+    try:
+        return await run_eve_llm(
+            question,
+            llm_type=llm_type,
+            custom_model_id=custom_model_id,
+            temperature=temperature,
+            max_new_tokens=max_new_tokens,
+        )
+    except Exception as exc:
+        return format_tool_error(exc, code="eve_llm_failed")
 
 
 def main() -> None:
