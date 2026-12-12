@@ -61,7 +61,6 @@ from geostars_core.benchmark.models import (
     ArmModality,
     ArmResponse,
     BenchmarkSummary,
-    BenchmarkTrack,
     SplitManifest,
     StageTiming,
     SystemSnapshot,
@@ -746,6 +745,7 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC).isoformat()
     t0 = time.perf_counter()
     split = _load_split(args.split)
+    arms_filter = _parse_csv_arg(args.arms) or None
     raw_resps, _ = load_responses_from_paths(_parse_csv_arg(args.runs))
     responses = [ArmResponse.model_validate(r) for r in raw_resps]
     out_dir = Path(args.output_dir)
@@ -753,6 +753,7 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
         split,
         responses,
         output_dir=out_dir,
+        arms=arms_filter,
         seed=args.seed,
     )
     elapsed_s = round(time.perf_counter() - t0, 4)
@@ -783,10 +784,13 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
             component="llm_judging",
             provider="eobench",
             operation="eobench judge-prepare",
-            request={"split": str(args.split), "seed": args.seed},
+            request={
+                "split": str(args.split),
+                "arms": arms_filter,
+                "seed": args.seed,
+            },
             response={
                 "rubric_packets": len(packets["rubric_packets"]),
-                "pairwise_packets": len(packets["pairwise_packets"]),
             },
         ),
     )
@@ -794,8 +798,8 @@ def _cmd_judge_prepare(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "output_dir": str(out_dir),
+            "arms": arms_filter,
             "rubric_packets": len(packets["rubric_packets"]),
-            "pairwise_packets": len(packets["pairwise_packets"]),
             "duration_s": elapsed_s,
             "trace_log": trace_path,
         }
@@ -919,6 +923,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC).isoformat()
     t0 = time.perf_counter()
     split = _load_split(args.split)
+    arms_filter = _parse_csv_arg(args.arms) or None
     run_paths = _parse_csv_arg(args.runs)
     raw_resps, raw_snaps = load_responses_from_paths(run_paths)
     responses = [ArmResponse.model_validate(r) for r in raw_resps]
@@ -947,6 +952,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
     summary = summarize_benchmark(
         split,
         responses,
+        arms=arms_filter,
         snapshots=snapshots,
         judgements_payload=judgements,
         blind_key=blind_key,
@@ -972,12 +978,13 @@ def _cmd_score(args: argparse.Namespace) -> int:
             request={
                 "split": str(args.split),
                 "runs": run_paths,
+                "arms": arms_filter,
                 "judgements": args.judgements,
             },
             response={
                 "benchmark_id": summary.benchmark_id,
                 "arms": [a.arm_id for a in summary.arms],
-                "track_comparisons": len(summary.track_comparisons),
+                "arm_comparisons": len(summary.arm_comparisons),
             },
         ),
     )
@@ -990,15 +997,14 @@ def _cmd_score(args: argparse.Namespace) -> int:
             "generation_prompt_recorded": bool(summary.generation_prompt),
             "stage_timings_count": len(summary.stage_timings),
             "trace_log": trace_path,
-            "track_verdicts": [
+            "arm_comparisons": [
                 {
-                    "matchup_id": tc.matchup_id,
-                    "track": tc.track.value,
-                    "eve_arm": tc.eve_arm,
-                    "peer_arm": tc.peer_arm,
-                    "r7_verdict": tc.r7_verdict.value,
+                    "arm_a": ac.arm_a,
+                    "arm_b": ac.arm_b,
+                    "n_paired": ac.n_paired,
+                    "r7_verdict": ac.r7_verdict.value,
                 }
-                for tc in summary.track_comparisons
+                for ac in summary.arm_comparisons
             ],
         }
     )
@@ -1009,42 +1015,41 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC).isoformat()
     t0 = time.perf_counter()
     split = _load_split(args.split)
-    raw_a, snaps_a = load_responses_from_paths([args.eve_run])
-    raw_b, snaps_b = load_responses_from_paths([args.peer_run])
+    raw_a, snaps_a = load_responses_from_paths([args.run_a])
+    raw_b, snaps_b = load_responses_from_paths([args.run_b])
     resps_a = [ArmResponse.model_validate(r) for r in raw_a]
     resps_b = [ArmResponse.model_validate(r) for r in raw_b]
     snap_a = next(
-        (SystemSnapshot.model_validate(s) for s in snaps_a if s.get("arm_id") == args.eve_arm),
+        (SystemSnapshot.model_validate(s) for s in snaps_a if s.get("arm_id") == args.arm_a),
         None,
     )
     snap_b = next(
-        (SystemSnapshot.model_validate(s) for s in snaps_b if s.get("arm_id") == args.peer_arm),
+        (SystemSnapshot.model_validate(s) for s in snaps_b if s.get("arm_id") == args.arm_b),
         None,
     )
     prompt_text = _resolve_prompt_arg(args.prompt, args.prompt_file)
     timing_paths = _discover_timing_paths(
         args.timings,
-        extra_paths=[args.split, args.eve_run, args.peer_run, args.output, args.timing_log],
+        extra_paths=[args.split, args.run_a, args.run_b, args.output, args.timing_log],
     )
     loaded_timings = load_stage_timings_from_paths(timing_paths)
 
     summary = compare_runs(
         split,
-        eve_responses=resps_a,
-        peer_responses=resps_b,
-        eve_arm=args.eve_arm,
-        peer_arm=args.peer_arm,
-        track=BenchmarkTrack(args.track),
-        eve_label=args.eve_label,
-        peer_label=args.peer_label,
-        eve_snapshot=snap_a,
-        peer_snapshot=snap_b,
+        responses_a=resps_a,
+        responses_b=resps_b,
+        arm_a=args.arm_a,
+        arm_b=args.arm_b,
+        label_a=args.label_a,
+        label_b=args.label_b,
+        snapshot_a=snap_a,
+        snapshot_b=snap_b,
         generation_prompt=prompt_text or None,
         stage_timings=loaded_timings,
     )
     out_path = Path(args.output)
     atomic_write_json(out_path, summary.model_dump(mode="json"))
-    tc = summary.track_comparisons[0] if summary.track_comparisons else None
+    ac = summary.arm_comparisons[0] if summary.arm_comparisons else None
     elapsed_s = round(time.perf_counter() - t0, 4)
     trace_path = _record_cli_trace(
         args.trace_log,
@@ -1059,14 +1064,16 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             provider="eobench",
             operation="eobench compare",
             request={
-                "eve_arm": args.eve_arm,
-                "peer_arm": args.peer_arm,
-                "track": args.track,
+                "arm_a": args.arm_a,
+                "arm_b": args.arm_b,
+                "label_a": args.label_a,
+                "label_b": args.label_b,
             },
             response={
-                "matchup_id": tc.matchup_id if tc else None,
-                "r7_verdict": tc.r7_verdict.value if tc else None,
-                "n_paired": tc.n_paired if tc else 0,
+                "arm_a": ac.arm_a if ac else None,
+                "arm_b": ac.arm_b if ac else None,
+                "r7_verdict": ac.r7_verdict.value if ac else None,
+                "n_paired": ac.n_paired if ac else 0,
             },
         ),
     )
@@ -1074,10 +1081,11 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "output": str(out_path),
-            "matchup_id": tc.matchup_id if tc else None,
-            "r7_verdict": tc.r7_verdict.value if tc else None,
-            "r7_summary": tc.r7_summary if tc else "",
-            "n_paired": tc.n_paired if tc else 0,
+            "arm_a": ac.arm_a if ac else None,
+            "arm_b": ac.arm_b if ac else None,
+            "r7_verdict": ac.r7_verdict.value if ac else None,
+            "r7_summary": ac.r7_summary if ac else "",
+            "n_paired": ac.n_paired if ac else 0,
             "generation_prompt_recorded": bool(summary.generation_prompt),
             "stage_timings_count": len(summary.stage_timings),
             "trace_log": trace_path,
@@ -1313,7 +1321,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eobench",
         description=(
-            "GeoSTARS EOQA benchmarking CLI (EVE modalities vs. paired peers & evolutions)."
+            "GeoSTARS EOQA benchmarking CLI (user-specified arm comparisons & R1-R7 scorecard)."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1461,10 +1469,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     # judge-prepare
     jp_p = sub.add_parser(
-        "judge-prepare", help="Create blinded randomized packets for host-agent judging."
+        "judge-prepare",
+        help="Create blinded randomized rubric packets for host-agent judging.",
     )
     jp_p.add_argument("--split", required=True)
     jp_p.add_argument("--runs", required=True, help="Comma-separated run dirs or JSONL files.")
+    jp_p.add_argument(
+        "--arms",
+        default=None,
+        help="Optional comma-separated arm IDs to restrict rubric judging packets.",
+    )
     jp_p.add_argument("--output-dir", required=True)
     jp_p.add_argument("--seed", type=int, default=42)
     jp_p.add_argument("--timing-log", default=None, help="Optional JSONL timing log file.")
@@ -1570,9 +1584,19 @@ def build_parser() -> argparse.ArgumentParser:
     xt_p.set_defaults(func=_cmd_export_trace)
 
     # score
-    sc_p = sub.add_parser("score", help="Compute R1-R7 scorecard across all runs and tracks.")
+    sc_p = sub.add_parser(
+        "score", help="Compute R1-R7 scorecard and all-pairs R7 comparisons across evaluated arms."
+    )
     sc_p.add_argument("--split", required=True)
     sc_p.add_argument("--runs", required=True, help="Comma-separated run dirs or JSONL files.")
+    sc_p.add_argument(
+        "--arms",
+        default=None,
+        help=(
+            "Optional comma-separated arm IDs to filter/order evaluated arms "
+            "(all pairs among them are compared)."
+        ),
+    )
     sc_p.add_argument("--judgements", default=None)
     sc_p.add_argument("--blind-key", default=None)
     sc_p.add_argument("--benchmark-id", default=None)
@@ -1590,20 +1614,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     # compare
     cp_p = sub.add_parser(
-        "compare", help="Compare two separate runs (e.g. Track 5 EVE evolutions)."
+        "compare", help="Compare two separate runs (e.g. longitudinal snapshots or arm dirs)."
     )
     cp_p.add_argument("--split", required=True)
-    cp_p.add_argument("--eve-run", required=True)
-    cp_p.add_argument("--peer-run", required=True)
-    cp_p.add_argument("--eve-arm", required=True)
-    cp_p.add_argument("--peer-arm", required=True)
-    cp_p.add_argument("--eve-label", default=None)
-    cp_p.add_argument("--peer-label", default=None)
-    cp_p.add_argument(
-        "--track",
-        default=BenchmarkTrack.TRACK5_EVOLUTION.value,
-        choices=[t.value for t in BenchmarkTrack],
-    )
+    cp_p.add_argument("--run-a", required=True, help="Run directory or JSONL for arm A.")
+    cp_p.add_argument("--run-b", required=True, help="Run directory or JSONL for arm B.")
+    cp_p.add_argument("--arm-a", required=True, help="Arm ID to extract from --run-a.")
+    cp_p.add_argument("--arm-b", required=True, help="Arm ID to extract from --run-b.")
+    cp_p.add_argument("--label-a", default=None, help="Optional display label for arm A.")
+    cp_p.add_argument("--label-b", default=None, help="Optional display label for arm B.")
     cp_p.add_argument("--prompt", default=None, help="Verbatim user generation prompt.")
     cp_p.add_argument(
         "--prompt-file", default=None, help="Path to UTF-8 file containing the generation prompt."

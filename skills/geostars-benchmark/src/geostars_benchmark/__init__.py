@@ -2,7 +2,6 @@
 
 from geostars_benchmark.arms import (
     BUILTIN_ARMS,
-    DEFAULT_TRACK_PAIRS,
     GEE_CODEGEN_PROMPT_TEMPLATE,
     resolve_arm_configs,
 )
@@ -47,7 +46,6 @@ from geostars_benchmark.tracing import (
 
 __all__ = [
     "BUILTIN_ARMS",
-    "DEFAULT_TRACK_PAIRS",
     "GEE_CODEGEN_PROMPT_TEMPLATE",
     "append_trace_event",
     "apply_blind_judgements",

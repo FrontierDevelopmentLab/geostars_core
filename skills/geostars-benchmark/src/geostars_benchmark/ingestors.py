@@ -904,18 +904,18 @@ def export_host_tasks(split: SplitManifest, *, output_path: str | Path) -> dict[
         "split_id": split.split_id,
         "total_tasks": len(tasks),
         "instructions": {
-            "track1_host_llm": (
+            "host_llm": (
                 "Answer `question` directly from parametric knowledge without tools."
             ),
-            "track2_litwebreview": (
+            "geostars_litwebreview": (
                 "Run geostars-litwebreview (--include-eve OFF) per question and "
                 "ingest via --from-litwebreview-dir."
             ),
-            "track3_gee_analysis": (
+            "gee_analysis": (
                 "Run gee-analysis (+ optional geostars-validation) per question "
                 "and ingest via --from-gee-dir."
             ),
-            "track4_host_gee_codegen": (
+            "host_gee_codegen": (
                 "Solve `gee_codegen_prompt`, execute final script via "
                 "`./scripts/gee exec`, and ingest via --from-gee-dir --arm host_gee_codegen."
             ),

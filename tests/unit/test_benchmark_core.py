@@ -8,12 +8,11 @@ from pathlib import Path
 import pytest
 
 from geostars_core.benchmark import (
+    ArmComparison,
     ArmResponse,
     BenchmarkTrace,
-    BenchmarkTrack,
     ExtractedClaim,
     PairedMetricDelta,
-    PairwiseJudgement,
     StageTiming,
     StratumComparison,
     TraceEvent,
@@ -28,6 +27,7 @@ from geostars_core.benchmark import (
     filter_questions,
     infer_timing_component,
     inspect_dataset,
+    invert_arm_comparison,
     load_custom_questions,
     load_eoqa_dataset,
     mcnemar_test,
@@ -176,54 +176,118 @@ def test_paired_statistics_bradley_terry_and_r7_verdicts() -> None:
     m_p = mcnemar_test([True] * 8, [False] * 8)
     assert m_p is not None and m_p < 0.01
 
-    judgements = [
-        PairwiseJudgement(
-            question_id=f"q{i}",
-            matchup_id="track2_rag_vs_litwebreview",
-            track=BenchmarkTrack.TRACK2_RAG,
-            arm_a="eve_rag",
-            arm_b="litreview",
-            winner="arm_a" if i < 6 else "arm_b",
-        )
+    match_outcomes = [
+        ("eve_rag", "litreview", "arm_a" if i < 6 else "arm_b")
         for i in range(8)
     ]
-    elo = bradley_terry_elo(judgements, ["eve_rag", "litreview"])
+    elo = bradley_terry_elo(match_outcomes, ["eve_rag", "litreview"])
     assert elo["eve_rag"] > elo["litreview"]
 
     # Clear advantage
-    verdict, _, _ = classify_r7_verdict(
-        eve_means={"R1": 4.3, "R4": 4.2, "R6": 3.8},
-        peer_means={"R1": 3.1, "R4": 3.0, "R6": 3.5},
+    verdict, summary_text, _ = classify_r7_verdict(
+        arm_a_means={"R1": 4.3, "R4": 4.2, "R6": 3.8},
+        arm_b_means={"R1": 3.1, "R4": 3.0, "R6": 3.5},
         paired_deltas={
             "R1": PairedMetricDelta(
-                metric="R1", eve_mean=4.3, peer_mean=3.1, delta=1.2, ci95_low=0.9, ci95_high=1.5
+                metric="R1", arm_a_mean=4.3, arm_b_mean=3.1, delta=1.2, ci95_low=0.9, ci95_high=1.5
             ),
             "R4": PairedMetricDelta(
-                metric="R4", eve_mean=4.2, peer_mean=3.0, delta=1.2, ci95_low=0.8, ci95_high=1.6
+                metric="R4", arm_a_mean=4.2, arm_b_mean=3.0, delta=1.2, ci95_low=0.8, ci95_high=1.6
             ),
             "R6": PairedMetricDelta(
-                metric="R6", eve_mean=3.8, peer_mean=3.5, delta=0.3, ci95_low=0.0, ci95_high=0.6
+                metric="R6", arm_a_mean=3.8, arm_b_mean=3.5, delta=0.3, ci95_low=0.0, ci95_high=0.6
             ),
         },
         strata=[],
         wins=7,
         losses=1,
+        arm_a="eve_rag",
+        arm_b="litreview",
     )
     assert verdict == WorthwhileVerdict.CLEAR_ADVANTAGE
+    assert "eve_rag" in summary_text and "litreview" in summary_text
+
+    # Symmetric inversion produces exact opposite deltas, swapped CI bounds, and reversed verdict
+    ac_ab = ArmComparison(
+        arm_a="eve_rag",
+        arm_b="litreview",
+        n_paired=8,
+        arm_a_rubric_means={"R1": 4.3, "R4": 4.2, "R6": 3.8},
+        arm_b_rubric_means={"R1": 3.1, "R4": 3.0, "R6": 3.5},
+        paired_deltas={
+            "R1": PairedMetricDelta(
+                metric="R1",
+                arm_a_mean=4.3,
+                arm_b_mean=3.1,
+                delta=1.2,
+                ci95_low=0.9,
+                ci95_high=1.5,
+                mcnemar_p=0.0156,
+                n_paired=8,
+            ),
+            "R4": PairedMetricDelta(
+                metric="R4",
+                arm_a_mean=4.2,
+                arm_b_mean=3.0,
+                delta=1.2,
+                ci95_low=0.8,
+                ci95_high=1.6,
+                mcnemar_p=0.0312,
+                n_paired=8,
+            ),
+            "R6": PairedMetricDelta(
+                metric="R6",
+                arm_a_mean=3.8,
+                arm_b_mean=3.5,
+                delta=0.3,
+                ci95_low=0.0,
+                ci95_high=0.6,
+                n_paired=8,
+            ),
+        },
+        wins=7,
+        ties=0,
+        losses=1,
+        elo_a=1560.0,
+        elo_b=1440.0,
+        r7_verdict=verdict,
+        r7_summary=summary_text,
+        r7_conditions=[],
+    )
+    ac_ba = invert_arm_comparison(ac_ab)
+    assert ac_ba.arm_a == "litreview"
+    assert ac_ba.arm_b == "eve_rag"
+    assert ac_ba.wins == 1 and ac_ba.losses == 7
+    assert ac_ba.elo_a == 1440.0 and ac_ba.elo_b == 1560.0
+    assert ac_ba.paired_deltas["R1"].delta == -1.2
+    assert ac_ba.paired_deltas["R1"].ci95_low == -1.5
+    assert ac_ba.paired_deltas["R1"].ci95_high == -0.9
+    assert ac_ba.paired_deltas["R1"].mcnemar_p == 0.0156
+    assert ac_ba.r7_verdict == WorthwhileVerdict.NOT_WORTHWHILE
 
     # Niche advantage: trails overall slightly, wins strongly in_eve_index
     verdict_niche, _, conds = classify_r7_verdict(
-        eve_means={"R1": 3.5, "R4": 3.4, "R6": 3.6},
-        peer_means={"R1": 3.8, "R4": 3.7, "R6": 2.7},
+        arm_a_means={"R1": 3.5, "R4": 3.4, "R6": 3.6},
+        arm_b_means={"R1": 3.8, "R4": 3.7, "R6": 2.7},
         paired_deltas={
             "R1": PairedMetricDelta(
-                metric="R1", eve_mean=3.5, peer_mean=3.8, delta=-0.3, ci95_low=-0.6, ci95_high=0.05
+                metric="R1",
+                arm_a_mean=3.5,
+                arm_b_mean=3.8,
+                delta=-0.3,
+                ci95_low=-0.6,
+                ci95_high=0.05,
             ),
             "R4": PairedMetricDelta(
-                metric="R4", eve_mean=3.4, peer_mean=3.7, delta=-0.3, ci95_low=-0.6, ci95_high=0.05
+                metric="R4",
+                arm_a_mean=3.4,
+                arm_b_mean=3.7,
+                delta=-0.3,
+                ci95_low=-0.6,
+                ci95_high=0.05,
             ),
             "R6": PairedMetricDelta(
-                metric="R6", eve_mean=3.6, peer_mean=2.7, delta=0.9, ci95_low=0.6, ci95_high=1.2
+                metric="R6", arm_a_mean=3.6, arm_b_mean=2.7, delta=0.9, ci95_low=0.6, ci95_high=1.2
             ),
         },
         strata=[
@@ -231,27 +295,29 @@ def test_paired_statistics_bradley_terry_and_r7_verdicts() -> None:
                 stratum_type="in_eve_index",
                 stratum_value="true",
                 n_paired=10,
-                eve_r1=4.4,
-                peer_r1=3.9,
+                arm_a_r1=4.4,
+                arm_b_r1=3.9,
                 delta_r1=0.5,
-                eve_r4=4.3,
-                peer_r4=4.0,
+                arm_a_r4=4.3,
+                arm_b_r4=4.0,
                 delta_r4=0.3,
             ),
             StratumComparison(
                 stratum_type="in_eve_index",
                 stratum_value="false",
                 n_paired=10,
-                eve_r1=2.6,
-                peer_r1=3.7,
+                arm_a_r1=2.6,
+                arm_b_r1=3.7,
                 delta_r1=-1.1,
-                eve_r4=2.5,
-                peer_r4=3.4,
+                arm_a_r4=2.5,
+                arm_b_r4=3.4,
                 delta_r4=-0.9,
             ),
         ],
         wins=4,
         losses=5,
+        arm_a="eve_rag",
+        arm_b="litreview",
     )
     assert verdict_niche == WorthwhileVerdict.NICHE_ADVANTAGE
     assert any("in_eve_index=true" in c for c in conds)

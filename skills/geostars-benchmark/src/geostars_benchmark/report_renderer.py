@@ -22,7 +22,7 @@ from geostars_core.benchmark.models import (
     RUBRIC_KEYS,
     RUBRIC_LABELS,
     TIMING_COMPONENT_LABELS,
-    TRACK_LABELS,
+    ArmComparison,
     ArmResponse,
     BenchmarkSummary,
     BenchmarkTrace,
@@ -33,6 +33,7 @@ from geostars_core.benchmark.models import (
     TraceEvent,
     WorthwhileVerdict,
 )
+from geostars_core.benchmark.statistics import invert_arm_comparison
 
 _CHARTJS_CDN = "https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"
 _FONTS_HREF = (
@@ -183,6 +184,110 @@ def _fmt_pct(val: float | None) -> str:
     return f"{val * 100:.1f}%"
 
 
+def _build_arm_matrix_index(
+    summary: BenchmarkSummary,
+) -> tuple[list[str], dict[tuple[str, str], ArmComparison], list[ArmComparison]]:
+    """Build ordered matrix arm axes, full ``(arm_a, arm_b)`` lookup, and unique unordered pairs.
+
+    Preserves ``summary.arms`` order for arms present in ``summary.arm_comparisons`` (falling back
+    to first-seen comparison order for any additional arm IDs). If a legacy summary only contains
+    one direction ``(A, B)``, the symmetric inverse ``(B, A)`` is derived deterministically via
+    ``invert_arm_comparison()`` so every compared pair populates both matrix cells.
+    """
+    comp_map: dict[tuple[str, str], ArmComparison] = {}
+    for ac in summary.arm_comparisons:
+        comp_map[(ac.arm_a, ac.arm_b)] = ac
+    for ac in summary.arm_comparisons:
+        if (ac.arm_b, ac.arm_a) not in comp_map:
+            comp_map[(ac.arm_b, ac.arm_a)] = invert_arm_comparison(ac)
+
+    compared_arms = {a for a, _ in comp_map} | {b for _, b in comp_map}
+    matrix_arms: list[str] = [a.arm_id for a in summary.arms if a.arm_id in compared_arms]
+    seen_arms = set(matrix_arms)
+    for ac in summary.arm_comparisons:
+        for aid in (ac.arm_a, ac.arm_b):
+            if aid not in seen_arms:
+                seen_arms.add(aid)
+                matrix_arms.append(aid)
+
+    # Deduplicated unordered pairs (one direction per {arm_a, arm_b}) for non-redundant bar charts
+    unordered_comparisons: list[ArmComparison] = []
+    seen_unordered: set[frozenset[str]] = set()
+    for i, arm_a in enumerate(matrix_arms):
+        for arm_b in matrix_arms[i + 1 :]:
+            ac_pair = comp_map.get((arm_a, arm_b))
+            if ac_pair is not None:
+                key = frozenset((arm_a, arm_b))
+                if key not in seen_unordered:
+                    seen_unordered.add(key)
+                    unordered_comparisons.append(ac_pair)
+    for ac in summary.arm_comparisons:
+        key = frozenset((ac.arm_a, ac.arm_b))
+        if key not in seen_unordered:
+            seen_unordered.add(key)
+            unordered_comparisons.append(ac)
+
+    return (matrix_arms, comp_map, unordered_comparisons)
+
+
+def _render_matrix_tooltip_inner_html(ac: ArmComparison) -> str:
+    """Render XSS-escaped Paired Δ [95% CI] and R7 Verdict & Conditions detail for hover popovers."""
+    cls, v_label = _VERDICT_BADGE_CLASS[ac.r7_verdict]
+    d1 = ac.paired_deltas.get("R1")
+    d4 = ac.paired_deltas.get("R4")
+
+    delta_lines: list[str] = []
+    if d1 is not None:
+        delta_lines.append(
+            f"<div><code>R1 {d1.delta:+.2f} [{d1.ci95_low:+.2f}, {d1.ci95_high:+.2f}]</code> "
+            f"<span class='muted'>({d1.arm_a_mean:.2f} vs {d1.arm_b_mean:.2f})</span></div>"
+        )
+    if d4 is not None:
+        p_txt = f" · McNemar p={d4.mcnemar_p}" if d4.mcnemar_p is not None else ""
+        delta_lines.append(
+            f"<div><code>R4 {d4.delta:+.2f} [{d4.ci95_low:+.2f}, {d4.ci95_high:+.2f}]</code>"
+            f"<span class='muted'> ({d4.arm_a_mean:.2f} vs {d4.arm_b_mean:.2f}{_esc(p_txt)})</span></div>"
+        )
+    other_deltas: list[str] = []
+    for rk in ("R2", "R3", "R5", "R6"):
+        dk = ac.paired_deltas.get(rk)
+        if dk is not None:
+            other_deltas.append(f"{rk} {dk.delta:+.2f}")
+    if other_deltas:
+        delta_lines.append(
+            f"<div class='tip-other-deltas'><code>{' · '.join(other_deltas)}</code></div>"
+        )
+    delta_block = "".join(delta_lines) if delta_lines else "<div class='muted'>—</div>"
+
+    elo_txt = (
+        f" · Elo {ac.elo_a:.0f} vs {ac.elo_b:.0f}"
+        if ac.elo_a is not None and ac.elo_b is not None
+        else ""
+    )
+    summary_p = (
+        f"<p class='tip-summary'>{_esc(ac.r7_summary)}</p>" if ac.r7_summary.strip() else ""
+    )
+    conds_html = "".join(f"<li>{_esc(c)}</li>" for c in ac.r7_conditions)
+    conds_block = f"<ul class='cond-list'>{conds_html}</ul>" if conds_html else ""
+
+    return (
+        "<div class='tip-header'>"
+        f"<div><strong><code>{_esc(ac.arm_a)}</code></strong> <span class='muted'>vs</span> "
+        f"<strong><code>{_esc(ac.arm_b)}</code></strong></div>"
+        f"<span class='verdict-pill {cls}'>{_esc(v_label)}</span>"
+        "</div>"
+        f"<div class='tip-meta'>n={ac.n_paired} paired · W/T/L={ac.wins}/{ac.ties}/{ac.losses}{_esc(elo_txt)}</div>"
+        "<div class='tip-section'>"
+        "<div class='tip-sec-label'>Paired &Delta; [95% CI] (Arm A &minus; Arm B)</div>"
+        f"{delta_block}"
+        "</div>"
+        "<div class='tip-section'>"
+        "<div class='tip-sec-label'>R7 Verdict &amp; Conditions</div>"
+        f"{summary_p}{conds_block}"
+        "</div>"
+    )
+
+
 def export_summary_csv(
     summary: BenchmarkSummary,
     *,
@@ -286,27 +391,73 @@ def export_summary_markdown_and_latex(
     else:
         lines.append("> *(Not recorded — pass `--prompt` or `--prompt-file` to `eobench score`/`report`.)*")
 
+    matrix_arms, comp_map, unordered_comparisons = _build_arm_matrix_index(summary)
+
     lines.extend(
         [
             "",
-            "## 1. Paired Track Decision Matrix (`R1`-`R7`)",
+            "## 1. Arm Decision Matrix (`R7`)",
             "",
-            "| Track | Matchup | EVE Arm vs. Peer | n | R1 | R2 | R3 | R4 | R5 | R6 | ΔR1 [95% CI] | R7 Verdict |",
-            "| :--- | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :--- | :--- |",
+            (
+                "Each cell compares the **row arm (`Arm A`)** against the **column arm (`Arm B`)** "
+                "using the `R7` Worthwhile Verdict (`Arm A - Arm B`). For example, if row "
+                "`eve_llm_instruct` / column `eve_rag_instruct` shows **Clear Advantage**, "
+                "`eve_llm_instruct` is clearly preferred over `eve_rag_instruct` (`—` marks "
+                "self-comparisons or uncompared pairs)."
+            ),
+            "",
         ]
     )
-    for tc in summary.track_comparisons:
-        d1 = tc.paired_deltas.get("R1")
-        d1_str = f"{d1.delta:+.2f} [{d1.ci95_low:+.2f}, {d1.ci95_high:+.2f}]" if d1 else "—"
-        m_id = tc.matchup_id or f"{tc.track.value}_{tc.eve_arm}_vs_{tc.peer_arm}"
-        cells = [
-            f"{tc.eve_rubric_means.get(rk, 0.0):.2f} vs {tc.peer_rubric_means.get(rk, 0.0):.2f}"
-            for rk in RUBRIC_KEYS
-        ]
-        lines.append(
-            f"| {TRACK_LABELS.get(tc.track, tc.track.value)} | `{m_id}` | `{tc.eve_arm}` vs `{tc.peer_arm}` | "
-            f"{tc.n_paired} | {' | '.join(cells)} | {d1_str} | **`{tc.r7_verdict.value}`** |"
+    if matrix_arms:
+        col_headers = " | ".join(f"`{aid}`" for aid in matrix_arms)
+        col_align = " | ".join(":-:" for _ in matrix_arms)
+        lines.append(f"| Arm A \\ Arm B | {col_headers} |")
+        lines.append(f"| :--- | {col_align} |")
+        for row_arm in matrix_arms:
+            row_cells: list[str] = []
+            for col_arm in matrix_arms:
+                if row_arm == col_arm:
+                    row_cells.append("—")
+                else:
+                    ac_cell = comp_map.get((row_arm, col_arm))
+                    if ac_cell is None:
+                        row_cells.append("—")
+                    else:
+                        _, v_label = _VERDICT_BADGE_CLASS[ac_cell.r7_verdict]
+                        row_cells.append(f"**{v_label}**")
+            lines.append(f"| **`{row_arm}`** | {' | '.join(row_cells)} |")
+
+        lines.extend(
+            [
+                "",
+                "### Paired Deltas & `R7` Details",
+                "",
+                "| Arm A vs. Arm B | n | W/T/L | ΔR1 [95% CI] | ΔR4 (McNemar p) | R7 Verdict | Conditions |",
+                "| :--- | :-: | :-: | :--- | :--- | :--- | :--- |",
+            ]
         )
+        for ac in summary.arm_comparisons:
+            d1 = ac.paired_deltas.get("R1")
+            d4 = ac.paired_deltas.get("R4")
+            d1_str = f"{d1.delta:+.2f} [{d1.ci95_low:+.2f}, {d1.ci95_high:+.2f}]" if d1 else "—"
+            if d4 is not None:
+                d4_str = (
+                    f"{d4.delta:+.2f} (p={d4.mcnemar_p})"
+                    if d4.mcnemar_p is not None
+                    else f"{d4.delta:+.2f}"
+                )
+            else:
+                d4_str = "—"
+            _, v_label = _VERDICT_BADGE_CLASS[ac.r7_verdict]
+            cond_txt = "; ".join(ac.r7_conditions) if ac.r7_conditions else "—"
+            lines.append(
+                f"| `{ac.arm_a}` vs `{ac.arm_b}` | {ac.n_paired} | "
+                f"{ac.wins}/{ac.ties}/{ac.losses} | {d1_str} | {d4_str} | "
+                f"**{v_label}** | {cond_txt} |"
+            )
+    else:
+        lines.append("*(No overlapping paired arm responses available for comparison.)*")
+    _ = unordered_comparisons
 
     lines.extend(
         [
@@ -426,20 +577,20 @@ def render_benchmark_report_html(
         for i, a in enumerate(summary.arms)
     ]
 
-    track_delta_labels = [
-        tc.matchup_id or f"{tc.eve_arm} vs {tc.peer_arm}" for tc in summary.track_comparisons
+    matrix_arms, comp_map, unordered_comparisons = _build_arm_matrix_index(summary)
+
+    pair_delta_labels = [f"{ac.arm_a} vs {ac.arm_b}" for ac in unordered_comparisons]
+    pair_delta_r1 = [
+        ac.paired_deltas["R1"].delta if "R1" in ac.paired_deltas else 0.0
+        for ac in unordered_comparisons
     ]
-    track_delta_r1 = [
-        tc.paired_deltas["R1"].delta if "R1" in tc.paired_deltas else 0.0
-        for tc in summary.track_comparisons
+    pair_delta_r4 = [
+        ac.paired_deltas["R4"].delta if "R4" in ac.paired_deltas else 0.0
+        for ac in unordered_comparisons
     ]
-    track_delta_r4 = [
-        tc.paired_deltas["R4"].delta if "R4" in tc.paired_deltas else 0.0
-        for tc in summary.track_comparisons
-    ]
-    track_delta_r6 = [
-        tc.paired_deltas["R6"].delta if "R6" in tc.paired_deltas else 0.0
-        for tc in summary.track_comparisons
+    pair_delta_r6 = [
+        ac.paired_deltas["R6"].delta if "R6" in ac.paired_deltas else 0.0
+        for ac in unordered_comparisons
     ]
 
     outcome_datasets = []
@@ -483,12 +634,12 @@ def render_benchmark_report_html(
             "labels": [f"{k}: {RUBRIC_LABELS[k].split()[0]}" for k in RUBRIC_KEYS],
             "datasets": radar_datasets,
         },
-        "trackDeltas": {
-            "labels": track_delta_labels,
+        "armDeltas": {
+            "labels": pair_delta_labels,
             "datasets": [
-                {"label": "ΔR1 Accuracy", "data": track_delta_r1, "backgroundColor": "#0369a1"},
-                {"label": "ΔR4 Trust", "data": track_delta_r4, "backgroundColor": "#3f6212"},
-                {"label": "ΔR6 Efficiency", "data": track_delta_r6, "backgroundColor": "#b45309"},
+                {"label": "ΔR1 Accuracy", "data": pair_delta_r1, "backgroundColor": "#0369a1"},
+                {"label": "ΔR4 Trust", "data": pair_delta_r4, "backgroundColor": "#3f6212"},
+                {"label": "ΔR6 Efficiency", "data": pair_delta_r6, "backgroundColor": "#b45309"},
             ],
         },
         "outcomes": {"labels": arm_labels, "datasets": outcome_datasets},
@@ -514,45 +665,61 @@ def render_benchmark_report_html(
         },
     }
 
-    # Build Track 1-5 Decision Matrix HTML
-    matrix_rows: list[str] = []
-    for tc in summary.track_comparisons:
-        cls, v_label = _VERDICT_BADGE_CLASS[tc.r7_verdict]
-        d1 = tc.paired_deltas.get("R1")
-        d4 = tc.paired_deltas.get("R4")
-        delta_cell = (
-            f"<code>R1 {d1.delta:+.2f} [{d1.ci95_low:+.2f}, {d1.ci95_high:+.2f}]</code>"
-            + (
-                f"<br><span class='muted'>R4 {d4.delta:+.2f} (p={d4.mcnemar_p})</span>"
-                if d4 and d4.mcnemar_p is not None
-                else ""
+    # Build 2D Arm Decision Matrix (R7): rows = Arm A, cols = Arm B, hover detail popovers
+    if matrix_arms:
+        col_head_cells = "".join(
+            f"<th scope='col' class='matrix-col-head'><code>{_esc(col_arm)}</code></th>"
+            for col_arm in matrix_arms
+        )
+        matrix_rows: list[str] = []
+        tip_counter = 0
+        for row_arm in matrix_arms:
+            row_cells: list[str] = []
+            for col_arm in matrix_arms:
+                if row_arm == col_arm:
+                    row_cells.append(
+                        "<td class='matrix-cell matrix-diag' aria-label='Self comparison'>&mdash;</td>"
+                    )
+                    continue
+                ac = comp_map.get((row_arm, col_arm))
+                if ac is None:
+                    row_cells.append(
+                        "<td class='matrix-cell matrix-empty' aria-label='Not compared'>&mdash;</td>"
+                    )
+                    continue
+                tip_counter += 1
+                tip_id = f"matrix-tip-{tip_counter}"
+                cls, v_label = _VERDICT_BADGE_CLASS[ac.r7_verdict]
+                tip_inner = _render_matrix_tooltip_inner_html(ac)
+                row_cells.append(
+                    "<td class='matrix-cell'>"
+                    f"<button type='button' class='verdict-pill {cls} matrix-tag' "
+                    f"aria-describedby='{tip_id}' data-tip-id='{tip_id}'>{_esc(v_label)}</button>"
+                    f"<div id='{tip_id}' class='matrix-tip-source' role='tooltip' hidden>{tip_inner}</div>"
+                    "</td>"
+                )
+            matrix_rows.append(
+                "<tr>"
+                f"<th scope='row' class='matrix-row-head'><code>{_esc(row_arm)}</code></th>"
+                f"{''.join(row_cells)}"
+                "</tr>"
             )
-            if d1
-            else "—"
+        matrix_table_html = (
+            "<div class='matrix-table-wrap'>"
+            "<table class='decision-matrix'>"
+            "<thead><tr>"
+            "<th scope='col' class='matrix-corner'>Arm A &darr; / Arm B &rarr;</th>"
+            f"{col_head_cells}"
+            "</tr></thead>"
+            f"<tbody>{''.join(matrix_rows)}</tbody>"
+            "</table>"
+            "</div>"
         )
-        conds = "".join(f"<li>{_esc(c)}</li>" for c in tc.r7_conditions)
-        r_cells = "".join(
-            f"<td><strong>{tc.eve_rubric_means.get(rk, 0.0):.2f}</strong>"
-            f"<span class='muted'> / {tc.peer_rubric_means.get(rk, 0.0):.2f}</span></td>"
-            for rk in RUBRIC_KEYS
+    else:
+        matrix_table_html = (
+            "<p class='muted'>At least two overlapping evaluated arms are required to compute "
+            "the R7 Arm Decision Matrix.</p>"
         )
-        m_id = tc.matchup_id or f"{tc.track.value}_{tc.eve_arm}_vs_{tc.peer_arm}"
-        matrix_rows.append(
-            f"<tr>"
-            f"<td><strong>{_esc(TRACK_LABELS.get(tc.track, tc.track.value))}</strong><br><code>{_esc(m_id)}</code></td>"
-            f"<td><code>{_esc(tc.eve_arm)}</code><br><span class='muted'>vs {_esc(tc.peer_arm)} (n={tc.n_paired}, W/T/L={tc.wins}/{tc.ties}/{tc.losses})</span></td>"
-            f"{r_cells}"
-            f"<td>{delta_cell}</td>"
-            f"<td><span class='verdict-pill {cls}'>{_esc(v_label)}</span>"
-            f"<ul class='cond-list'>{conds}</ul></td>"
-            f"</tr>"
-        )
-
-    matrix_html = (
-        "\n".join(matrix_rows)
-        if matrix_rows
-        else "<tr><td colspan='10' class='muted'>No paired track arms present in this run yet. Run or ingest paired arms to compute R7 verdicts.</td></tr>"
-    )
 
     # Per-arm table
     arm_rows: list[str] = []
@@ -592,7 +759,7 @@ def render_benchmark_report_html(
                 cells.append(f"<td style='background:{bg};font-weight:600'>{v:.2f}</td>")
         dom_rows.append(f"<tr><td><strong>{_esc(dom)}</strong></td>{''.join(cells)}</tr>")
 
-    # Track 4 GEE Codegen section (if any codegen/gee arms exist)
+    # GEE Execution & Codegen section (if any codegen/gee arms exist)
     code_arms = [a for a in summary.arms if a.modality.value in {"gee_codegen", "gee_execution"}]
     codegen_html = ""
     if code_arms:
@@ -622,7 +789,7 @@ def render_benchmark_report_html(
             )
         codegen_html = (
             "<section id='sec-codegen' class='card'>"
-            "<h2>Track 3 &amp; 4: GEE Execution &amp; Final-Script Codegen Scorecard</h2>"
+            "<h2>GEE Execution &amp; Final-Script Codegen Scorecard</h2>"
             "<p class='muted'>Evaluates strictly the final returned GEE script executed inside <code>gee-analysis</code> (repair iterations disregarded).</p>"
             "<table><thead><tr><th>Arm</th><th>Final exec_ok</th><th>Valid Dataset Rate (SAN-03)</th>"
             "<th>Avg Static Risks (FAC)</th><th>R1 Acc</th><th>R3 EO Valid</th><th>R6 Eff</th></tr></thead>"
@@ -710,7 +877,7 @@ def render_benchmark_report_html(
         )
 
     verdict_counts = {
-        v.value: sum(1 for tc in summary.track_comparisons if tc.r7_verdict == v)
+        v.value: sum(1 for ac in summary.arm_comparisons if ac.r7_verdict == v)
         for v in WorthwhileVerdict
     }
     domain_options = "".join(f"<option value='{_esc(d)}'>{_esc(d)}</option>" for d in all_domains)
@@ -888,10 +1055,35 @@ th, td {{ padding: 9px 10px; border-bottom: 1px solid var(--border); text-align:
 th {{ background: #f1ede4; font-weight: 600; }}
 code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 .muted {{ color: var(--muted); }}
-.verdict-pill {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; color: #fff; }}
+.verdict-pill {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; color: #fff; white-space: nowrap; }}
 .verdict-pass {{ background: #15803d; }} .verdict-niche {{ background: #b45309; }}
 .verdict-parity {{ background: #0369a1; }} .verdict-fail {{ background: #be123c; }}
 .cond-list {{ margin: 6px 0 0; padding-left: 16px; font-size: 0.8rem; color: var(--muted); }}
+.matrix-explainer {{ margin: 0 0 14px; padding: 10px 14px; background: #faf7f1; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; font-size: 0.87rem; line-height: 1.5; color: var(--ink); }}
+.matrix-table-wrap {{ overflow-x: auto; }}
+.decision-matrix {{ width: auto; min-width: 100%; border-collapse: separate; border-spacing: 0; }}
+.decision-matrix th, .decision-matrix td {{ border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 10px 12px; }}
+.decision-matrix tr:first-child th {{ border-top: 1px solid var(--border); }}
+.decision-matrix th:first-child {{ border-left: 1px solid var(--border); }}
+.decision-matrix .matrix-corner {{ position: sticky; left: 0; z-index: 2; background: #ece6da; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }}
+.decision-matrix .matrix-col-head {{ text-align: center; white-space: nowrap; background: #f1ede4; }}
+.decision-matrix .matrix-row-head {{ position: sticky; left: 0; z-index: 1; background: #f8f5ee; white-space: nowrap; font-weight: 600; }}
+.decision-matrix .matrix-cell {{ text-align: center; vertical-align: middle; background: var(--card); transition: background-color 120ms ease; }}
+.decision-matrix .matrix-cell:hover {{ background: #faf6ec; }}
+.decision-matrix .matrix-diag {{ background: #f1ede4; color: var(--muted); font-weight: 600; }}
+.decision-matrix .matrix-empty {{ color: var(--muted); }}
+.matrix-tag {{ border: none; font-family: inherit; cursor: pointer; transition: transform 120ms ease, box-shadow 120ms ease; }}
+.matrix-tag:hover, .matrix-tag:focus-visible {{ transform: translateY(-1px); box-shadow: 0 3px 10px rgba(26, 36, 48, 0.22); outline: 2px solid var(--accent); outline-offset: 2px; }}
+.matrix-floating-tip {{ position: fixed; inset: auto; margin: 0; z-index: 2000; width: min(390px, calc(100vw - 24px)); background: var(--card); color: var(--ink); border: 1px solid #c9bfa9; border-top: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; box-shadow: 0 12px 28px rgba(26, 36, 48, 0.2); font-size: 0.83rem; line-height: 1.45; text-align: left; }}
+.matrix-floating-tip[hidden] {{ display: none; }}
+.matrix-floating-tip .tip-header {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 4px; flex-wrap: wrap; }}
+.matrix-floating-tip .tip-meta {{ font-size: 0.77rem; color: var(--muted); margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px solid var(--border); }}
+.matrix-floating-tip .tip-section {{ margin-top: 8px; }}
+.matrix-floating-tip .tip-sec-label {{ font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); font-weight: 700; margin-bottom: 4px; }}
+.matrix-floating-tip .tip-other-deltas {{ margin-top: 4px; color: var(--muted); }}
+.matrix-floating-tip .tip-summary {{ margin: 0 0 6px; font-size: 0.82rem; color: var(--ink); }}
+.matrix-floating-tip .cond-list {{ margin: 4px 0 0; padding-left: 16px; font-size: 0.8rem; color: var(--muted); }}
+@media (prefers-reduced-motion: reduce) {{ .matrix-tag, .decision-matrix .matrix-cell {{ transition: none; }} .matrix-tag:hover, .matrix-tag:focus-visible {{ transform: none; }} }}
 .chart-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 20px; }}
 .chart-box {{ background: #faf7f1; border: 1px solid var(--border); border-radius: 8px; padding: 14px; min-height: 310px; }}
 .filters {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }}
@@ -921,7 +1113,7 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
   <nav class="ve-nav">
     <h4>GeoSTARS Benchmark</h4>
     <a href="#sec-prompt">Generation Prompt</a>
-    <a href="#sec-matrix">R1&ndash;R7 Decision Matrix</a>
+    <a href="#sec-matrix">Arm Decision Matrix (R7)</a>
     <a href="#sec-arms">Per-Arm Scorecard</a>
     <a href="#sec-timings">Execution Timing</a>
     <a href="#sec-charts">Ablation &amp; Radar Charts</a>
@@ -951,7 +1143,7 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     <section class="kpi-strip">
       <div class="kpi"><div class="label">Questions</div><div class="val">{summary.total_questions}</div></div>
       <div class="kpi"><div class="label">Arms Evaluated</div><div class="val">{len(summary.arms)}</div></div>
-      <div class="kpi"><div class="label">Track Comparisons</div><div class="val">{len(summary.track_comparisons)}</div></div>
+      <div class="kpi"><div class="label">Arm Comparisons</div><div class="val">{len(summary.arm_comparisons)}</div></div>
       <div class="kpi" style="border-left-color:#0891b2"><div class="label">Total Runtime</div><div class="val">{_esc(runtime_kpi_val)}</div></div>
       <div class="kpi" style="border-left-color:#15803d"><div class="label">R7 Clear Advantage</div><div class="val">{verdict_counts["clear_advantage"]}</div></div>
       <div class="kpi" style="border-left-color:#b45309"><div class="label">R7 Niche Advantage</div><div class="val">{verdict_counts["niche_advantage"]}</div></div>
@@ -959,13 +1151,18 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     </section>
 
     <section id="sec-matrix" class="card">
-      <h2>Paired Track Decision Matrix (R1&ndash;R7)</h2>
-      <table>
-        <thead>
-          <tr><th>Track</th><th>EVE Arm vs. Peer</th><th>R1 Acc</th><th>R2 Prov</th><th>R3 Valid</th><th>R4 Trust</th><th>R5 Gen</th><th>R6 Eff</th><th>Paired Δ [95% CI]</th><th>R7 Verdict &amp; Conditions</th></tr>
-        </thead>
-        <tbody>{matrix_html}</tbody>
-      </table>
+      <h2>Arm Decision Matrix (R7)</h2>
+      <p class="matrix-explainer">
+        <strong>How to read this matrix:</strong> Each cell compares the <strong>row arm (<code>Arm A</code>)</strong>
+        against the <strong>column arm (<code>Arm B</code>)</strong> under the <code>R7</code> Worthwhile Verdict
+        (<code>Arm A &minus; Arm B</code>). For instance, if row <code>eve_llm_instruct</code> / column
+        <code>eve_rag_instruct</code> has value <strong>Clear Advantage</strong>, it means
+        <code>eve_llm_instruct</code> is clearly preferred to <code>eve_rag_instruct</code> (whereas
+        <strong>Not Worthwhile</strong> means the row arm underperforms the column arm). Hover over or focus any tag
+        to inspect the <code>Paired &Delta; [95% CI]</code> metrics and <code>R7</code> verdict conditions;
+        <code>&mdash;</code> marks self-comparisons or uncompared pairs.
+      </p>
+      {matrix_table_html}
     </section>
 
     <section id="sec-arms" class="card">
@@ -981,7 +1178,7 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     {timings_section_html}
 
     <section id="sec-charts" class="card">
-      <h2>6-Rubric Profile &amp; Paired Track Deltas</h2>
+      <h2>6-Rubric Profile &amp; Pairwise Arm Deltas</h2>
       <div class="chart-grid">
         <div class="chart-box"><canvas id="chart-radar"></canvas></div>
         <div class="chart-box"><canvas id="chart-deltas"></canvas></div>
@@ -1022,6 +1219,8 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
   </main>
 </div>
 
+<div id="matrix-floating-tip" class="matrix-floating-tip" role="tooltip" popover="manual" hidden></div>
+
 <script type="application/json" id="eobench-chart-data">{_safe_json_script(chart_payload)}</script>
 <script>
 (function() {{
@@ -1031,10 +1230,10 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
       type: 'radar', data: data.radar,
       options: {{ responsive: true, scales: {{ r: {{ min: 0, max: 5, ticks: {{ stepSize: 1 }} }} }} }}
     }});
-    if (data.trackDeltas.labels.length) {{
+    if (data.armDeltas.labels.length) {{
       new Chart(document.getElementById('chart-deltas'), {{
-        type: 'bar', data: data.trackDeltas,
-        options: {{ responsive: true, plugins: {{ title: {{ display: true, text: 'Paired Δ (EVE - Peer)' }} }} }}
+        type: 'bar', data: data.armDeltas,
+        options: {{ responsive: true, plugins: {{ title: {{ display: true, text: 'Paired Δ (Arm A - Arm B)' }} }} }}
       }});
     }}
     new Chart(document.getElementById('chart-gen'), {{
@@ -1072,6 +1271,106 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     }});
   }}
   [fDom, fCol, fIdx, fSearch].forEach(el => el.addEventListener('input', applyFilters));
+
+  // Viewport-clamped hover / focus / tap popover for Arm Decision Matrix (R7) tags
+  const floatingTip = document.getElementById('matrix-floating-tip');
+  if (floatingTip) {{
+    let activeTrigger = null;
+    let pinnedTrigger = null;
+    let hideTimer = null;
+    const supportsPopover = typeof floatingTip.showPopover === 'function';
+
+    function clearHideTimer() {{
+      if (hideTimer !== null) {{
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }}
+    }}
+
+    function closeTip() {{
+      clearHideTimer();
+      activeTrigger = null;
+      pinnedTrigger = null;
+      if (supportsPopover) {{
+        try {{ floatingTip.hidePopover(); }} catch (_e) {{}}
+      }}
+      floatingTip.hidden = true;
+    }}
+
+    function positionTip(trigger) {{
+      const rect = trigger.getBoundingClientRect();
+      const tipRect = floatingTip.getBoundingClientRect();
+      const margin = 12;
+      let top = rect.bottom + 8;
+      if (top + tipRect.height > window.innerHeight - margin) {{
+        const above = rect.top - tipRect.height - 8;
+        top = above >= margin ? above : Math.max(margin, window.innerHeight - tipRect.height - margin);
+      }}
+      let left = rect.left + (rect.width - tipRect.width) / 2;
+      left = Math.max(margin, Math.min(left, window.innerWidth - tipRect.width - margin));
+      floatingTip.style.top = Math.round(top) + 'px';
+      floatingTip.style.left = Math.round(left) + 'px';
+    }}
+
+    function openTip(trigger) {{
+      clearHideTimer();
+      const srcId = trigger.getAttribute('data-tip-id');
+      const src = srcId ? document.getElementById(srcId) : null;
+      if (!src) return;
+      activeTrigger = trigger;
+      floatingTip.replaceChildren(...Array.from(src.childNodes).map(n => n.cloneNode(true)));
+      floatingTip.hidden = false;
+      if (supportsPopover && !floatingTip.matches(':popover-open')) {{
+        try {{ floatingTip.showPopover(); }} catch (_e) {{}}
+      }}
+      positionTip(trigger);
+    }}
+
+    function scheduleClose() {{
+      clearHideTimer();
+      if (pinnedTrigger) return;
+      hideTimer = window.setTimeout(() => {{
+        if (!pinnedTrigger) closeTip();
+      }}, 140);
+    }}
+
+    document.querySelectorAll('.matrix-tag').forEach(btn => {{
+      btn.addEventListener('mouseenter', () => {{
+        if (!pinnedTrigger || pinnedTrigger === btn) openTip(btn);
+      }});
+      btn.addEventListener('mouseleave', scheduleClose);
+      btn.addEventListener('focus', () => openTip(btn));
+      btn.addEventListener('blur', () => {{
+        if (pinnedTrigger !== btn) scheduleClose();
+      }});
+      btn.addEventListener('click', ev => {{
+        ev.stopPropagation();
+        if (pinnedTrigger === btn) {{
+          closeTip();
+        }} else {{
+          pinnedTrigger = btn;
+          openTip(btn);
+        }}
+      }});
+    }});
+
+    floatingTip.addEventListener('mouseenter', clearHideTimer);
+    floatingTip.addEventListener('mouseleave', scheduleClose);
+    document.addEventListener('click', ev => {{
+      if (pinnedTrigger && !floatingTip.contains(ev.target) && !pinnedTrigger.contains(ev.target)) {{
+        closeTip();
+      }}
+    }});
+    document.addEventListener('keydown', ev => {{
+      if (ev.key === 'Escape' && activeTrigger) closeTip();
+    }});
+    window.addEventListener('scroll', () => {{
+      if (activeTrigger) positionTip(activeTrigger);
+    }}, true);
+    window.addEventListener('resize', () => {{
+      if (activeTrigger) positionTip(activeTrigger);
+    }});
+  }}
 }})();
 </script>
 </body>

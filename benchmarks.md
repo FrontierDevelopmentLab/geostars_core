@@ -1,6 +1,6 @@
 # GeoSTARS EOQA Benchmarking Skill (`geostars-benchmark`) — Detailed Reference
 
-This document explains the architecture, data contracts, execution workflow, **paired tracks and available arms**, and the **unified 7-rubric decision scorecard (`R1`–`R7`)** implemented by the `geostars-benchmark` skill (`./scripts/eobench`) and its shared core library (`geostars_core.benchmark`).
+This document explains the architecture, data contracts, execution workflow, **available arms and illustrative comparisons**, and the **unified 7-rubric decision scorecard (`R1`–`R7`)** implemented by the `geostars-benchmark` skill (`./scripts/eobench`) and its shared core library (`geostars_core.benchmark`).
 
 ---
 
@@ -9,16 +9,15 @@ This document explains the architecture, data contracts, execution workflow, **p
 1. [Purpose & Design Philosophy](#1-purpose--design-philosophy)
 2. [Skill Architecture & Repository Structure](#2-skill-architecture--repository-structure)
 3. [Dataset, Custom Questions & Stratification](#3-dataset-custom-questions--stratification)
-4. [Paired Tracks & Available Arms](#4-paired-tracks--available-arms)
+4. [Available Arms & Illustrative Comparisons](#4-available-arms--illustrative-comparisons)
    - [4.1 Execution Modalities (`ArmModality`)](#41-execution-modalities-armmodality)
-   - [4.2 The Five Paired Comparison Tracks (`BenchmarkTrack`)](#42-the-five-paired-comparison-tracks-benchmarktrack)
-   - [4.3 Complete Built-In Arm Catalog (`BUILTIN_ARMS`)](#43-complete-built-in-arm-catalog-builtin_arms)
-   - [4.4 Default Public Collections & Hosted MCP Servers](#44-default-public-collections--hosted-mcp-servers)
-   - [4.5 Default Head-to-Head Matchups (`DEFAULT_TRACK_PAIRS`)](#45-default-head-to-head-matchups-default_track_pairs)
-   - [4.6 Track 4 GEE Codegen Contract (Final Script Only)](#46-track-4-gee-codegen-contract-final-script-only)
-   - [4.7 External Peer Ingestion Adapters](#47-external-peer-ingestion-adapters)
-   - [4.8 Custom Arms & Longitudinal EVE Evolutions (Track 5)](#48-custom-arms--longitudinal-eve-evolutions-track-5)
-   - [4.9 EVE Execution Safeguards & Immutable Snapshots](#49-eve-execution-safeguards--immutable-snapshots)
+   - [4.2 Complete Built-In Arm Catalog (`BUILTIN_ARMS`)](#42-complete-built-in-arm-catalog-builtin_arms)
+   - [4.3 Default Public Collections & Hosted MCP Servers](#43-default-public-collections--hosted-mcp-servers)
+   - [4.4 Illustrative Benchmarking Experiments](#44-illustrative-benchmarking-experiments)
+   - [4.5 GEE Codegen Contract (Final Script Only)](#45-gee-codegen-contract-final-script-only)
+   - [4.6 External Peer Ingestion Adapters](#46-external-peer-ingestion-adapters)
+   - [4.7 Custom Arms & Longitudinal Version Comparisons](#47-custom-arms--longitudinal-version-comparisons)
+   - [4.8 EVE Execution Safeguards & Immutable Snapshots](#48-eve-execution-safeguards--immutable-snapshots)
 5. [The Unified 7-Rubric Scorecard (`R1`–`R7`)](#5-the-unified-7-rubric-scorecard-r1r7)
    - [5.1 Overview & Modality-Fairness Principles](#51-overview--modality-fairness-principles)
    - [5.2 Unit-Aware Multi-Claim Numeric Engine](#52-unit-aware-multi-claim-numeric-engine)
@@ -39,15 +38,15 @@ This document explains the architecture, data contracts, execution workflow, **p
 
 `geostars-benchmark` is an [agentskills.io](https://agentskills.io/)-compatible containerized benchmarking skill built to answer a concrete engineering and scientific question:
 
-> **Across each Earth Observation (EO) capability that ESA's Earth Virtual Expert (EVE) offers — domain fine-tuning, EO vector retrieval, RAG synthesis, hosted agentic MCP tools, and Google Earth Engine (GEE) code generation — does EVE deliver measurable, trustworthy net value over its meaningful peers (`gee-analysis`, `geostars-litwebreview`, general-purpose LLMs, and host coding agents) and across EVE version releases?**
+> **Across each Earth Observation (EO) capability that ESA's Earth Virtual Expert (EVE) offers — domain fine-tuning, EO vector retrieval, RAG synthesis, hosted agentic MCP tools, and Google Earth Engine (GEE) code generation — does EVE deliver measurable, trustworthy net value over alternative arms (`gee-analysis`, `geostars-litwebreview`, general-purpose LLMs, host coding agents, internal ablations, and prior EVE versions)?**
 
 Five architectural principles govern the entire skill:
 
-1. **Apples-to-Apples Modality Pairing**: Rather than comparing disparate paradigms on a single undifferentiated leaderboard, arms are grouped into five paired comparison tracks (`track1_finetuned` through `track5_evolution`) so every EVE capability is tested against its true functional peer and against internal ablations.
+1. **User-Selected Arms & Automatic All-Pairs `R7` Matrix**: Users choose which arms to execute and evaluate via `--arms` (or omit `--arms` to evaluate all loaded runs), blind judging scores per-question rubric packets only ($O(Q \cdot K)$ evaluations — no redundant pairwise judging packets), and `eobench score` automatically computes every directed `(arm_a, arm_b)` comparison across those arms to populate the 2D **Arm Decision Matrix (`R7`)** (supporting any EVE-vs-peer, internal ablation, peer-vs-peer, or longitudinal cross-snapshot experiment via `eobench compare`).
 2. **Modality-Fair Evaluation**:
    - *Multi-result retrieval arms* (`EVE RAG`, `geostars-litwebreview`) are credited for clearly attributed multi-source estimates across dates, sensors, and methods; explicitly tagged `not_comparable` and `contextual_only` sources are excluded from hard numeric matching so contextual triangulation never penalizes an arm.
    - *Numeric-only computational arms* (`gee-analysis`, `*_gee_codegen`, `eve_agentic`) emitting bare `<RESULT>` XML blocks are graded directly via unit-normalized relative error with **zero prose penalty**.
-   - *Final-script-only codegen evaluation*: Track 4 grades only the final returned `gee_main()` script executed inside the identical `gee-analysis` container; intermediate code-repair iterations are disregarded.
+   - *Final-script-only codegen evaluation*: `gee_codegen` arms grade only the final returned `gee_main()` script executed inside the identical `gee-analysis` container; intermediate code-repair iterations are disregarded.
 3. **Zero Internal Judge LLMs**: Following GeoSTARS's separation of concerns, the benchmark container ships **zero internal LLM SDKs or judge API keys**. All deterministic execution, EVE REST/SSE calls, unit-aware claim extraction, statistical testing, and report rendering run inside Docker, while qualitative blinded judging and external peer orchestration are performed by the host coding agent.
 4. **Reference-Grounded & Reference-Free Support**: Works seamlessly on both `data/eoqa_benchmark.json` (flat `question` / `answer` records) and arbitrary user-supplied custom EO questions (with or without reference answers, falling back to cross-arm consensus triangulation when reference answers are absent).
 5. **Reproducibility & Quota Safety**: Every benchmark split is frozen with a deterministic seed and SHA-256 `split_id`; every EVE run records an immutable `SystemSnapshot`, checkpoints resumable JSONL responses, enforces an optional `--max-tokens` quota cap, and cleans up every temporary EVE conversation automatically.
@@ -61,10 +60,10 @@ The benchmarking subsystem is split cleanly into three layers: a pure-Python sha
 ```text
 src/geostars_core/benchmark/                # Shared library (Pydantic v2 + stdlib math/stats)
 ├── __init__.py                             # Public re-exports
-├── models.py                               # 7 StrEnums, rubric/timing constants, and 20 Pydantic v2 schemas (+ StageTiming, TraceEvent, TraceStats, BenchmarkTrace)
+├── models.py                               # 6 StrEnums, rubric/timing constants, and Pydantic v2 schemas (+ ArmComparison, StageTiming, TraceEvent, TraceStats, BenchmarkTrace)
 ├── dataset.py                              # Flat question/answer loader, custom import, composable filtering/search, multi-strategy & quota sampler, token estimator
 ├── numeric.py                              # <RESULT> XML + prose claim parser, EO unit canonicalizer, scope-matched scorer
-└── statistics.py                           # Paired bootstrap 95% CI, McNemar, Wilcoxon, Bradley-Terry Elo, R7 classifier
+└── statistics.py                           # Paired bootstrap 95% CI, McNemar, Wilcoxon, Bradley-Terry Elo, R7 classifier & invert_arm_comparison()
 
 mcp_servers/geostars-benchmark-dataset/     # Local containerized stdio MCP server (`network = "none"`)
 ├── container.toml                          # Docker manifest (context="repo_root", bakes data/eoqa_benchmark.json)
@@ -76,20 +75,20 @@ mcp_servers/geostars-benchmark-dataset/     # Local containerized stdio MCP serv
     └── server.py                           # FastMCP/MCPServer tool registrations
 
 skills/geostars-benchmark/                  # Containerized agentskills.io skill (`./scripts/eobench`)
-├── SKILL.md                                # Skill frontmatter, mandatory prompt/MCP/timing/trace rules & workflow
+├── SKILL.md                                # Skill frontmatter, mandatory prompt/MCP/timing/trace/arms rules & workflow
 ├── container.toml                          # Docker runtime manifest (image, bridge network, env passthrough, mounts, CLI)
 ├── Dockerfile                              # Extends geostars-core:base with httpx>=0.27
 ├── references/
-│   ├── tracks_and_arms.md                  # Track matrix, built-in arms, Track 4 contract & ingestion formats
+│   ├── arms_and_ingestion.md               # Built-in arms, illustrative experiments, GEE codegen contract & ingestion formats
 │   └── rubric_r1_r7.md                     # Anchored R1–R7 rubric descriptors & blind judging JSON schema
 └── src/geostars_benchmark/
     ├── __init__.py
-    ├── arms.py                             # 15 built-in ArmConfigs, 12 default track pairs, GEE codegen prompt template
+    ├── arms.py                             # 15 built-in ArmConfigs, custom `--arms-file` resolver, GEE codegen prompt template
     ├── tracing.py                          # Secret redaction, thinking extraction, traces.jsonl discovery, BenchmarkTrace builder & writer
     ├── eve_runner.py                       # Async EVE HTTP/SSE client with retries/backoff, full SSE thinking/trace capture, SystemSnapshot, resumable runner
     ├── ingestors.py                        # Native adapters for gee-analysis, geostars-litwebreview, JSONL (+ duration_s, thinking/retries/traces) & task exporter
-    ├── scoring.py                          # Deterministic R1–R6 engine, blind packets/unblinder, stage-timing merger, Track 1–5 aggregator
-    ├── report_renderer.py                  # Warm editorial benchmark_report.html, adjacent benchmark_report_trace.json, index.html, CSV & Markdown/LaTeX
+    ├── scoring.py                          # Deterministic R1–R6 engine, blind rubric packets/unblinder, stage-timing merger, all-pairs ArmComparison aggregator
+    ├── report_renderer.py                  # Warm editorial benchmark_report.html (with 2D Arm Decision Matrix (R7) & hover popovers), adjacent benchmark_report_trace.json, index.html, CSV & Markdown/LaTeX
     ├── io_utils.py                         # Host-UID-aligned atomic file, JSONL & timings.jsonl persistence helpers
     └── cli.py                              # Unified `eobench` argparse CLI (14 subcommands incl. `log-timing`, `log-trace`, `export-trace`)
 ```
@@ -123,30 +122,30 @@ flowchart TD
     SP --> CI["Optional: eobench dataset check-index (0 generation tokens)"]
     CI --> SP
 
-    SP --> EVE["eobench run-eve (Tracks 1-4 EVE Arms)"]
+    SP --> EVE["eobench run-eve (Selected EVE Arms)"]
     SP --> EXP["eobench export-tasks (host_tasks.json)"]
 
     EVE --> R_EVE["EVE Run Dir (responses.jsonl + snapshots.json)"]
-    EVE --> CG["Track 4 Scripts (codegen/{arm}/{qid}.py)"]
+    EVE --> CG["GEE Codegen Scripts (codegen/{arm}/{qid}.py)"]
     CG --> GEE_EXEC["gee-analysis (./scripts/gee exec)"]
 
-    EXP --> P1["Track 1: host_llm"]
-    EXP --> P2["Track 2: geostars-litwebreview (--include-eve OFF)"]
-    EXP --> P3["Track 3/4: gee-analysis + optional geostars-validation"]
+    EXP --> P1["host_llm (Parametric Only)"]
+    EXP --> P2["geostars-litwebreview (--include-eve OFF)"]
+    EXP --> P3["gee-analysis / host_gee_codegen (+ optional validation)"]
 
     P1 --> ING["eobench ingest-arm (--from-jsonl / --from-litwebreview-dir / --from-gee-dir)"]
     P2 --> ING
     P3 --> ING
     GEE_EXEC --> ING
-    ING --> R_PEER["Peer Run Dirs (responses.jsonl + snapshots.json)"]
+    ING --> R_PEER["External Arm Run Dirs (responses.jsonl + snapshots.json)"]
 
-    R_EVE --> JP["eobench judge-prepare"]
+    R_EVE --> JP["eobench judge-prepare (optional --arms)"]
     R_PEER --> JP
     JP --> BP["blind_packets.json + blind_key.json"]
-    BP --> HOST["Host Coding Agent Blind Review (R1-R5 + Pairwise)"]
+    BP --> HOST["Host Coding Agent Blind Rubric Review (R1-R5)"]
     HOST --> JOUT["judgements.json"]
 
-    R_EVE --> SC["eobench score (or eobench compare for Track 5)"]
+    R_EVE --> SC["eobench score (all pairs over --arms) or eobench compare"]
     R_PEER --> SC
     JOUT -.->|optional| SC
     BP -.->|blind_key.json| SC
@@ -271,7 +270,7 @@ Users can benchmark their own EO questions via `--input <file>` (`.json`, `.yaml
 
 ---
 
-## 4. Paired Tracks & Available Arms
+## 4. Available Arms & Illustrative Comparisons
 
 ### 4.1 Execution Modalities (`ArmModality`)
 
@@ -287,35 +286,25 @@ Every benchmark arm declares one of seven `ArmModality` values, which controls h
 | `gee_codegen` | Standardized `gee_main()` GEE Python script generation executed inside the `gee-analysis` container (final script only). | Final Python script + executed `<RESULT>` XML + `FinalCodeArtifact` |
 | `litwebreview` | External scholarly & live web triangulation via `geostars-litwebreview` (OpenAlex, arXiv, CrossRef + web; EVE disabled). | Multi-source synthesis + `ExtractedClaim`s tagged with `LIT-01` `comparability` |
 
-### 4.2 The Five Paired Comparison Tracks (`BenchmarkTrack`)
+### 4.2 Complete Built-In Arm Catalog (`BUILTIN_ARMS`)
 
-| Track ID (`BenchmarkTrack`) | Human Label | EVE Modality Arms | Paired Peers / Controls | Core Evaluation Question |
-| :--- | :--- | :--- | :--- | :--- |
-| **`track1_finetuned`** | Track 1: Fine-Tuned LLM | `eve_llm_instruct` (`eve_jsc`, no RAG/MCP) | `eve_llm_fallback` (Mistral Small), `eve_llm_jsc_large` (Mistral Large 4), `host_llm` | Does ESA's EO domain fine-tuning outperform general-purpose base/large/host models from parametric knowledge alone? |
-| **`track2_rag`** | Track 2: EVE RAG vs. Lit/Web Search | `eve_retrieve`, `eve_rag_instruct`, `eve_rag_fallback`, `eve_rag_jsc_large` | `geostars_litwebreview` (OpenAlex/arXiv/CrossRef + web, `--include-eve` OFF), `eve_llm_instruct` | Does EVE's curated EO vector RAG outperform open scholarly + web triangulation both in-corpus (`eve_jan2026` / `in_eve_index`) and out-of-distribution (`websearch` / `not_in_eve_index`)? Also isolates fine-tuning × RAG interaction. |
-| **`track3_agentic`** | Track 3: EVE Agentic vs. GEE Analysis | `eve_agentic` (`eve_retrieval` + 9 hosted EO MCP servers) | `gee_analysis` (+ optional `geostars-validation`), `eve_rag_instruct` | Can EVE's hosted EO MCP tools compete with live satellite computation in Google Earth Engine, and do MCP tools add value over plain EVE RAG? |
-| **`track4_geecodegen`** | Track 4: EVE vs. Host GEE Codegen | `eve_gee_codegen_instruct`, `eve_gee_codegen_rag`, `eve_gee_codegen_jsc_large` | `host_gee_codegen` (Host coding agent via `gee-analysis`) | Can EVE generate better **final executable** GEE Python scripts than the host coding agent when executed in the exact same GEE container? *(Repair iterations disregarded.)* |
-| **`track5_evolution`** | Track 5: EVE Version Evolution | Any EVE arm on Snapshot B (e.g., `v2.0`, new `custom_model_id`, or new MCP suite) | Same arm (or baseline arm) on Snapshot A (e.g., `v1.9.1`) over the identical frozen `SplitManifest` | Did the newer EVE version, model, or configuration produce statistically significant improvements or regressions? |
-
-### 4.3 Complete Built-In Arm Catalog (`BUILTIN_ARMS`)
-
-There are **15 built-in arms** defined in `skills/geostars-benchmark/src/geostars_benchmark/arms.py`: **11 runnable EVE arms** (executed directly by `eobench run-eve`) and **4 external peer arms** (orchestrated externally and imported via `eobench ingest-arm`).
+There are **15 built-in arms** defined in `skills/geostars-benchmark/src/geostars_benchmark/arms.py`: **11 runnable EVE arms** (executed directly by `eobench run-eve`) and **4 external peer arms** (orchestrated externally and imported via `eobench ingest-arm`). Users can compare any combination of built-in, custom, or longitudinal snapshot arms.
 
 #### A. Built-In ESA EVE Arms (11 Arms — Executed via `eobench run-eve`)
 
-| Arm ID | Label | Track | Modality | EVE Endpoint | `llm_type` | Public Collections | Public MCP Servers | `k` | `score_threshold` | `temp` | `max_new_tokens` | Est. EVE Tokens / Q |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :-: | :-: | :-: | :-: | :-: |
-| **`eve_retrieve`** | EVE Retrieval Only (Qdrant) | `track2_rag` | `retrieval_only` | `POST /retrieve` (JSON) | *(none)* | 3 default collections | `[]` | 5 | 0.5 | — | — | **0** |
-| **`eve_llm_instruct`** | EVE-Instruct (Fine-Tuned, No RAG) | `track1_finetuned` | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 11,000 |
-| **`eve_llm_fallback`** | EVE Mistral Small (Base, No RAG) | `track1_finetuned` | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `fallback` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 12,000 |
-| **`eve_llm_jsc_large`** | EVE Mistral Large 4 (No RAG) | `track1_finetuned` | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 12,000 |
-| **`eve_rag_instruct`** | EVE-Instruct + RAG (`eve_retrieval`) | `track2_rag` | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 18,000 |
-| **`eve_rag_fallback`** | Mistral Small + EVE RAG | `track2_rag` | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `fallback` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
-| **`eve_rag_jsc_large`** | Mistral Large 4 + EVE RAG | `track2_rag` | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
-| **`eve_agentic`** | EVE Agentic (All Enabled EO MCPs) | `track3_agentic` | `agentic` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | All 10 default EO MCPs | 5 | 0.6 | 0.1 | 8,192 | 26,000 |
-| **`eve_gee_codegen_instruct`** | EVE-Instruct GEE Codegen (Final Script) | `track4_geecodegen` | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 14,000 |
-| **`eve_gee_codegen_rag`** | EVE-Instruct + RAG GEE Codegen (Final Script) | `track4_geecodegen` | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
-| **`eve_gee_codegen_jsc_large`** | EVE Mistral Large 4 GEE Codegen (Final Script) | `track4_geecodegen` | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 16,000 |
+| Arm ID | Label | Modality | EVE Endpoint | `llm_type` | Public Collections | Public MCP Servers | `k` | `score_threshold` | `temp` | `max_new_tokens` | Est. EVE Tokens / Q |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :-: | :-: | :-: | :-: | :-: |
+| **`eve_retrieve`** | EVE Retrieval Only (Qdrant) | `retrieval_only` | `POST /retrieve` (JSON) | *(none)* | 3 default collections | `[]` | 5 | 0.5 | — | — | **0** |
+| **`eve_llm_instruct`** | EVE-Instruct (Fine-Tuned, No RAG) | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 11,000 |
+| **`eve_llm_fallback`** | EVE Mistral Small (Base, No RAG) | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `fallback` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 12,000 |
+| **`eve_llm_jsc_large`** | EVE Mistral Large 4 (No RAG) | `parametric_llm` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 12,000 |
+| **`eve_rag_instruct`** | EVE-Instruct + RAG (`eve_retrieval`) | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 18,000 |
+| **`eve_rag_fallback`** | Mistral Small + EVE RAG | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `fallback` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
+| **`eve_rag_jsc_large`** | Mistral Large 4 + EVE RAG | `rag` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
+| **`eve_agentic`** | EVE Agentic (All Enabled EO MCPs) | `agentic` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | All 10 default EO MCPs | 5 | 0.6 | 0.1 | 8,192 | 26,000 |
+| **`eve_gee_codegen_instruct`** | EVE-Instruct GEE Codegen (Final Script) | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 14,000 |
+| **`eve_gee_codegen_rag`** | EVE-Instruct + RAG GEE Codegen (Final Script) | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `eve_jsc` | 3 default collections | `["eve_retrieval"]` | 5 | 0.6 | 0.0 | 4,096 | 20,000 |
+| **`eve_gee_codegen_jsc_large`** | EVE Mistral Large 4 GEE Codegen (Final Script) | `gee_codegen` | `POST /conversations/{id}/stream-generate-agentic` (SSE) | `jsc_large` | `[]` | `[]` | 5 | 0.6 | 0.0 | 4,096 | 16,000 |
 
 ##### Per-Arm EVE API Calls (`eve_runner.py`)
 
@@ -488,14 +477,14 @@ Assuming the conversation is opened and cleaned up as above, here is the **exact
 
 #### B. Built-In External Peer Arms (4 Arms — Ingested via `eobench ingest-arm`)
 
-| Arm ID | Label | Track | Modality | Provider | Ingestion Flag & Workflow |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`host_llm`** | Host Coding Agent (Parametric Only) | `track1_finetuned` | `parametric_llm` | `host_agent` | `--from-jsonl`: Host coding agent answers `question` from parametric weights with zero tools/web/GEE. |
-| **`geostars_litwebreview`** | GeoSTARS Lit & Web Review (OpenAlex/arXiv/CrossRef + Web) | `track2_rag` | `litwebreview` | `geostars_litwebreview` | `--from-litwebreview-dir`: Runs `./scripts/litreview` with `--include-eve` **OFF** (to avoid contaminating the peer with EVE) and ingests `litwebreview_evidence.json` + optional `step8_litwebreview.json`. |
-| **`gee_analysis`** | GeoSTARS GEE Analysis Skill | `track3_agentic` | `gee_execution` | `gee_analysis` | `--from-gee-dir`: Runs live Google Earth Engine scripts via `./scripts/gee exec` (+ optional `geostars-validation`) and ingests per-question `QuestionRecord` JSONs + optional `validation_result.json`. |
-| **`host_gee_codegen`** | Host Agent GEE Codegen (Final Script) | `track4_geecodegen` | `gee_codegen` | `host_agent` | `--from-gee-dir` (or `--from-jsonl`): Host coding agent solves `gee_codegen_prompt`, executes its final `gee_main()` script via `./scripts/gee exec`, and ingests the resulting record. |
+| Arm ID | Label | Modality | Provider | Ingestion Flag & Workflow |
+| :--- | :--- | :--- | :--- | :--- |
+| **`host_llm`** | Host Coding Agent (Parametric Only) | `parametric_llm` | `host_agent` | `--from-jsonl`: Host coding agent answers `question` from parametric weights with zero tools/web/GEE. |
+| **`geostars_litwebreview`** | GeoSTARS Lit & Web Review (OpenAlex/arXiv/CrossRef + Web) | `litwebreview` | `geostars_litwebreview` | `--from-litwebreview-dir`: Runs `./scripts/litreview` with `--include-eve` **OFF** (to avoid contaminating the peer with EVE) and ingests `litwebreview_evidence.json` + optional `step8_litwebreview.json`. |
+| **`gee_analysis`** | GeoSTARS GEE Analysis Skill | `gee_execution` | `gee_analysis` | `--from-gee-dir`: Runs live Google Earth Engine scripts via `./scripts/gee exec` (+ optional `geostars-validation`) and ingests per-question `QuestionRecord` JSONs + optional `validation_result.json`. |
+| **`host_gee_codegen`** | Host Agent GEE Codegen (Final Script) | `gee_codegen` | `host_agent` | `--from-gee-dir` (or `--from-jsonl`): Host coding agent solves `gee_codegen_prompt`, executes its final `gee_main()` script via `./scripts/gee exec`, and ingests the resulting record. |
 
-### 4.4 Default Public Collections & Hosted MCP Servers
+### 4.3 Default Public Collections & Hosted MCP Servers
 
 Defined in `skills/geostars-benchmark/src/geostars_benchmark/arms.py`:
 
@@ -516,30 +505,30 @@ Defined in `skills/geostars-benchmark/src/geostars_benchmark/arms.py`:
   9. `eotdl` — Earth Observation Training Data Lab
   10. `trallie` — Hosted EO/geospatial assistant tool
 
-### 4.5 Default Head-to-Head Matchups (`DEFAULT_TRACK_PAIRS`)
+### 4.4 Illustrative Benchmarking Experiments
 
-When `eobench judge-prepare` and `eobench score` run, they automatically construct paired comparisons for every named `TrackMatchup(matchup_id, track, eve_arm, peer_arm)` entry in `DEFAULT_TRACK_PAIRS` (also indexed in `MATCHUPS_BY_ID`) whose two arms both have responses on the split (**12 default matchups**):
+Users choose which arms to evaluate via `--arms` on `eobench run-eve`, `judge-prepare`, and `score` (or omit `--arms` to evaluate all loaded runs; use `--arm-a` / `--arm-b` on `eobench compare` for two separate run folders). `eobench score` automatically computes all directed `(arm_a, arm_b)` comparisons across the evaluated arms to populate the 2D **Arm Decision Matrix (`R7`)**. The table below illustrates common arm contrasts you can run:
 
-| # | Track | Matchup Name (`matchup_id`) | EVE Arm (`arm_a`) | Peer Arm (`arm_b`) | What This Matchup Isolates |
-| :-: | :--- | :--- | :--- | :--- | :--- |
-| 1 | `track1_finetuned` | **`track1_finetuned_vs_fallback`** | `eve_llm_instruct` | `eve_llm_fallback` | Pure EO fine-tuning lift over Mistral Small (same EVE platform, zero tools) |
-| 2 | `track1_finetuned` | **`track1_finetuned_vs_jsc_large`** | `eve_llm_instruct` | `eve_llm_jsc_large` | Domain fine-tuned `eve_jsc` vs. larger general-purpose Mistral Large 4 |
-| 3 | `track1_finetuned` | **`track1_finetuned_vs_host_llm`** | `eve_llm_instruct` | `host_llm` | EVE-Instruct parametric knowledge vs. frontier host coding agent (zero tools) |
-| 4 | `track2_rag` | **`track2_rag_vs_litwebreview`** | `eve_rag_instruct` | `geostars_litwebreview` | Primary Track 2 matchup: EVE RAG vs. open scholarly + web search |
-| 5 | `track2_rag` | **`track2_rag_vs_finetuned`** | `eve_rag_instruct` | `eve_llm_instruct` | Internal ablation: marginal value of EVE's vector RAG over parametric `eve_jsc` |
-| 6 | `track2_rag` | **`track2_rag_vs_rag_jsc_large`** | `eve_rag_instruct` | `eve_rag_jsc_large` | Fine-tuning × RAG interaction: `eve_jsc` + RAG vs. Mistral Large 4 + RAG |
-| 7 | `track2_rag` | **`track2_rag_jsc_large_vs_litwebreview`** | `eve_rag_jsc_large` | `geostars_litwebreview` | Best large model on EVE RAG vs. open scholarly + web search |
-| 8 | `track3_agentic` | **`track3_agentic_vs_gee_analysis`** | `eve_agentic` | `gee_analysis` | Primary Track 3 matchup: EVE hosted EO MCPs vs. live GEE computation |
-| 9 | `track3_agentic` | **`track3_agentic_vs_rag`** | `eve_agentic` | `eve_rag_instruct` | Internal ablation: marginal value of 9 hosted EO MCP servers over `eve_retrieval` alone |
-| 10 | `track4_geecodegen` | **`track4_geecodegen_instruct_vs_host`** | `eve_gee_codegen_instruct` | `host_gee_codegen` | Parametric EVE-Instruct GEE codegen vs. host coding agent (final script) |
-| 11 | `track4_geecodegen` | **`track4_geecodegen_rag_vs_host`** | `eve_gee_codegen_rag` | `host_gee_codegen` | RAG-augmented EVE-Instruct GEE codegen vs. host coding agent (final script) |
-| 12 | `track4_geecodegen` | **`track4_geecodegen_jsc_large_vs_host`** | `eve_gee_codegen_jsc_large` | `host_gee_codegen` | Mistral Large 4 GEE codegen vs. host coding agent (final script) |
+| # | Arm A (`arm_a`) | Arm B (`arm_b`) | What This Comparison Isolates |
+| :-: | :--- | :--- | :--- |
+| 1 | `eve_llm_instruct` | `eve_llm_fallback` | Pure EO fine-tuning lift over Mistral Small (same EVE platform, zero tools) |
+| 2 | `eve_llm_instruct` | `eve_llm_jsc_large` | Domain fine-tuned `eve_jsc` vs. larger general-purpose Mistral Large 4 |
+| 3 | `eve_llm_instruct` | `host_llm` | EVE-Instruct parametric knowledge vs. frontier host coding agent (zero tools) |
+| 4 | `eve_rag_instruct` | `geostars_litwebreview` | EVE RAG vs. open scholarly + web search |
+| 5 | `eve_rag_instruct` | `eve_llm_instruct` | Internal ablation: marginal value of EVE's vector RAG over parametric `eve_jsc` |
+| 6 | `eve_rag_instruct` | `eve_rag_jsc_large` | Fine-tuning × RAG interaction: `eve_jsc` + RAG vs. Mistral Large 4 + RAG |
+| 7 | `eve_rag_jsc_large` | `geostars_litwebreview` | Best large model on EVE RAG vs. open scholarly + web search |
+| 8 | `eve_agentic` | `gee_analysis` | EVE hosted EO MCPs vs. live GEE computation |
+| 9 | `eve_agentic` | `eve_rag_instruct` | Internal ablation: marginal value of 9 hosted EO MCP servers over `eve_retrieval` alone |
+| 10 | `eve_gee_codegen_instruct` | `host_gee_codegen` | Parametric EVE-Instruct GEE codegen vs. host coding agent (final script) |
+| 11 | `eve_gee_codegen_rag` | `host_gee_codegen` | RAG-augmented EVE-Instruct GEE codegen vs. host coding agent (final script) |
+| 12 | `eve_gee_codegen_jsc_large` | `host_gee_codegen` | Mistral Large 4 GEE codegen vs. host coding agent (final script) |
 
-> Note: `eve_retrieve` and `eve_rag_fallback` are scored as standalone arms in `summary.arms` (radar chart, per-arm scorecard, domain heatmap, Pareto plot, and `Paper Hit@k`) and can also be paired directly with any other arm via `eobench compare`.
+> Note: All arms loaded in `--runs` (such as `eve_retrieve` or `eve_rag_fallback`, unless restricted with `--arms`) are scored individually in `summary.arms` (radar chart, per-arm scorecard, domain heatmap, Pareto plot, and `Paper Hit@k`) and compared against every other evaluated arm in `summary.arm_comparisons` (and two snapshots of the same arm can be compared via `eobench compare`).
 
-### 4.6 Track 4 GEE Codegen Contract (Final Script Only)
+### 4.5 GEE Codegen Contract (Final Script Only)
 
-To guarantee fair comparison in Track 4, both EVE (`eve_gee_codegen_*`) and the host agent (`host_gee_codegen`, via `export-tasks`) receive the exact same `GEE_CODEGEN_PROMPT_TEMPLATE`:
+To guarantee fair comparison across `gee_codegen` arms, both EVE (`eve_gee_codegen_*`) and the host agent (`host_gee_codegen`, via `export-tasks`) receive the exact same `GEE_CODEGEN_PROMPT_TEMPLATE`:
 
 1. Define `def gee_main() -> dict:` using `import ee` — must **not** call `ee.Initialize()` or `ee.Authenticate()` (handled by the `gee-analysis` runtime).
 2. Use valid official GEE dataset/collection IDs and band names, applying cloud masking, scale factors, `filterBounds`, and `filterDate`.
@@ -552,7 +541,7 @@ To guarantee fair comparison in Track 4, both EVE (`eve_gee_codegen_*`) and the 
 - Each saved script is then executed inside the identical `gee-analysis` Docker container (`./scripts/gee exec --script ... --output-record ...`) and re-ingested via `eobench ingest-arm --from-gee-dir ...` so EVE and host scripts face the exact same GEE runtime, timeout, and STAC catalog checks.
 - **Repair iterations are explicitly disregarded**: only the final script's `ast_ok`, `exec_ok`, `SAN-03/04` dataset/band validity, `FAC-*` static risks, `FRM-*` formula checks, `<RESULT>` accuracy (`R1`), and runtime efficiency (`R6`) enter the scorecard.
 
-### 4.7 External Peer Ingestion Adapters
+### 4.6 External Peer Ingestion Adapters
 
 `eobench ingest-arm` provides three native adapters in `ingestors.py`:
 
@@ -562,7 +551,7 @@ To guarantee fair comparison in Track 4, both EVE (`eve_gee_codegen_*`) and the 
 | `--from-litwebreview-dir <dir>` | Recursively finds `<qid>/litwebreview_evidence.json` (plus optional sibling `step8_litwebreview.json`). | `executive_synthesis`, `sources`, `citations`, and multi-source `ExtractedClaim`s extracted from each source's `reported_metrics`, `key_finding`, and structured `metric_comparisons` (preserving per-claim `source_ref` and `LIT-01` `comparability`: `direct_comparable`, `partially_comparable`, `contextual_only`, `not_comparable`). |
 | `--from-jsonl <file>` | Reads JSONL or JSON list of `ArmResponse`-compatible objects. | Flexible ingestion for `host_llm`, `host_gee_codegen`, or any third-party EO system/baseline; auto-extracts `claims` and `numeric_only` if omitted. |
 
-### 4.8 Custom Arms & Longitudinal EVE Evolutions (Track 5)
+### 4.7 Custom Arms & Longitudinal Version Comparisons
 
 #### Custom Arms (`--arms-file custom_arms.json`)
 
@@ -574,7 +563,6 @@ Future EVE models, custom agents, skill sets, or MCP subsets can be benchmarked 
     {
       "arm_id": "eve_v2_custom_rag",
       "label": "EVE v2.0 Custom Model + CDSE & EFFIS",
-      "track": "track3_agentic",
       "modality": "agentic",
       "provider": "eve",
       "custom_model_id": "eve-eo-v2-2026",
@@ -591,11 +579,11 @@ Future EVE models, custom agents, skill sets, or MCP subsets can be benchmarked 
 }
 ```
 
-#### Track 5 Longitudinal Comparison (`eobench compare`)
+#### Cross-Run & Longitudinal Comparison (`eobench compare`)
 
-`compare_runs()` compares any two separate run directories on the exact same frozen `SplitManifest` (for example, `eve_rag_instruct` captured on EVE `v2.0` vs. EVE `v1.9.1`). If `--eve-arm` and `--peer-arm` share the same `arm_id`, they are automatically relabeled `<arm_id>__new` and `<arm_id>__base` (or custom `--eve-label` / `--peer-label`), preserving both `SystemSnapshot`s and computing full paired `R1`–`R6` deltas, stratified diffs, and an `R7` Worthwhile Verdict.
+`compare_runs()` compares any two separate run directories on the exact same frozen `SplitManifest` (for example, `eve_rag_instruct` captured on EVE `v2.0` vs. EVE `v1.9.1`, or two different arms stored in separate directories). If `--arm-a` and `--arm-b` share the same `arm_id`, they are automatically relabeled `<arm_id>__a` and `<arm_id>__b` (or custom `--label-a` / `--label-b`), preserving both `SystemSnapshot`s and computing full paired `R1`–`R6` deltas (`Arm A − Arm B`), stratified diffs, and an `R7` Worthwhile Verdict.
 
-### 4.9 EVE Execution Safeguards & Immutable Snapshots
+### 4.8 EVE Execution Safeguards & Immutable Snapshots
 
 During `eobench run-eve`, `eve_runner.py` enforces five operational guarantees:
 1. **Immutable `SystemSnapshot`**: Queries unauthenticated `GET /health` to pin `eve_api_version`, records `eve_base_url`, `llm_type`, `custom_model_id`, `public_collections`, `public_mcp_servers`, `skills`, `agent`, `k`, `score_threshold`, `temperature`, `prompt_template_hash` (12-char SHA-256), `split_id`, and all actual `resolved_models` observed in SSE `usage` frames, persisted to `snapshots.json`.
@@ -610,7 +598,7 @@ During `eobench run-eve`, `eve_runner.py` enforces five operational guarantees:
 
 ### 5.1 Overview & Modality-Fairness Principles
 
-Every `(question, arm)` pair receives six per-arm rubric scores on a normalized **`0.0–5.0`** scale (`R1`–`R6`), plus a categorical `outcome_category` and `failure_attribution` under `R4`. Every paired track matchup receives one comparative decision rubric (**`R7`**).
+Every `(question, arm)` pair receives six per-arm rubric scores on a normalized **`0.0–5.0`** scale (`R1`–`R6`), plus a categorical `outcome_category` and `failure_attribution` under `R4`. Every user-specified `(arm_a, arm_b)` comparison receives one comparative decision rubric (**`R7`**).
 
 | Rubric | Name | Scope | Scale / Type | Scoring Mode |
 | :-: | :--- | :--- | :--- | :--- |
@@ -620,7 +608,7 @@ Every `(question, arm)` pair receives six per-arm rubric scores on a normalized 
 | **`R4`** | Trust, Calibration & Failure Safety | Per `(question, arm)` | `0.0–5.0` + `OutcomeCategory` + `FailureAttribution` | Deterministic baseline + optional blind host-agent override |
 | **`R5`** | Completeness & Generalization | Per `(question, arm)` + Stratified Aggregates | `0.0–5.0` + Slice Means | Deterministic baseline + optional blind host-agent override + automatic slice aggregation |
 | **`R6`** | Operational Efficiency | Per `(question, arm)` | `0.0–5.0` | **Strictly deterministic & immutable** (never overwritten by blind judges) |
-| **`R7`** | Worthwhile Verdict (Net Value-Add) | Per Paired Track Matchup | Categorical (`4` levels) + Paired Stats + Conditions | **Strictly deterministic** from paired `R1`–`R6` deltas, CIs, tests, and strata |
+| **`R7`** | Worthwhile Verdict (Net Value-Add) | Per `(arm_a, arm_b)` Comparison | Categorical (`4` levels) + Paired Stats + Conditions | **Strictly deterministic** from paired `R1`–`R6` deltas, CIs, tests, and strata |
 
 Every score is clamped to `[0.0, 5.0]` and rounded to 2 decimal places (`_clamp5`).
 
@@ -816,7 +804,7 @@ Deterministic `auto_r4` is then looked up directly as `OUTCOME_DEFAULT_R4[outcom
   - Else -> `clamp5(auto_r1)`
 - **Aggregate Generalization Stratification**:
   - `ArmSummary` reports `mean_r1_eve_jan2026`, `mean_r1_websearch` (OOD), `mean_r1_in_index`, `mean_r1_out_of_index`, and `domain_r1` across every EO domain in the split.
-  - `TrackComparison.strata` computes paired `StratumComparison` slices across four orthogonal axes:
+  - `ArmComparison.strata` computes paired `StratumComparison` slices across four orthogonal axes:
     1. `source_collection` (`eve_jan2026`, `websearch`, `user_custom`)
     2. `in_eve_index` (`true`, `false`, when tagged via `check-index`)
     3. `domain` (each EO domain)
@@ -826,7 +814,7 @@ Deterministic `auto_r4` is then looked up directly as `OUTCOME_DEFAULT_R4[outcom
 
 ### 5.8 `R6` — Operational Efficiency (`0–5`, Purely Deterministic & Immutable)
 
-`R6` is **strictly deterministic** and **never overwritten** by blind qualitative judges (`apply_blind_judgements()` preserves `base.r6_operational_efficiency` even if a judge JSON supplies a value). It measures pure wall-clock speed, token/quota burn, and runtime stability while disregarding Track 4 repair iterations.
+`R6` is **strictly deterministic** and **never overwritten** by blind qualitative judges (`apply_blind_judgements()` preserves `base.r6_operational_efficiency` even if a judge JSON supplies a value). It measures pure wall-clock speed, token/quota burn, and runtime stability while disregarding `gee_codegen` repair iterations.
 
 #### Exact Formula (`auto_r6`)
 
@@ -857,20 +845,21 @@ In addition to `R6`, `ArmSummary` reports raw operational telemetry: `median_lat
 
 ### 5.9 `R7` — Worthwhile Verdict (Comparative Go/No-Go Decision & Paired Statistics)
 
-For every paired track matchup `(track, eve_arm, peer_arm)` evaluated over the set of common `paired_qids`, `geostars_core.benchmark.statistics` computes four pure-Python statistical summaries and deterministically assigns an **`R7` Worthwhile Verdict** (`WorthwhileVerdict`).
+For every user-specified pair `(arm_a, arm_b)` evaluated over the set of common `paired_qids`, `geostars_core.benchmark.statistics` computes four pure-Python statistical summaries and deterministically assigns an **`R7` Worthwhile Verdict** (`WorthwhileVerdict`).
 
 #### Paired Statistical Tests
 
 1. **Paired Percentile Bootstrap 95% CI** (`paired_bootstrap_ci`):
-   - Computed for every rubric `R1`–`R6` on paired differences $d_i = \text{EVE}_i - \text{Peer}_i$ with `n_resamples = 2000` and fixed `seed = 42` (2.5th and 97.5th percentiles).
+   - Computed for every rubric `R1`–`R6` on paired differences $d_i = \text{Arm A}_i - \text{Arm B}_i$ with `n_resamples = 2000` and fixed `seed = 42` (2.5th and 97.5th percentiles).
 2. **Two-Sided Wilcoxon Signed-Rank Test** (`wilcoxon_signed_rank_test`):
    - Computed for every rubric `R1`–`R6` using average ranks for ties, variance tie correction, and continuity correction (`0.5`); returns `None` when fewer than `5` non-zero paired differences exist.
 3. **Two-Sided McNemar's Test** (`mcnemar_test`):
    - Computed on **`R1`** and **`R4`** using a binary pass threshold of **`>= 3.5`**.
    - Uses an **exact two-sided binomial test** when discordant pairs $b + c \le 25$, and continuity-corrected $\chi^2$ with 1 df (`erfc(sqrt(chi2 / 2))`) when $b + c > 25$.
-4. **Pairwise Win/Tie/Loss & Bradley-Terry Elo** (`bradley_terry_elo`):
-   - Uses blinded `pairwise_judgements` when supplied; otherwise derives synthetic pairwise outcomes per question from the composite score $C = 0.5\,R_1 + 0.25\,R_2 + 0.25\,R_4$ with a tie dead-band of `0.25` ($|C_{\text{EVE}} - C_{\text{Peer}}| < 0.25 \Rightarrow \text{tie}$).
+4. **Per-Question Win/Tie/Loss & Bradley-Terry Elo** (`bradley_terry_elo`):
+   - Derived deterministically per question from the rubric composite score $C = 0.5\,R_1 + 0.25\,R_2 + 0.25\,R_4$ with a tie dead-band of `0.25` ($|C_A - C_B| < 0.25 \Rightarrow \text{tie}$).
    - Runs 80 MM iterations with a Laplace prior (`+0.25` pseudo-wins, `+0.5` denominator) to prevent divergence on undefeated arms, scaled to Elo centered at mean `1500.0`: $\text{Elo}_k = 1500 + 400 \log_{10}(s_k)$ re-centered to mean `1500.0`.
+   - For each unordered arm pair $\{A, B\}$, paired bootstrap resampling runs once and the reverse direction $(B, A)$ is computed via `invert_arm_comparison()` (negating deltas, swapping 95% CI bounds, swapping wins/losses and Elo, flipping stratified deltas, and re-running `classify_r7_verdict()`).
 
 #### Exact Deterministic `R7` Classification Rules (`classify_r7_verdict`)
 
@@ -887,7 +876,7 @@ The four verdicts are assigned in strict priority order:
 | :-: | :--- | :--- | :--- |
 | 1 | **`clear_advantage`** | $\overline{\Delta}_{\text{core}} \ge 0.25$ **AND** (`r1_ci_pos` OR `r4_ci_pos` OR ($\Delta R_1 \ge 0.25 \land \Delta R_4 \ge 0.15$)) **AND** $\Delta R_6 > -1.5$ | Lists up to 3 winning strata + top caveat stratum (if any niche loss exists). |
 | 2 | **`niche_advantage`** | At least one **niche win stratum** **AND** ($\overline{\Delta}_{\text{core}} \ge -0.6$ OR $\Delta R_6 \ge 0.4$) | Explicitly enumerates up to 3 winning strata (scope conditions) and up to 2 trailing strata. |
-| 3 | **`parity`** | $|\overline{\Delta}_{\text{core}}| < 0.20$ **AND** `not r1_ci_neg` **AND** `not r4_ci_neg` **AND** `not r1_ci_pos` | Reports operational tie-breaker if $\Delta R_6 \ge +0.35$ (favors EVE) or $\Delta R_6 \le -0.35$ (favors peer). |
+| 3 | **`parity`** | $|\overline{\Delta}_{\text{core}}| < 0.20$ **AND** `not r1_ci_neg` **AND** `not r4_ci_neg` **AND** `not r1_ci_pos` | Reports operational tie-breaker if $\Delta R_6 \ge +0.35$ (favors `arm_a`) or $\Delta R_6 \le -0.35$ (favors `arm_b`). |
 | 4 | **`not_worthwhile`** | All remaining cases (inferior on core quality/trust without offsetting strata wins) | Lists up to 3 trailing strata; adds note if $\Delta R_6 \ge +0.5$ that speed/cost gain does not outweigh quality deficit. |
 
 ---
@@ -897,14 +886,16 @@ The four verdicts are assigned in strict priority order:
 While deterministic scoring runs out of the box (simply omit `--judgements` on `eobench score`), high-fidelity evaluation of scientific reasoning, subtle scope attribution, and reference-free custom questions uses **blinded, randomized host-agent judging**:
 
 1. **Blinding & Randomization (`eobench judge-prepare`)**:
+   - Accepts optional `--arms` to filter which evaluated arms appear in the rubric packets (all loaded arms by default). Judging operates strictly on per-question **rubric packets** ($O(Q \cdot K)$ evaluations — no redundant pairwise packets).
    - Writes two files under `--output-dir`:
-     - **`blind_packets.json`** (given to the judge): contains `rubric_packets` (per-question candidate lists shuffled under `--seed`, anonymized as `Candidate_A`, `Candidate_B`, ...) and `pairwise_packets` (each active `DEFAULT_TRACK_PAIRS` matchup randomized with 50% A/B position swap to eliminate position bias).
-     - **`blind_key.json`** (kept separate until `eobench score`): maps every `packet_id` and `pair_id` back to `(question_id, arm_id)` and records `swapped: true/false`.
+     - **`blind_packets.json`** (given to the judge): contains `rubric_packets` (per-question candidate lists shuffled under `--seed`, anonymized as `Candidate_A`, `Candidate_B`, ...).
+     - **`blind_key.json`** (kept separate until `eobench score`): maps every `packet_id` back to `(question_id, arm_id, candidate_label)`.
    - Each blinded rubric candidate includes `ok`, `numeric_only`, `answer`, up to 12 `extracted_claims`, `sources_count`, up to 5 `sources_preview`, `final_code_summary` (`ast_ok`, `exec_ok`, `valid_datasets`, `invalid_datasets`, `static_risk_count`, first 2,000 chars of `script_code`), and `error` — with all arm IDs, model names, providers, and snapshots stripped.
 
 2. **Judging Output Schema (`judgements.json`)**:
    ```json
    {
+     "judging_duration_s": 42.5,
      "rubric_judgements": [
        {
          "packet_id": "pkt_q0005_Candidate_A",
@@ -919,17 +910,6 @@ While deterministic scoring runs out of the box (simply omit `--judgements` on `
          "failure_attribution": "none",
          "rationale": "Matches both ~5 ha area and ~61 m elevation drop with verified DOI."
        }
-     ],
-     "pairwise_judgements": [
-       {
-         "pair_id": "pair_track2_rag_vs_litwebreview_q0005",
-         "matchup_id": "track2_rag_vs_litwebreview",
-         "question_id": "q0005",
-         "track": "track2_rag",
-         "winner": "Candidate_A",
-         "dimension_winners": {"R1": "Candidate_A", "R2": "tie", "R3": "Candidate_A"},
-         "rationale": "Candidate_A retrieved the exact study and matched all numeric thresholds."
-       }
      ]
    }
    ```
@@ -938,7 +918,6 @@ While deterministic scoring runs out of the box (simply omit `--judgements` on `
    - Resolves `packet_id` via `blind_key.json` and merges `R1`–`R5`, `outcome_category`, `failure_attribution`, and `rationale` onto the deterministic `RubricScores` (preserving `signals` and marking `judged_by = "blind_host_agent"`).
    - If `r4_trust_calibration` is omitted in a judgement, it defaults automatically to `OUTCOME_DEFAULT_R4[outcome_category]`.
    - **`R6` invariance**: `r6_operational_efficiency` is **never updated** from `judgements.json`.
-   - Unblinds every pairwise `winner` and `dimension_winners` entry using the stored `swapped` flag.
 
 ---
 
@@ -952,15 +931,15 @@ While deterministic scoring runs out of the box (simply omit `--judgements` on `
 | `dataset sample` | `--input`, `--output`, `--preset {smoke,standard,full,custom}`, `--n`, `--seed`, `--strategy`, `--domains`, `--exclude-domains`, `--collections`, `--archetypes`, `--exclude-archetypes`, `--ids`, `--exclude-ids`, `--year-min`, `--year-max`, `--query`, `--prompt` / `--prompt-file`, `--timing-log`, `--trace-log` | Writes a frozen `SplitManifest` JSON (with `generation_prompt` & `sampling_duration_s`) and logs `sampling` timing + CLI trace. |
 | `dataset import-custom` | `--output`, `--input` (JSON/YAML/CSV/txt) and/or repeatable `--question`, `--domain`, `--seed`, `--prompt` / `--prompt-file`, `--timing-log`, `--trace-log` | Imports user-supplied EO questions (with or without reference answers) into a `SplitManifest` and logs `sampling` timing + CLI trace. |
 | `dataset check-index` | `--split`, `--collections`, `--k` (default `5`), `--max-retries` (default `2`), `--retry-backoff-s` (default `1.0`), `--timing-log`, `--trace-log`, `--output` | Zero-token `POST /retrieve` check tagging `in_eve_index` and `index_check_top_score` on every question with a `source_paper`, logging timings and HTTP/retry/error traces. |
-| `run-eve` | `--split`, `--output-dir`, `--arms` (CSV, default `eve_rag_instruct`), `--arms-file`, `--no-resume`, `--max-tokens`, `--concurrency` (default `1`), `--max-retries` (default `2`), `--retry-backoff-s` (default `1.0`), `--timing-log`, `--trace-log`, `--notes` | Runs EVE arms with immutable `SystemSnapshot`s (+ wall-clock `duration_s`), automatic transient-error retries, resumable `responses.jsonl` (+ `thinking`, `provider_trace`, `attempts`), automatic `timings.jsonl` & `traces.jsonl` logging, conversation cleanup, and Track 4 `codegen/<arm>/<qid>.py` export. |
-| `export-tasks` | `--split`, `--output`, `--timing-log`, `--trace-log` | Exports `host_tasks.json` containing clean questions, `gee_codegen_prompt`s, and per-track execution instructions for external peers. |
+| `run-eve` | `--split`, `--output-dir`, `--arms` (CSV, default `eve_rag_instruct`), `--arms-file`, `--no-resume`, `--max-tokens`, `--concurrency` (default `1`), `--max-retries` (default `2`), `--retry-backoff-s` (default `1.0`), `--timing-log`, `--trace-log`, `--notes` | Runs EVE arms with immutable `SystemSnapshot`s (+ wall-clock `duration_s`), automatic transient-error retries, resumable `responses.jsonl` (+ `thinking`, `provider_trace`, `attempts`), automatic `timings.jsonl` & `traces.jsonl` logging, conversation cleanup, and `gee_codegen` `codegen/<arm>/<qid>.py` export. |
+| `export-tasks` | `--split`, `--output`, `--timing-log`, `--trace-log` | Exports `host_tasks.json` containing clean questions, `gee_codegen_prompt`s, and per-arm execution instructions for external peers. |
 | `ingest-arm` | `--arm`, `--output-dir`, one of `--from-gee-dir` / `--from-litwebreview-dir` / `--from-jsonl`, optional `--modality`, `--duration-s`, `--timing-log`, `--trace-log`, `--notes` | Converts native `gee-analysis`, `geostars-litwebreview`, or generic JSONL outputs into standard `responses.jsonl` + `snapshots.json` + `traces.jsonl` (preserving `thinking`, `attempts`/`retries`, `error`, and `provider_trace`). |
-| `judge-prepare` | `--split`, `--runs` (CSV of run dirs/JSONLs), `--output-dir`, `--seed`, `--timing-log`, `--trace-log` | Generates randomized `blind_packets.json` and `blind_key.json` for blinded host-agent evaluation and logs `judge_prepare` timing + trace. |
+| `judge-prepare` | `--split`, `--runs` (CSV of run dirs/JSONLs), `--output-dir`, optional `--arms`, `--seed`, `--timing-log`, `--trace-log` | Generates randomized rubric-only `blind_packets.json` and `blind_key.json` for blinded host-agent evaluation of the evaluated arms and logs `judge_prepare` timing + trace. |
 | `log-timing` | `--timing-log`, `--stage`, `--duration-s` (or `--started-at` + `--ended-at`), optional `--component`, `--label`, `--item-count`, `--arm-id`, `--source`, `--notes` | Appends a wall-clock `StageTiming` entry to `timings.jsonl` for host-orchestrated phases (`llm_judging`, `host_agent`, MCP `sampling`, etc.). |
 | `log-trace` | `--trace-log`, `--from-file` OR single-event flags (`--event-type`, `--stage`, `--component`, `--arm-id`, `--question-id`, `--provider`, `--model`, `--operation`, `--attempt`, `--max-attempts`, `--retry-delay-s`, `--failed`, `--status-code`, `--duration-s`, `--request`/`--request-file`/`--request-json`, `--response`/`--response-file`/`--response-json`, `--thinking`/`--thinking-file`, `--error-type`, `--error`, `--metadata-json`) | Appends secret-redacted `TraceEvent` record(s) for host-side calls, LLM responses, thinking/reasoning, tool calls, blind judging, retries, or errors into `traces.jsonl`. |
 | `export-trace` | `--for-report` and/or `--output`, optional `--summary`, `--split`, `--runs`, `--traces`, `--trace-log`, `--judgements`, `--blind-key`, `--timings`, `--prompt` / `--prompt-file` | Compiles and writes an adjacent `<report_stem>_trace.json` (`BenchmarkTrace`) for any standalone or custom report. |
-| `score` | `--split`, `--runs`, `--output`, optional `--judgements`, `--blind-key`, `--benchmark-id`, `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Computes deterministic signals, merges optional blind judgements (including `judging_duration_s`), auto-discovers `timings.jsonl` files, embeds `generation_prompt` and `stage_timings`, and writes `benchmark_summary.json`. |
-| `compare` | `--split`, `--eve-run`, `--peer-run`, `--eve-arm`, `--peer-arm`, `--output`, optional `--eve-label`, `--peer-label`, `--track` (default `track5_evolution`), `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Performs a dedicated head-to-head comparison between two separate run folders (Track 5 EVE evolutions or any custom pair) with prompt provenance and merged stage timings. |
+| `score` | `--split`, `--runs`, `--output`, optional `--arms`, `--judgements`, `--blind-key`, `--benchmark-id`, `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Computes deterministic signals, merges optional blind rubric judgements (including `judging_duration_s`), builds all directed `(arm_a, arm_b)` `ArmComparison` results across the evaluated arms, auto-discovers `timings.jsonl` files, embeds `generation_prompt` and `stage_timings`, and writes `benchmark_summary.json`. |
+| `compare` | `--split`, `--run-a`, `--run-b`, `--arm-a`, `--arm-b`, `--output`, optional `--label-a`, `--label-b`, `--prompt` / `--prompt-file`, `--timings`, `--timing-log`, `--trace-log` | Performs a dedicated head-to-head comparison between two separate run folders (e.g., longitudinal EVE snapshots or two arm directories) with prompt provenance and merged stage timings. |
 | `report` | `--summary`, `--output-dir`, optional `--split`, `--runs`, `--report-name` (default `benchmark_report.html`), `--trace-output`, `--traces`, `--trace-log`, `--judgements`, `--blind-key`, `--prompt` / `--prompt-file` (**required** unless recorded on summary/split; `--allow-empty-prompt` for legacy runs), `--timings`, `--timing-log` | Enforces prompt provenance and renders the full report bundle: `benchmark_report.html`, **adjacent `benchmark_report_trace.json`** (all calls, LLM responses, thinking, tool calls, errors, retries), `index.html`, `summary_scores.csv`, and `summary_tables.md`. |
 
 ### Rendered Output Bundle (`eobench report`)
@@ -980,7 +959,7 @@ bench_out/
 │   │   ├── snapshots.json           # Immutable SystemSnapshots (+ duration_s)
 │   │   ├── timings.jsonl            # Per-arm wall-clock EVE execution timings
 │   │   ├── traces.jsonl             # Per-arm HTTP/SSE/thinking/retry/error TraceEvents
-│   │   └── codegen/<arm>/<qid>.py   # Track 4 final extracted GEE scripts
+│   │   └── codegen/<arm>/<qid>.py   # Final extracted GEE scripts for gee_codegen arms
 │   ├── litwebreview/                # Ingested geostars-litwebreview run (+ timings.jsonl, traces.jsonl)
 │   └── gee_analysis/                # Ingested gee-analysis run (+ timings.jsonl, traces.jsonl)
 ├── judging/
@@ -998,17 +977,17 @@ bench_out/
 #### Interactive Sections in `benchmark_report.html`
 
 Rendered with GeoSTARS's warm cartographic editorial design system (`#f6f4ef` grid canvas, `Instrument Serif` / `DM Sans` / `JetBrains Mono`, sticky sidebar TOC, full HTML/XSS escaping via `_esc()` and `_safe_json_script()`):
-1. **Hero, Verbatim Generation Prompt & KPI Strip**: Dedicated `#sec-prompt` card displaying the exact prompt with which the report was generated, followed by KPI cards for total questions, arms evaluated, track comparisons, **Total Runtime**, and counts of `R7` `Clear Advantage`, `Niche Advantage`, and `Not Worthwhile` verdicts.
-2. **Paired Track Decision Matrix (`R1`–`R7`)**: Side-by-side EVE vs. Peer rubric means, `W/T/L` counts, paired $\Delta R_1$ with 95% bootstrap CI, $\Delta R_4$ with McNemar $p$-value, color-coded `R7` verdict badge, and explicit scope conditions.
+1. **Hero, Verbatim Generation Prompt & KPI Strip**: Dedicated `#sec-prompt` card displaying the exact prompt with which the report was generated, followed by KPI cards for total questions, arms evaluated, arm comparisons, **Total Runtime**, and counts of `R7` `Clear Advantage`, `Niche Advantage`, and `Not Worthwhile` verdicts.
+2. **Arm Decision Matrix (`R7`)**: True 2D square matrix with **rows = `Arm A`** and **columns = `Arm B`**, accompanied by an explicit reading explanation (`row Arm A` vs. `column Arm B`, e.g., row `eve_llm_instruct` / column `eve_rag_instruct` = `Clear Advantage` means `eve_llm_instruct` is clearly preferred to `eve_rag_instruct`). Diagonal cells show `—`; off-diagonal cells show color-coded `R7` verdict tags (`Clear Advantage`, `Niche Advantage`, `Parity`, `Not Worthwhile`) that open a viewport-clamped hover/focus/tap popover displaying paired $\Delta R_1$ [95% CI], $\Delta R_4$ (with McNemar $p$-value), remaining `R2`/`R3`/`R5`/`R6` deltas, `n` / `W/T/L` / Elo stats, `r7_summary`, and explicit `R7` scope conditions.
 3. **Per-Arm Scorecard & Efficiency Table**: Snapshot version/model metadata, `R1`–`R6`, `p50`/`p95` latency, mean tokens, `Paper Hit@k`, and `Exec OK` rate.
 4. **Benchmark Execution Timing Breakdown (`#sec-timings`)**: Horizontal Chart.js bar chart of wall-clock duration by component (`sampling`, `eve`, `host_agent`, `llm_judging`, `scoring`, `reporting`), Component Rollup table (stages, duration, % share), and collapsible Detailed Per-Stage Timing Log (`stage`, `component`, `label`, `arm`, `items`, `duration`, `sec/item`, `source`, `notes`).
 5. **Interactive Chart.js v4 Visualizations**:
    - *6-Rubric Radar Chart* (`R1`–`R6` overlay per arm).
-   - *Paired Track Deltas Bar Chart* ($\Delta R_1$, $\Delta R_4$, $\Delta R_6$ per matchup).
+   - *Pairwise Arm Deltas Bar Chart* ($\Delta R_1$, $\Delta R_4$, $\Delta R_6$ per compared pair, `Arm A − Arm B`).
    - *R5 Generalization Bar Chart* (`R1` across `eve_jan2026`, `websearch` OOD, `in_eve_index`, and `out_of_index`) + color-coded **EO Domain Heatmap**.
    - *R4 Outcome Distribution* (100% stacked bar chart across all 7 `OutcomeCategory` classes).
    - *Accuracy vs. Efficiency Pareto Bubble Plot* (`x = R6`, `y = R1`, bubble radius scaled by `R4`).
-6. **Track 3 & 4 GEE Final-Script Audit Table** *(shown whenever `gee_codegen` or `gee_execution` arms are present)*: Final `exec_ok`, `SAN-03` valid dataset rate, average `FAC` static risks, `R1`, `R3`, `R6`.
+6. **GEE Execution & Final-Script Codegen Scorecard** *(shown whenever `gee_codegen` or `gee_execution` arms are present)*: Final `exec_ok`, `SAN-03` valid dataset rate, average `FAC` static risks, `R1`, `R3`, `R6`.
 7. **Filterable Side-by-Side Per-Question Diff Explorer**: Client-side filters by EO domain, source collection, index presence (`in_index` / `out_of_index`), and full-text search across questions and outcomes, showing the reference `answer`, each arm's outcome badge, `R1`–`R6` strip, answer preview, collapsible final GEE script viewer, and scoring rationale.
 
 ---
@@ -1022,21 +1001,19 @@ All contracts live in `src/geostars_core/benchmark/models.py` (Pydantic v2 with 
 | `SourcePaper` | Bibliographic provenance (`title`, `authors`, `year`, `url`, `doi`). |
 | `BenchmarkQuestion` | Canonical question (`id`, `question`, optional `reference_answer`, `source_paper`, `domain`, `source_collection`, `archetype`, `in_eve_index`, `index_check_top_score`). |
 | `SplitManifest` | Frozen split metadata (`split_id`, `seed`, `preset`, `domain_counts`, `collection_counts`, `estimated_eve_tokens_per_arm`, `generation_prompt`, `sampling_duration_s`, `questions`). |
-| `ArmConfig` | Declarative arm configuration (`arm_id`, `track`, `modality`, `provider`, `llm_type`, `custom_model_id`, `public_collections`, `public_mcp_servers`, `skills`, `agent`, `k`, `score_threshold`, `temperature`, `max_new_tokens`). |
+| `ArmConfig` | Declarative arm configuration (`arm_id`, `label`, `modality`, `provider`, `llm_type`, `custom_model_id`, `public_collections`, `public_mcp_servers`, `skills`, `agent`, `k`, `score_threshold`, `temperature`, `max_new_tokens`). |
 | `SystemSnapshot` | Immutable execution provenance (`snapshot_id`, `captured_at`, `eve_api_version`, `resolved_models`, `prompt_template_hash`, `split_id`, `duration_s`, and effective arm parameters). |
 | `ExtractedClaim` | Unit-canonicalized numeric claim (`value`, `range_low/high`, `uncertainty`, `approximate`, `unit`, `canonical_unit`, `canonical_value/low/high`, `unit_family`, `variable_name`, `scope_text`, `source_ref`, `comparability`). |
 | `FinalCodeArtifact` | Final GEE script audit (`script_code`, `script_path`, `mermaid_dag`, `ast_ok`, `exec_ok`, `valid/invalid_datasets`, `valid/invalid_bands`, `static_risk_count`, `static_risks`, `formula_issues`, `result_items`). |
 | `ArmResponse` | Single `(question, arm)` execution record (`ok`, `answer`, `thinking`, `numeric_only`, `claims`, `sources`, `citations`, `tool_calls`, `tool_results`, `final_code`, `validation_summary`, `latency_s`, `ttft_s`, token counts, `usage`, `trace_id`, `provider_trace`, `retry_count`, `attempts`, `error`). |
 | `DeterministicSignals` | Automated quantitative, retrieval, code-audit, abstention, and default `auto_r1`–`auto_r6` values attached to each score. |
 | `RubricScores` | Unified per-`(question, arm)` `R1`–`R6` scores, `outcome_category`, `failure_attribution`, `judged_by`, `rationale`, and `signals`. |
-| `PairwiseJudgement` | Unblinded pairwise preference (`question_id`, `matchup_id`, `track`, `arm_a`, `arm_b`, `winner`, `dimension_winners`, `rationale`, `blind_order_swapped`). |
-| `PairedMetricDelta` | Paired statistical diff (`metric`, `eve_mean`, `peer_mean`, `delta`, `ci95_low`, `ci95_high`, `wilcoxon_p`, `mcnemar_p`, `n_paired`). |
-| `StratumComparison` | Stratified slice comparison (`stratum_type`, `stratum_value`, `n_paired`, `eve_r1/peer_r1/delta_r1`, `eve_r4/peer_r4/delta_r4`, paper hit rates). |
-| `TrackMatchup` | Immutable `NamedTuple` defining a named matchup (`matchup_id`, `track`, `eve_arm`, `peer_arm`). |
-| `TrackComparison` | Complete paired head-to-head track result including `matchup_id`, `paired_deltas`, `wins/ties/losses`, `elo_eve/elo_peer`, `strata`, `r7_verdict`, `r7_summary`, and `r7_conditions`. |
+| `PairedMetricDelta` | Paired statistical diff (`metric`, `arm_a_mean`, `arm_b_mean`, `delta`, `ci95_low`, `ci95_high`, `wilcoxon_p`, `mcnemar_p`, `n_paired`). |
+| `StratumComparison` | Stratified slice comparison (`stratum_type`, `stratum_value`, `n_paired`, `arm_a_r1/arm_b_r1/delta_r1`, `arm_a_r4/arm_b_r4/delta_r4`, `arm_a_paper_hit_rate/arm_b_paper_hit_rate`). |
+| `ArmComparison` | Complete paired head-to-head comparison (`arm_a`, `arm_b`, `arm_a_snapshot`, `arm_b_snapshot`, `arm_a_rubric_means`, `arm_b_rubric_means`, `paired_deltas`, `wins/ties/losses`, `elo_a/elo_b`, `strata`, `r7_verdict`, `r7_summary`, `r7_conditions`). |
 | `ArmSummary` | Aggregate arm scorecard (`rubric_means`, `outcome_counts`, `failure_counts`, `p50`/`p95` latency, tokens, `exec_ok_rate`, `paper_hit_rate`, corpus/index/domain `R1` breakdowns). |
 | `StageTiming` | Wall-clock timing record for a benchmark component/stage (`stage`, auto-inferred `component`, `label`, `duration_s`, `started_at`, `ended_at`, `item_count`, `arm_id`, `source`, `notes`). |
-| `BenchmarkSummary` | Top-level serialized artifact consumed by `eobench report` (`generation_prompt`, `stage_timings`, `arms`, `track_comparisons`, `per_question_scores`, `pairwise_judgements`). |
+| `BenchmarkSummary` | Top-level serialized artifact consumed by `eobench report` (`generation_prompt`, `stage_timings`, `arms`, `arm_comparisons`, `per_question_scores`). |
 | `TraceEventType` | Canonical trace event category (`cli_command`, `http_call`, `llm_call`, `thinking`, `tool_call`, `retry`, `error`, `judging`, `ingestion`, `stage`). |
 | `TraceEvent` | Single chronological execution trace entry (`event_id`, `timestamp`, `duration_s`, `event_type`, `stage`, `component`, `arm_id`, `question_id`, `provider`, `model`, `operation`, `attempt`/`max_attempts`, `is_retry`, `retry_delay_s`, `ok`, `status_code`, `request`, `response`, `thinking`, `tool_calls`, `tool_results`, `sse_events`, `provider_trace`, `trace_id`, `usage`, `latencies`, `error_type`, `error`, `metadata`). |
 | `TraceStats` | Aggregate trace counts (`total_events`, breakdowns by type/component/arm, `total_calls`, `total_llm_calls`, `total_tool_calls`, `total_thinking_events`, `total_errors`, `total_retries`, `total_tokens`). |

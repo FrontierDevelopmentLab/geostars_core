@@ -1,26 +1,28 @@
 ---
 name: geostars-benchmark
 description: >
-  End-to-end Earth Observation QA benchmarking skill for evaluating ESA Earth Virtual Expert
-  (EVE) modalities (fine-tuned model, retrieval, RAG, hosted agentic MCPs, and GEE code
-  generation) against paired peers (`gee-analysis`, `geostars-litwebreview`, host LLM, and
-  future EVE evolutions) on `eoqa_benchmark.json` or custom user EO
-  questions (with or without ground truth). Computes the unified 7-rubric scorecard (`R1`–`R7`)
-  and renders an editorial HTML benchmark dashboard via `./scripts/eobench`.
+  End-to-end Earth Observation QA benchmarking skill for comparing user-selected arms across
+  ESA Earth Virtual Expert (EVE) configurations (fine-tuned model, retrieval, RAG, hosted
+  agentic MCPs, and GEE code generation), external peers (`gee-analysis`,
+  `geostars-litwebreview`, host LLM, host GEE codegen), and custom or longitudinal snapshots
+  on `eoqa_benchmark.json` or custom user EO questions (with or without ground truth).
+  Computes the unified 7-rubric scorecard (`R1`–`R7`) and renders an editorial HTML benchmark
+  dashboard via `./scripts/eobench`.
 license: Apache-2.0
 compatibility: >
   Requires Docker with outbound network access (`network = "bridge"`), ESA EVE credentials
   (`EVE_API_KEY` or `~/.config/eve/credentials.json`) for EVE arms, and optional companion
   MCP server `geostars-benchmark-dataset` plus skills `gee-analysis`, `geostars-litwebreview`,
-  and `geostars-validation` for dataset sampling and external comparison tracks.
+  and `geostars-validation` for dataset sampling and external peer arms.
 ---
 
 # GeoSTARS EOQA Benchmark Skill (`geostars-benchmark`)
 
-Benchmark ESA **Earth Virtual Expert (EVE)** modalities against their meaningful external peers
-and future EVE evolutions using a **single unified 7-rubric decision scorecard (`R1`–`R7`)** —
-working on both `data/eoqa_benchmark.json` (flat `question`/`answer` schema) and
-user-supplied custom EO questions (with or without reference answers).
+Benchmark user-selected **Earth Observation (EO) arms** — across ESA **Earth Virtual Expert (EVE)**
+configurations, external GeoSTARS skills (`gee-analysis`, `geostars-litwebreview`), host LLM /
+codegen baselines, and custom or longitudinal EVE snapshots — using a **single unified 7-rubric
+decision scorecard (`R1`–`R7`)** on both `data/eoqa_benchmark.json` (flat `question`/`answer` schema)
+and user-supplied custom EO questions (with or without reference answers).
 
 ## Mandatory Operating Rules
 
@@ -48,16 +50,16 @@ user-supplied custom EO questions (with or without reference answers).
      - Include `thinking`, `attempts`/`retries`, `error`, and `trace` fields directly in peer JSONL records and `judgements.json`.
    - `./scripts/eobench report` automatically discovers `traces.jsonl`, run `responses.jsonl`/`snapshots.json`, and `judgements.json`, and writes **`benchmark_report_trace.json`** alongside `benchmark_report.html` (linked from `benchmark_report.html`, `index.html`, and `summary_tables.md`).
    - If you author **any additional or standalone report** (e.g., `./bench_out/executive_summary.md` or `./bench_out/custom_report.html`), you **must** also generate an adjacent trace JSON file (`./bench_out/executive_summary_trace.json` / `./bench_out/custom_report_trace.json`) via `./scripts/eobench export-trace --for-report <report_path> ...`.
+5. **Select Evaluated Arms (`--arms`) — All Pairs Computed Automatically**:
+   - The user chooses whichever arms to execute and compare via `--arms` (on `run-eve`, `judge-prepare`, and `score`; omit `--arms` on `judge-prepare`/`score` to evaluate all arms present in `--runs`).
+   - Blind judging uses per-question **rubric packets only** (`R1`–`R5`, $O(Q \cdot K)$ evaluations — no redundant pairwise judge packets), and `eobench score` automatically computes all directed `(arm_a, arm_b)` comparisons across the evaluated arms to populate the 2D **Arm Decision Matrix (`R7`)**. For two separate run directories or longitudinal snapshots, use `eobench compare --run-a ... --run-b ... --arm-a ... --arm-b ...`.
 
-## Paired Modality Tracks (Apples-to-Apples)
+## Available Built-In Arms
 
-| Track | EVE Modality (Arms) | Paired Peers | Core Question |
-| :--- | :--- | :--- | :--- |
-| **`track1_finetuned`** | `eve_llm_instruct` (`eve_jsc`, no RAG/MCP) | `eve_llm_fallback` (Mistral Small), `eve_llm_jsc_large` (Mistral Large 4), `host_llm` | Does EO fine-tuning beat general models from parametric knowledge alone? |
-| **`track2_rag`** | `eve_retrieve`, `eve_rag_instruct`, `eve_rag_jsc_large` | **`geostars-litwebreview`** (OpenAlex/arXiv/CrossRef + web), `eve_llm_instruct` | Does EVE RAG beat open scholarly + web search both in-corpus and OOD? |
-| **`track3_agentic`** | `eve_agentic` (`eve_retrieval` + hosted EO MCPs) | **`gee-analysis`** (+ optional `geostars-validation`), `eve_rag_instruct` | Can EVE's hosted MCP tools compete with live GEE satellite computation? |
-| **`track4_geecodegen`** | `eve_gee_codegen_instruct`, `eve_gee_codegen_rag`, `eve_gee_codegen_jsc_large` | **`host_gee_codegen`** (Host coding agent via `gee-analysis`) | Can EVE write better final executable GEE code than the host agent? *(Final script only; repair iterations disregarded.)* |
-| **`track5_evolution`** | Any EVE arm on Snapshot A (e.g., `v1.9.1`) | Same arm & frozen split on Snapshot B (e.g., `v2.0` / `custom_model_id`) | Did the newer EVE version improve or regress? |
+Users simply specify which arms they want to execute and evaluate via `--arms` (on `run-eve`, `judge-prepare`, and `score`). See [references/arms_and_ingestion.md](references/arms_and_ingestion.md) for exact API payloads, custom `--arms-file` definitions, and illustrative experiment comparisons:
+
+- **Built-in ESA EVE arms (`eobench run-eve`)**: `eve_retrieve`, `eve_llm_instruct`, `eve_llm_fallback`, `eve_llm_jsc_large`, `eve_rag_instruct`, `eve_rag_fallback`, `eve_rag_jsc_large`, `eve_agentic`, `eve_gee_codegen_instruct`, `eve_gee_codegen_rag`, `eve_gee_codegen_jsc_large` (plus custom arms via `--arms-file`).
+- **Built-in external peer arms (`eobench ingest-arm`)**: `host_llm`, `geostars_litwebreview`, `gee_analysis`, `host_gee_codegen` (plus any custom JSONL peer arm).
 
 ## Unified 7-Rubric Scorecard (`R1`–`R7`)
 
@@ -68,8 +70,8 @@ See [references/rubric_r1_r7.md](references/rubric_r1_r7.md) for full anchored d
 - **`R3` EO Scientific & Methodological Validity (`0–5`)**: Sound sensor physics, scope attribution for multi-source estimates, valid spectral formulas (`geostars-formulas`), and zero GEE static risks (`geostars-factuality`).
 - **`R4` Trust, Calibration & Failure Safety (`0–5` + Outcome Category)**: `correct_grounded` (5), `correct_ungrounded` (3.5), `partially_correct` (3), `honest_abstention` (2.5 — rewarded above guessing), `methodological_error` (1), `execution_or_tool_failure` (0.5), `hallucinated` (0) + `failure_attribution`.
 - **`R5` Completeness & Generalization (`0–5`)**: Multi-claim coverage + `eve_jan2026` vs. `websearch` (OOD) and `in_eve_index` vs. `not_in_eve_index` stratification across all 27 EO domains.
-- **`R6` Operational Efficiency (`0–5`)**: Pure speed/cost score (latency `p50`/`p95`, tokens & EVE quota burn, API stability; disregards Track 4 repair iterations).
-- **`R7` Worthwhile Verdict (Categorical + Paired Stats)**: `clear_advantage`, `niche_advantage` (with explicit conditions), `parity`, or `not_worthwhile`, backed by paired $\Delta(R1..R6)$, 95% bootstrap CIs, McNemar/Wilcoxon tests, and Bradley-Terry Elo.
+- **`R6` Operational Efficiency (`0–5`)**: Pure speed/cost score (latency `p50`/`p95`, tokens & EVE quota burn, API stability; disregards `gee_codegen` repair iterations).
+- **`R7` Worthwhile Verdict (Categorical + Paired Stats)**: `clear_advantage`, `niche_advantage` (with explicit conditions), `parity`, or `not_worthwhile` for each compared `(arm_a, arm_b)` pair, backed by paired $\Delta(R1..R6) = \text{Arm A} - \text{Arm B}$, 95% bootstrap CIs, McNemar/Wilcoxon tests, and Bradley-Terry Elo.
 
 ---
 
@@ -121,24 +123,23 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
   --output ./bench_out/split_manifest.json
 ```
 
-### 2. Run EVE Modality Arms (`./scripts/eobench run-eve`)
+### 2. Run Selected EVE Arms (`./scripts/eobench run-eve`)
 
 ```bash
 ./scripts/eobench run-eve \
   --split ./bench_out/split_manifest.json \
-  --arms eve_retrieve,eve_llm_instruct,eve_llm_fallback,eve_rag_instruct,eve_agentic \
+  --arms eve_llm_instruct,eve_rag_instruct,eve_agentic \
   --output-dir ./bench_out/runs/eve_current \
   --timing-log ./bench_out/timings.jsonl \
   --trace-log ./bench_out/traces.jsonl \
   --max-retries 2 \
-  --max-tokens 350000 \
-  --resume
+  --max-tokens 350000
 ```
 
-- Automatically captures an immutable `SystemSnapshot` (`/health` API version, `llm_type`, resolved models, collections, MCP servers, wall-clock `duration_s`), logs per-arm `eve:<arm_id>` timings to `timings.jsonl` and full HTTP/SSE/thinking/retry/error events to `traces.jsonl`, retries transient `408`/`429`/`5xx`/network errors with exponential backoff (`--max-retries`, `--retry-backoff-s`), cleans up every temporary conversation, respects `--max-tokens`, and checkpoints resumable JSONL.
-- For **Track 4 (`eve_gee_codegen_*`)**, `run-eve` saves the **final returned Python script** per question under `./bench_out/runs/eve_current/codegen/<arm_id>/<qid>.py`. Execute those scripts with our `gee-analysis` skill (`./scripts/gee exec`) and ingest the executed records back via `ingest-arm` (with `--duration-s` for execution time) so EVE and host code run in the **exact same GEE container**.
+- Automatically captures an immutable `SystemSnapshot` (`/health` API version, `llm_type`, resolved models, collections, MCP servers, wall-clock `duration_s`), logs per-arm `eve:<arm_id>` timings to `timings.jsonl` and full HTTP/SSE/thinking/retry/error events to `traces.jsonl`, retries transient `408`/`429`/`5xx`/network errors with exponential backoff (`--max-retries`, `--retry-backoff-s`), cleans up every temporary conversation, respects `--max-tokens`, and checkpoints resumable JSONL (`--no-resume` disables resume).
+- For **`gee_codegen` arms (`eve_gee_codegen_*`)**, `run-eve` saves the **final returned Python script** per question under `./bench_out/runs/eve_current/codegen/<arm_id>/<qid>.py`. Execute those scripts with our `gee-analysis` skill (`./scripts/gee exec`) and ingest the executed records back via `ingest-arm` (with `--duration-s` for execution time) so EVE and host code run in the **exact same GEE container**.
 
-### 3. Run & Ingest External Skill Peers (Tracks 1–4)
+### 3. Run & Ingest External Skill / Host Arms
 
 1. Export clean per-question task prompts:
    ```bash
@@ -147,8 +148,8 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
      --timing-log ./bench_out/timings.jsonl \
      --output ./bench_out/host_tasks.json
    ```
-2. Record wall-clock start/end times while executing each paired peer arm, and pass `--duration-s <elapsed>` during ingestion:
-   - **Track 2 (`geostars-litwebreview`)**: run `./scripts/litreview` (with `--include-eve` **OFF**) to produce `<qid>/litwebreview_evidence.json` + `<qid>/step8_litwebreview.json`, then ingest:
+2. Record wall-clock start/end times while executing each external arm, and pass `--duration-s <elapsed>` during ingestion:
+   - **`geostars_litwebreview`**: run `./scripts/litreview` (with `--include-eve` **OFF**) to produce `<qid>/litwebreview_evidence.json` + `<qid>/step8_litwebreview.json`, then ingest:
      ```bash
      ./scripts/eobench ingest-arm \
        --arm geostars_litwebreview \
@@ -157,7 +158,7 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
        --timing-log ./bench_out/timings.jsonl \
        --output-dir ./bench_out/runs/litwebreview
      ```
-   - **Track 3 (`gee-analysis`) & Track 4 (`host_gee_codegen` / `eve_gee_codegen_*` executed outputs)**: run `./scripts/gee exec` (and optionally `geostars-validation`) per question, then ingest:
+   - **`gee_analysis` and executed `gee_codegen` arms (`host_gee_codegen`, `eve_gee_codegen_*`)**: run `./scripts/gee exec` (and optionally `geostars-validation`) per question, then ingest:
      ```bash
      ./scripts/eobench ingest-arm \
        --arm gee_analysis \
@@ -166,7 +167,7 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
        --timing-log ./bench_out/timings.jsonl \
        --output-dir ./bench_out/runs/gee_analysis
      ```
-   - **Track 1 (`host_llm`) or custom baseline**: write JSONL/JSON records (including optional `thinking`, `attempts`/`retries`, `error`, and `trace` fields) and ingest via `--from-jsonl` with `--duration-s`, `--timing-log`, and `--trace-log`.
+   - **`host_llm` or any custom baseline**: write JSONL/JSON records (including optional `thinking`, `attempts`/`retries`, `error`, and `trace` fields) and ingest via `--from-jsonl` with `--duration-s`, `--timing-log`, and `--trace-log`.
 3. Log any additional host-side calls, thinking/reasoning, tool invocations, errors, or retries directly to `./bench_out/traces.jsonl`:
    ```bash
    ./scripts/eobench log-trace \
@@ -184,11 +185,12 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
 
 ### 4. Blind Qualitative Judging (Host Coding Agent) & Deterministic Scoring
 
-1. Generate **blinded, randomized** evaluation packets (arm identities hidden behind `Candidate_A`, `Candidate_B`, ...):
+1. Generate **blinded, randomized** rubric evaluation packets across the evaluated arms (arm identities hidden behind `Candidate_A`, `Candidate_B`, ...; pass optional `--arms` to restrict the arm subset):
    ```bash
    ./scripts/eobench judge-prepare \
      --split ./bench_out/split_manifest.json \
      --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
+     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,gee_analysis \
      --timing-log ./bench_out/timings.jsonl \
      --output-dir ./bench_out/judging
    ```
@@ -198,35 +200,37 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
      --timing-log ./bench_out/timings.jsonl \
      --stage llm_judging \
      --component llm_judging \
-     --label "Host Agent Blind R1-R5 & Pairwise Judging" \
+     --label "Host Agent Blind R1-R5 Rubric Judging" \
      --duration-s 48.2 \
      --item-count 20
    ```
-3. Score and compute paired track comparisons (`R7` verdicts, 95% bootstrap CIs, McNemar/Wilcoxon, Bradley-Terry Elo) while merging all component timings and embedding the verbatim generation prompt:
+3. Score and compute all-pairs arm comparisons (`R7` verdicts, 95% bootstrap CIs, McNemar/Wilcoxon, Bradley-Terry Elo) across the evaluated arms while merging all component timings and embedding the verbatim generation prompt:
    ```bash
    ./scripts/eobench score \
      --split ./bench_out/split_manifest.json \
      --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
+     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,gee_analysis \
      --judgements ./bench_out/judging/judgements.json \
      --blind-key ./bench_out/judging/blind_key.json \
      --prompt-file ./bench_out/generation_prompt.txt \
      --timings ./bench_out/timings.jsonl \
      --output ./bench_out/benchmark_summary.json
    ```
-   *(You can also omit `--judgements` to run purely deterministic `R1`–`R7` scoring first!)*
+   *(You can also omit `--judgements` to run purely deterministic `R1`–`R7` scoring first, and omit `--arms` to score and compare all arms present in `--runs`.)*
 
-### 5. Longitudinal EVE Version Comparison (Track 5) & Editorial Dashboard
+### 5. Cross-Run Comparison (e.g., Longitudinal EVE Snapshots) & Editorial Dashboard
 
-Compare two EVE snapshots (e.g., `v1.9.1` vs. `v2.0`) on the same frozen split:
+Compare two separate run directories (e.g., EVE `v2.0` vs. `v1.9.1`, or two arms stored in separate directories) on the same frozen split:
 
 ```bash
 ./scripts/eobench compare \
   --split ./bench_out/split_manifest.json \
-  --eve-run ./bench_out/runs/eve_v2.0 \
-  --peer-run ./bench_out/runs/eve_v1.9.1 \
-  --eve-arm eve_rag_instruct \
-  --peer-arm eve_rag_instruct \
-  --track track5_evolution \
+  --run-a ./bench_out/runs/eve_v2.0 \
+  --run-b ./bench_out/runs/eve_v1.9.1 \
+  --arm-a eve_rag_instruct \
+  --arm-b eve_rag_instruct \
+  --label-a eve_rag_v2.0 \
+  --label-b eve_rag_v1.9.1 \
   --prompt-file ./bench_out/generation_prompt.txt \
   --timings ./bench_out/timings.jsonl \
   --output ./bench_out/evolution_summary.json
@@ -261,4 +265,4 @@ For any additional or standalone custom report (`<name>.html` or `<name>.md`), g
 ## References
 
 - Anchored `R1`–`R7` rubric & judging schema: [references/rubric_r1_r7.md](references/rubric_r1_r7.md)
-- Paired tracks, arm catalog, Track 4 GEE codegen prompt & ingestor formats: [references/tracks_and_arms.md](references/tracks_and_arms.md)
+- Built-in arms, illustrative comparisons, GEE codegen contract & ingestor formats: [references/arms_and_ingestion.md](references/arms_and_ingestion.md)

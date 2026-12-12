@@ -10,14 +10,18 @@ import httpx
 import pytest
 
 from geostars_core.benchmark import (
+    ArmComparison,
     ArmModality,
     ArmResponse,
+    ArmSummary,
     BenchmarkQuestion,
-    BenchmarkTrack,
+    BenchmarkSummary,
     OutcomeCategory,
+    PairedMetricDelta,
     SourcePaper,
     SplitManifest,
     StageTiming,
+    WorthwhileVerdict,
 )
 from geostars_core.installer import (
     ComponentKind,
@@ -31,7 +35,7 @@ _BENCH_SRC = REPO_ROOT / "skills" / "geostars-benchmark" / "src"
 if str(_BENCH_SRC) not in sys.path:
     sys.path.insert(0, str(_BENCH_SRC))
 
-from geostars_benchmark.arms import BUILTIN_ARMS, DEFAULT_TRACK_PAIRS, MATCHUPS_BY_ID  # noqa: E402
+from geostars_benchmark.arms import BUILTIN_ARMS  # noqa: E402
 from geostars_benchmark.cli import main as eobench_main  # noqa: E402
 from geostars_benchmark.eve_runner import (  # noqa: E402
     BenchmarkEVEClient,
@@ -45,7 +49,11 @@ from geostars_benchmark.ingestors import (  # noqa: E402
     ingest_generic_jsonl,
     ingest_litwebreview_dir,
 )
-from geostars_benchmark.report_renderer import write_benchmark_bundle  # noqa: E402
+from geostars_benchmark.report_renderer import (  # noqa: E402
+    export_summary_markdown_and_latex,
+    render_benchmark_report_html,
+    write_benchmark_bundle,
+)
 from geostars_benchmark.scoring import (  # noqa: E402
     build_blind_judge_packets,
     compare_runs,
@@ -121,18 +129,13 @@ def test_geostars_benchmark_skill_spec_and_manifest() -> None:
     assert manifest.mount_cwd is True
     assert "eobench" in manifest.commands
     assert "EVE_API_KEY" in manifest.env_passthrough
-    assert len(DEFAULT_TRACK_PAIRS) == 12
-    assert len(MATCHUPS_BY_ID) == 12
-    assert MATCHUPS_BY_ID["track1_finetuned_vs_fallback"].track == BenchmarkTrack.TRACK1_FINETUNED
-    assert MATCHUPS_BY_ID["track2_rag_vs_litwebreview"].track == BenchmarkTrack.TRACK2_RAG
-    assert MATCHUPS_BY_ID["track3_agentic_vs_gee_analysis"].track == BenchmarkTrack.TRACK3_AGENTIC
-    assert (
-        MATCHUPS_BY_ID["track4_geecodegen_rag_vs_host"].track == BenchmarkTrack.TRACK4_GEECODEGEN
-    )
+    assert len(BUILTIN_ARMS) == 15
+    assert (skill_dir / "references" / "arms_and_ingestion.md").is_file()
+    assert not (skill_dir / "references" / "tracks_and_arms.md").exists()
     assert needs_eve_access([manifest]) is True
 
 
-async def test_mocked_eve_runner_index_check_tracks_and_resumable_checkpoint(
+async def test_mocked_eve_runner_index_check_arms_and_resumable_checkpoint(
     tmp_path: Path,
 ) -> None:
     split = _sample_split()
@@ -248,7 +251,7 @@ async def test_mocked_eve_runner_index_check_tracks_and_resumable_checkpoint(
         assert len(resps_resumed) == 2
         assert len(deleted_convs) == 2
 
-        # 3. Run Track 4 EVE GEE Codegen arm (extracts final returned Python script)
+        # 3. Run EVE GEE Codegen arm (extracts final returned Python script)
         cg_resps, _ = await run_eve_arm(
             tagged_split,
             BUILTIN_ARMS["eve_gee_codegen_rag"],
@@ -277,7 +280,7 @@ async def test_mocked_eve_runner_index_check_tracks_and_resumable_checkpoint(
     assert code == "print(2)"
 
 
-def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: Path) -> None:
+def test_ingestors_blind_judging_scoring_compare_and_editorial_report(tmp_path: Path) -> None:
     split = _sample_split()
     split.questions[0].in_eve_index = True
     split.questions[1].in_eve_index = False
@@ -286,6 +289,12 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
     tasks_doc = export_host_tasks(split, output_path=tmp_path / "tasks.json")
     assert tasks_doc["total_tasks"] == 2
     assert "def gee_main" in tasks_doc["tasks"][0]["gee_codegen_prompt"]
+    assert set(tasks_doc["instructions"]) == {
+        "host_llm",
+        "geostars_litwebreview",
+        "gee_analysis",
+        "host_gee_codegen",
+    }
 
     # 1. Ingest native geostars-litwebreview outputs (multi-result with LIT-01 comparability)
     lit_dir = tmp_path / "ext_lit"
@@ -433,15 +442,18 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
 
     all_resps: list[ArmResponse] = [*eve_resps, *lit_resps, *gee_resps]
 
-    # 4. Blind judge packets + deterministic unblinding + R6 invariance
+    # 4. Blind rubric judge packets (no pairwise packets) + deterministic unblinding + R6 invariance
     packets, key = build_blind_judge_packets(
-        split, all_resps, output_dir=tmp_path / "judging", seed=123
+        split,
+        all_resps,
+        output_dir=tmp_path / "judging",
+        seed=123,
     )
     assert len(packets["rubric_packets"]) == 2
-    assert len(packets["pairwise_packets"]) == 2
+    assert "pairwise_packets" not in packets
+    assert "pair_key" not in key
 
     first_pkt = packets["rubric_packets"][0]["candidates"][0]
-    first_pair = packets["pairwise_packets"][0]
     judgements_payload = {
         "rubric_judgements": [
             {
@@ -457,13 +469,6 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
                 "rationale": "Exact grounded match.",
             }
         ],
-        "pairwise_judgements": [
-            {
-                "pair_id": first_pair["pair_id"],
-                "winner": "Candidate_A",
-                "rationale": "Stronger provenance.",
-            }
-        ],
     }
 
     summary = summarize_benchmark(
@@ -474,12 +479,30 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
         blind_key=key,
     )
     assert len(summary.arms) == 3
-    assert len(summary.track_comparisons) == 1
-    assert summary.track_comparisons[0].track == BenchmarkTrack.TRACK2_RAG
-    assert summary.track_comparisons[0].matchup_id == "track2_rag_vs_litwebreview"
-    assert first_pair["matchup_id"] == "track2_rag_vs_litwebreview"
-    assert first_pair["pair_id"].startswith("pair_track2_rag_vs_litwebreview_")
-    assert summary.pairwise_judgements[0].matchup_id == "track2_rag_vs_litwebreview"
+    # All directed arm pairs among the 3 evaluated arms: 3 * 2 = 6
+    assert len(summary.arm_comparisons) == 6
+    pair_set = {(ac.arm_a, ac.arm_b) for ac in summary.arm_comparisons}
+    assert ("eve_rag_instruct", "geostars_litwebreview") in pair_set
+    assert ("geostars_litwebreview", "eve_rag_instruct") in pair_set
+    assert ("eve_rag_instruct", "gee_analysis") in pair_set
+    assert ("gee_analysis", "eve_rag_instruct") in pair_set
+    assert ("geostars_litwebreview", "gee_analysis") in pair_set
+    assert ("gee_analysis", "geostars_litwebreview") in pair_set
+
+    # Verify exact delta anti-symmetry across reverse pairs
+    ac_ab = next(
+        ac
+        for ac in summary.arm_comparisons
+        if ac.arm_a == "eve_rag_instruct" and ac.arm_b == "geostars_litwebreview"
+    )
+    ac_ba = next(
+        ac
+        for ac in summary.arm_comparisons
+        if ac.arm_a == "geostars_litwebreview" and ac.arm_b == "eve_rag_instruct"
+    )
+    assert ac_ab.paired_deltas["R1"].delta == -ac_ba.paired_deltas["R1"].delta
+    assert ac_ab.paired_deltas["R1"].ci95_low == -ac_ba.paired_deltas["R1"].ci95_high
+    assert ac_ab.wins == ac_ba.losses
 
     # Confirm honest abstention detected on q2294 for eve_rag_instruct
     q2294_eve = next(
@@ -499,34 +522,49 @@ def test_ingestors_blind_judging_scoring_track5_and_editorial_report(tmp_path: P
     assert judged_score.judged_by == "blind_host_agent"
     assert judged_score.r6_operational_efficiency > 1.0
 
-    # 5. Track 5 longitudinal comparison (e.g. EVE v2.0 vs v1.9.1)
+    # 5. Cross-run longitudinal comparison (e.g. EVE v2.0 vs v1.9.1)
     evo_summary = compare_runs(
         split,
-        eve_responses=lit_resps,  # Pretend improved v2.0 responses
-        peer_responses=eve_resps,
-        eve_arm="geostars_litwebreview",
-        peer_arm="eve_rag_instruct",
-        track=BenchmarkTrack.TRACK5_EVOLUTION,
-        eve_label="eve_rag_v2.0",
-        peer_label="eve_rag_v1.9.1",
+        responses_a=lit_resps,  # Pretend improved v2.0 responses
+        responses_b=eve_resps,
+        arm_a="geostars_litwebreview",
+        arm_b="eve_rag_instruct",
+        label_a="eve_rag_v2.0",
+        label_b="eve_rag_v1.9.1",
     )
-    assert len(evo_summary.track_comparisons) == 1
-    assert evo_summary.track_comparisons[0].track == BenchmarkTrack.TRACK5_EVOLUTION
+    assert len(evo_summary.arm_comparisons) == 2
+    assert evo_summary.arm_comparisons[0].arm_a == "eve_rag_v2.0"
+    assert evo_summary.arm_comparisons[0].arm_b == "eve_rag_v1.9.1"
+    assert evo_summary.arm_comparisons[1].arm_a == "eve_rag_v1.9.1"
+    assert evo_summary.arm_comparisons[1].arm_b == "eve_rag_v2.0"
 
-    # 6. Render editorial HTML bundle + verify XSS escaping + CSV/MD/LaTeX
+    # 6. Render editorial HTML bundle + verify 2D Arm Decision Matrix (R7), XSS & exports
     bundle = write_benchmark_bundle(
         summary, output_dir=tmp_path / "out", split=split, responses=all_resps
     )
     html_text = Path(bundle["benchmark_report_html"]).read_text(encoding="utf-8")
     assert "ESA EVE Modality" in html_text
-    assert "track2_rag_vs_litwebreview" in html_text
+    assert "<h2>Arm Decision Matrix (R7)</h2>" in html_text
+    assert "Pairwise Arm Decision Matrix" not in html_text
+    assert "How to read this matrix:" in html_text
+    assert "eve_llm_instruct" in html_text and "eve_rag_instruct" in html_text
+    assert "Arm A &darr; / Arm B &rarr;" in html_text
+    assert "class='decision-matrix'" in html_text
+    assert "class='matrix-cell matrix-diag'" in html_text
+    assert "id=\"matrix-floating-tip\"" in html_text
+    assert "Paired &Delta; [95% CI]" in html_text
+    assert "R7 Verdict &amp; Conditions" in html_text
+    assert html_text.count("class='verdict-pill ") >= 6
+    assert "geostars_litwebreview" in html_text
     assert "<script>alert(1)</script>" not in html_text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
     assert Path(bundle["index_html"]).is_file()
     assert "R1_accuracy" in Path(bundle["summary_scores_csv"]).read_text(encoding="utf-8")
     md_text = Path(bundle["summary_tables_md"]).read_text(encoding="utf-8")
+    assert "## 1. Arm Decision Matrix (`R7`)" in md_text
+    assert "| Arm A \\ Arm B |" in md_text
     assert "\\begin{tabular}" in md_text
-    assert "track2_rag_vs_litwebreview" in md_text
+    assert "`eve_rag_instruct` vs `geostars_litwebreview`" in md_text
 
 
 def test_generation_prompt_and_stage_timings_in_reports_and_cli_enforcement(
@@ -609,7 +647,29 @@ def test_generation_prompt_and_stage_timings_in_reports_and_cli_enforcement(
         == 0
     )
 
-    # Score via CLI (auto-discovers timings.jsonl from runs and split parent dir + inherits prompt)
+    # Verify judge-prepare creates rubric packets only (no --pairs, respects --arms)
+    jp_dir = tmp_path / "judge_cli"
+    assert (
+        eobench_main(
+            [
+                "judge-prepare",
+                "--split",
+                str(split_path),
+                "--runs",
+                f"{tmp_path / 'runs' / 'eve'},{tmp_path / 'runs' / 'lit'}",
+                "--arms",
+                "eve_rag_instruct,geostars_litwebreview",
+                "--output-dir",
+                str(jp_dir),
+            ]
+        )
+        == 0
+    )
+    jp_packets = json.loads((jp_dir / "blind_packets.json").read_text(encoding="utf-8"))
+    assert len(jp_packets["rubric_packets"]) == 1
+    assert "pairwise_packets" not in jp_packets
+
+    # Score via CLI (all arm pairs over --arms; auto-discovers timings.jsonl + inherits prompt)
     summary_path = tmp_path / "benchmark_summary.json"
     assert (
         eobench_main(
@@ -619,6 +679,8 @@ def test_generation_prompt_and_stage_timings_in_reports_and_cli_enforcement(
                 str(split_path),
                 "--runs",
                 f"{tmp_path / 'runs' / 'eve'},{tmp_path / 'runs' / 'lit'}",
+                "--arms",
+                "eve_rag_instruct,geostars_litwebreview",
                 "--output",
                 str(summary_path),
             ]
@@ -627,12 +689,47 @@ def test_generation_prompt_and_stage_timings_in_reports_and_cli_enforcement(
     )
     loaded_summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert "Compare EVE RAG vs litwebreview" in loaded_summary["generation_prompt"]
+    assert len(loaded_summary["arm_comparisons"]) == 2
+    assert loaded_summary["arm_comparisons"][0]["arm_a"] == "eve_rag_instruct"
+    assert loaded_summary["arm_comparisons"][0]["arm_b"] == "geostars_litwebreview"
+    assert loaded_summary["arm_comparisons"][1]["arm_a"] == "geostars_litwebreview"
+    assert loaded_summary["arm_comparisons"][1]["arm_b"] == "eve_rag_instruct"
     stages = {t["stage"] for t in loaded_summary["stage_timings"]}
     assert "sampling" in stages
     assert "llm_judging" in stages
     assert "eve:eve_rag_instruct" in stages
     assert "host_agent:geostars_litwebreview" in stages
     assert "scoring" in stages
+
+    # Also test `eobench compare` CLI with symmetric --run-a/--run-b/--arm-a/--arm-b
+    compare_path = tmp_path / "compare_summary.json"
+    assert (
+        eobench_main(
+            [
+                "compare",
+                "--split",
+                str(split_path),
+                "--run-a",
+                str(tmp_path / "runs" / "eve"),
+                "--run-b",
+                str(tmp_path / "runs" / "lit"),
+                "--arm-a",
+                "eve_rag_instruct",
+                "--arm-b",
+                "geostars_litwebreview",
+                "--label-a",
+                "eve_rag_custom_a",
+                "--label-b",
+                "lit_custom_b",
+                "--output",
+                str(compare_path),
+            ]
+        )
+        == 0
+    )
+    cmp_doc = json.loads(compare_path.read_text(encoding="utf-8"))
+    assert cmp_doc["arm_comparisons"][0]["arm_a"] == "eve_rag_custom_a"
+    assert cmp_doc["arm_comparisons"][0]["arm_b"] == "lit_custom_b"
 
     # Render report bundle via CLI (inherits prompt from summary)
     out_dir = tmp_path / "report_out"
@@ -1015,7 +1112,6 @@ def test_adjacent_report_trace_json_log_trace_export_trace_and_peer_traces(
                         "rationale": "Matches 5 ha and 61 m.",
                     }
                 ],
-                "pairwise_judgements": [],
             }
         ),
         encoding="utf-8",
@@ -1113,15 +1209,15 @@ def test_adjacent_report_trace_json_log_trace_export_trace_and_peer_traces(
                 "--runs",
                 str(tmp_path / "runs" / "host_llm"),
                 "--report-name",
-                "eve_track1_report.html",
+                "eve_parametric_report.html",
                 "--output-dir",
                 str(custom_dir),
             ]
         )
         == 0
     )
-    assert (custom_dir / "eve_track1_report.html").is_file()
-    assert (custom_dir / "eve_track1_report_trace.json").is_file()
+    assert (custom_dir / "eve_parametric_report.html").is_file()
+    assert (custom_dir / "eve_parametric_report_trace.json").is_file()
 
     # Standalone export-trace for an arbitrary custom Markdown report
     standalone_md = tmp_path / "executive_summary.md"
@@ -1149,3 +1245,113 @@ def test_adjacent_report_trace_json_log_trace_export_trace_and_peer_traces(
     assert json.loads(standalone_trace.read_text(encoding="utf-8"))["report_file"] == (
         "executive_summary.md"
     )
+
+
+def test_arm_decision_matrix_r7_layout_hover_popovers_and_legacy_inversion() -> None:
+    """Verify 2D Arm Decision Matrix (R7), hover details, deduplicated delta chart, and XSS."""
+    # Provide only one direction (A, B) to confirm legacy single-direction summaries auto-invert
+    ac_ab = ArmComparison(
+        arm_a="eve_llm_instruct",
+        arm_b="eve_rag_instruct",
+        n_paired=10,
+        arm_a_rubric_means={"R1": 4.4, "R2": 4.0, "R3": 4.2, "R4": 4.5, "R5": 4.1, "R6": 4.3},
+        arm_b_rubric_means={"R1": 3.1, "R2": 3.2, "R3": 3.4, "R4": 3.0, "R5": 3.3, "R6": 3.8},
+        paired_deltas={
+            "R1": PairedMetricDelta(
+                metric="R1",
+                arm_a_mean=4.4,
+                arm_b_mean=3.1,
+                delta=1.3,
+                ci95_low=0.85,
+                ci95_high=1.75,
+                mcnemar_p=0.0156,
+                n_paired=10,
+            ),
+            "R4": PairedMetricDelta(
+                metric="R4",
+                arm_a_mean=4.5,
+                arm_b_mean=3.0,
+                delta=1.5,
+                ci95_low=0.95,
+                ci95_high=2.05,
+                mcnemar_p=0.0078,
+                n_paired=10,
+            ),
+            "R6": PairedMetricDelta(
+                metric="R6",
+                arm_a_mean=4.3,
+                arm_b_mean=3.8,
+                delta=0.5,
+                ci95_low=0.1,
+                ci95_high=0.9,
+                n_paired=10,
+            ),
+        },
+        wins=8,
+        ties=1,
+        losses=1,
+        elo_a=1580.0,
+        elo_b=1420.0,
+        r7_verdict=WorthwhileVerdict.CLEAR_ADVANTAGE,
+        r7_summary="eve_llm_instruct delivers a consistent net gain over eve_rag_instruct.",
+        r7_conditions=[
+            "Advantage in domain=wildfires (n=5, ΔR1=+1.30).",
+            "Unsafe <script>xss_cond()</script> text must be escaped.",
+        ],
+    )
+    summary = BenchmarkSummary(
+        benchmark_id="matrix_test",
+        created_at="2026-12-12T00:00:00+00:00",
+        split_id="s1",
+        total_questions=10,
+        generation_prompt="Compare eve_llm_instruct and eve_rag_instruct.",
+        arms=[
+            ArmSummary(
+                arm_id="eve_llm_instruct",
+                modality=ArmModality.PARAMETRIC_LLM,
+                n_questions=10,
+                rubric_means=ac_ab.arm_a_rubric_means,
+            ),
+            ArmSummary(
+                arm_id="eve_rag_instruct",
+                modality=ArmModality.RAG,
+                n_questions=10,
+                rubric_means=ac_ab.arm_b_rubric_means,
+            ),
+        ],
+        arm_comparisons=[ac_ab],
+    )
+
+    html_doc = render_benchmark_report_html(summary)
+    assert "<h2>Arm Decision Matrix (R7)</h2>" in html_doc
+    assert "Pairwise Arm Decision Matrix" not in html_doc
+    assert "Arm A &darr; / Arm B &rarr;" in html_doc
+    assert "How to read this matrix:" in html_doc
+    # Both cells populated: (eve_llm_instruct, eve_rag_instruct) = Clear Advantage,
+    # and auto-inverted (eve_rag_instruct, eve_llm_instruct) = Not Worthwhile
+    assert "verdict-pass matrix-tag" in html_doc
+    assert "Clear Advantage" in html_doc
+    assert "verdict-fail matrix-tag" in html_doc
+    assert "Not Worthwhile" in html_doc
+    # Hover tooltip detail carries both Paired Δ [95% CI] and R7 conditions for both directions
+    assert "R1 +1.30 [+0.85, +1.75]" in html_doc
+    assert "R1 -1.30 [-1.75, -0.85]" in html_doc
+    assert "McNemar p=0.0078" in html_doc
+    assert "Advantage in domain=wildfires" in html_doc
+    assert "<script>xss_cond()</script>" not in html_doc
+    assert "&lt;script&gt;xss_cond()&lt;/script&gt;" in html_doc
+    # Diagonal self-comparison cells present (2 arms -> 2 diagonal cells)
+    assert html_doc.count("class='matrix-cell matrix-diag'") == 2
+    # Chart payload deduplicates unordered pairs so bar chart doesn't show mirror duplicates
+    marker = '<script type="application/json" id="eobench-chart-data">'
+    start = html_doc.index(marker) + len(marker)
+    end = html_doc.index("</script>", start)
+    chart_data = json.loads(html_doc[start:end])
+    assert chart_data["armDeltas"]["labels"] == ["eve_llm_instruct vs eve_rag_instruct"]
+
+    # Markdown export also renders the 2D matrix with both directions
+    md_doc = export_summary_markdown_and_latex(summary)
+    assert "## 1. Arm Decision Matrix (`R7`)" in md_doc
+    assert "| Arm A \\ Arm B | `eve_llm_instruct` | `eve_rag_instruct` |" in md_doc
+    assert "| **`eve_llm_instruct`** | — | **Clear Advantage** |" in md_doc
+    assert "| **`eve_rag_instruct`** | **Not Worthwhile** | — |" in md_doc

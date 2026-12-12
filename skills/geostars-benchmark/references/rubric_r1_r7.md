@@ -1,7 +1,7 @@
 # Unified 7-Rubric Scorecard (`R1`–`R7`) & Blind Judging Schema
 
-Every arm in every track is evaluated on six per-arm rubrics (`R1`–`R6`, normalized `0–5`) plus
-one comparative decision rubric (**`R7`**).
+Every evaluated arm receives six per-arm rubrics (`R1`–`R6`, normalized `0–5`), and every
+ordered pair (`arm_a` vs. `arm_b`) across the evaluated arms receives one comparative decision rubric (**`R7`**).
 
 ## Per-Arm Rubrics (`R1`–`R6`, Scale `0–5`)
 
@@ -52,10 +52,10 @@ Plus one `failure_attribution` (`none`, `retrieval_miss`, `corpus_coverage_gap`,
 - Aggregate: stratified across `eve_jan2026` vs. `websearch` (OOD), `in_eve_index` vs. `not_in_eve_index`, publication era, and all 27 EO domains.
 
 ### `R6` — Operational Efficiency *(Purely Deterministic)*
-- Scored `0–5` strictly from wall-clock latency (`latency_s`), token consumption (`total_tokens`), and API/runtime success (`ok`). Disregards Track 4 code-repair iteration counts.
+- Scored `0–5` strictly from wall-clock latency (`latency_s`), token consumption (`total_tokens`), and API/runtime success (`ok`). Disregards `gee_codegen` code-repair iteration counts.
 
 ## Comparative Decision Rubric (`R7` — Worthwhile Verdict)
-Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$, 95% bootstrap CIs, McNemar/Wilcoxon tests, and stratified slices:
+Assigned automatically for every ordered pair (`arm_a` vs. `arm_b`) across the evaluated arms from paired $\Delta(R1..R6) = \text{Arm A} - \text{Arm B}$, 95% bootstrap CIs, McNemar/Wilcoxon tests, and stratified slices:
 - **`clear_advantage`**: Significant net gain across core quality/trust rubrics (`R1`–`R4`) without prohibitive `R6` cost.
 - **`niche_advantage`**: Clear advantage in specific strata (e.g., `in_eve_index=true`, `eve_jan2026`, or tool-aligned domains like `wildfires`/`effis`) with explicit scope conditions.
 - **`parity`**: Statistically indistinguishable within 95% CIs.
@@ -63,13 +63,15 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
 
 ## Blind Judging JSON Schema (`judgements.json`)
 
+Blind judging evaluates per-question **rubric packets only** (`R1`–`R5`, $O(Q \cdot K)$); per-pair `W/T/L`, Bradley-Terry Elo, paired deltas, and `R7` verdicts are derived deterministically from the resulting rubric scores.
+
 ```json
 {
   "judging_duration_s": 42.5,
   "thinking": "Optional overall blind judging notes or reasoning trace.",
   "rubric_judgements": [
     {
-      "packet_id": "pkt_q0001_cand_1",
+      "packet_id": "pkt_q0001_Candidate_A",
       "question_id": "q0001",
       "candidate_label": "Candidate_A",
       "r1_accuracy": 4.5,
@@ -81,18 +83,6 @@ Assigned per track pair (`eve_arm` vs. `peer_arm`) from paired $\Delta(R1..R6)$,
       "failure_attribution": "none",
       "thinking": "Optional per-packet judging thought process captured into benchmark_report_trace.json.",
       "rationale": "Matches all 4 numeric claims from the reference answer with verified DOI."
-    }
-  ],
-  "pairwise_judgements": [
-    {
-      "pair_id": "pair_track2_rag_vs_litwebreview_q0001",
-      "matchup_id": "track2_rag_vs_litwebreview",
-      "question_id": "q0001",
-      "track": "track2_rag",
-      "winner": "Candidate_A",
-      "dimension_winners": {"R1": "Candidate_A", "R2": "tie", "R3": "Candidate_A"},
-      "thinking": "Optional pairwise comparison reasoning captured into benchmark_report_trace.json.",
-      "rationale": "Candidate_A retrieved the exact study and matched all thresholds."
     }
   ]
 }

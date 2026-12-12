@@ -1,4 +1,4 @@
-"""Modality-fair R1-R6 deterministic scoring, blind judging packets, and Track 1-5 R7 comparison."""
+"""Modality-fair R1-R6 deterministic scoring, blind judging packets, and pairwise R7 comparison."""
 
 from __future__ import annotations
 
@@ -13,36 +13,33 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from geostars_benchmark.arms import DEFAULT_TRACK_PAIRS
 from geostars_benchmark.io_utils import atomic_write_json
 from geostars_core.benchmark.dataset import extract_doi
 from geostars_core.benchmark.models import (
     OUTCOME_DEFAULT_R4,
     RUBRIC_KEYS,
+    ArmComparison,
     ArmModality,
     ArmResponse,
     ArmSummary,
     BenchmarkQuestion,
     BenchmarkSummary,
-    BenchmarkTrack,
     DeterministicSignals,
     ExtractedClaim,
     FailureAttribution,
     OutcomeCategory,
     PairedMetricDelta,
-    PairwiseJudgement,
     RubricScores,
     SplitManifest,
     StageTiming,
     StratumComparison,
     SystemSnapshot,
-    TrackComparison,
-    TrackMatchup,
 )
 from geostars_core.benchmark.numeric import extract_claims_from_text, score_numeric_claims
 from geostars_core.benchmark.statistics import (
     bradley_terry_elo,
     classify_r7_verdict,
+    invert_arm_comparison,
     mcnemar_test,
     paired_bootstrap_ci,
     wilcoxon_signed_rank_test,
@@ -427,40 +424,25 @@ def score_response(
     )
 
 
-TrackPairInput = TrackMatchup | tuple[BenchmarkTrack, str, str]
-
-
-def _normalize_matchup(entry: TrackPairInput) -> TrackMatchup:
-    if isinstance(entry, TrackMatchup):
-        return entry
-    track, eve_arm, peer_arm = entry
-    return TrackMatchup(
-        matchup_id=f"{track.value}_{eve_arm}_vs_{peer_arm}",
-        track=track,
-        eve_arm=eve_arm,
-        peer_arm=peer_arm,
-    )
-
-
 def build_blind_judge_packets(
     split: SplitManifest,
     responses: Sequence[ArmResponse],
     *,
     output_dir: str | Path,
+    arms: Sequence[str] | None = None,
     seed: int = 42,
-    track_pairs: Sequence[TrackPairInput] = DEFAULT_TRACK_PAIRS,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Generate randomized, blinded host-agent judging packets + unblinding key."""
+    """Generate randomized, blinded host-agent rubric judging packets + unblinding key."""
+    allowed_arms = {a.strip() for a in arms if a.strip()} if arms else None
     rng = random.Random(seed)
-    q_map = {q.id: q for q in split.questions}
     by_q: dict[str, dict[str, ArmResponse]] = defaultdict(dict)
     for r in responses:
+        if allowed_arms is not None and r.arm_id not in allowed_arms:
+            continue
         by_q[r.question_id][r.arm_id] = r
 
     rubric_packets: list[dict[str, Any]] = []
-    pairwise_packets: list[dict[str, Any]] = []
     rubric_key: dict[str, dict[str, str]] = {}
-    pair_key: dict[str, dict[str, Any]] = {}
 
     for q in split.questions:
         arm_map = by_q.get(q.id, {})
@@ -513,56 +495,6 @@ def build_blind_judge_packets(
             }
         )
 
-        # Pairwise blinded packets for active track matchups
-        for raw_pair in track_pairs:
-            matchup = _normalize_matchup(raw_pair)
-            track = matchup.track
-            eve_arm = matchup.eve_arm
-            peer_arm = matchup.peer_arm
-            if eve_arm not in arm_map or peer_arm not in arm_map:
-                continue
-            swap = rng.random() < 0.5
-            first_arm, second_arm = (peer_arm, eve_arm) if swap else (eve_arm, peer_arm)
-            pair_id = f"pair_{matchup.matchup_id}_{q.id}"
-            pair_key[pair_id] = {
-                "question_id": q.id,
-                "matchup_id": matchup.matchup_id,
-                "track": track.value,
-                "arm_a": eve_arm,
-                "arm_b": peer_arm,
-                "swapped": swap,
-                "Candidate_A": first_arm,
-                "Candidate_B": second_arm,
-            }
-            first_resp = arm_map[first_arm]
-            second_resp = arm_map[second_arm]
-            first_fc = first_resp.final_code
-            second_fc = second_resp.final_code
-            pairwise_packets.append(
-                {
-                    "pair_id": pair_id,
-                    "matchup_id": matchup.matchup_id,
-                    "question_id": q.id,
-                    "track": track.value,
-                    "question": q.question,
-                    "reference_answer": q.reference_answer,
-                    "Candidate_A": {
-                        "ok": first_resp.ok,
-                        "numeric_only": first_resp.numeric_only,
-                        "answer": first_resp.answer,
-                        "sources_count": len(first_resp.sources),
-                        "exec_ok": first_fc.exec_ok if first_fc is not None else None,
-                    },
-                    "Candidate_B": {
-                        "ok": second_resp.ok,
-                        "numeric_only": second_resp.numeric_only,
-                        "answer": second_resp.answer,
-                        "sources_count": len(second_resp.sources),
-                        "exec_ok": second_fc.exec_ok if second_fc is not None else None,
-                    },
-                }
-            )
-
     packets_doc = {
         "split_id": split.split_id,
         "generated_at": datetime.now(UTC).isoformat(),
@@ -570,21 +502,18 @@ def build_blind_judge_packets(
             "Score R1-R5 on 0-5 (do NOT penalize numeric-only code answers for brevity; "
             "credit clearly attributed multi-result estimates; "
             "reward honest_abstention above hallucination). "
-            "R6 is computed deterministically."
+            "R6 and all-pairs R7 comparisons are computed deterministically."
         ),
         "rubric_packets": rubric_packets,
-        "pairwise_packets": pairwise_packets,
     }
     key_doc = {
         "split_id": split.split_id,
         "seed": seed,
         "rubric_key": rubric_key,
-        "pair_key": pair_key,
     }
     out = Path(output_dir)
     atomic_write_json(out / "blind_packets.json", packets_doc)
     atomic_write_json(out / "blind_key.json", key_doc)
-    _ = q_map
     return (packets_doc, key_doc)
 
 
@@ -592,15 +521,13 @@ def apply_blind_judgements(
     base_scores: Sequence[RubricScores],
     judgements_payload: dict[str, Any],
     blind_key: dict[str, Any],
-) -> tuple[list[RubricScores], list[PairwiseJudgement]]:
-    """Unblind host-agent rubric & pairwise judgements and merge onto deterministic scores."""
+) -> list[RubricScores]:
+    """Unblind host-agent rubric judgements and merge onto deterministic scores."""
     score_map: dict[tuple[str, str], RubricScores] = {
         (s.question_id, s.arm_id): s for s in base_scores
     }
     raw_rk = blind_key.get("rubric_key")
     rubric_key: dict[str, Any] = raw_rk if isinstance(raw_rk, dict) else {}
-    raw_pk = blind_key.get("pair_key")
-    pair_key: dict[str, Any] = raw_pk if isinstance(raw_pk, dict) else {}
 
     for j in judgements_payload.get("rubric_judgements") or []:
         if not isinstance(j, dict):
@@ -654,87 +581,44 @@ def apply_blind_judgements(
             }
         )
 
-    pairwise_out: list[PairwiseJudgement] = []
-    for p in judgements_payload.get("pairwise_judgements") or []:
-        if not isinstance(p, dict):
-            continue
-        pair_id = str(p.get("pair_id") or "")
-        pmap = pair_key.get(pair_id)
-        if not isinstance(pmap, dict):
-            continue
-        swapped = bool(pmap.get("swapped"))
-        raw_win = str(p.get("winner") or "tie")
-        winner = _unblind_winner(raw_win, swapped=swapped)
-        dim_wins: dict[str, Literal["arm_a", "arm_b", "tie"]] = {}
-        raw_dims = p.get("dimension_winners")
-        if isinstance(raw_dims, dict):
-            for dk, dv in raw_dims.items():
-                dim_wins[str(dk)] = _unblind_winner(str(dv), swapped=swapped)
-        pairwise_out.append(
-            PairwiseJudgement(
-                question_id=str(pmap["question_id"]),
-                matchup_id=str(pmap.get("matchup_id") or ""),
-                track=BenchmarkTrack(str(pmap["track"])),
-                arm_a=str(pmap["arm_a"]),
-                arm_b=str(pmap["arm_b"]),
-                winner=winner,
-                dimension_winners=dim_wins,
-                rationale=str(p.get("rationale") or ""),
-                blind_order_swapped=swapped,
-            )
-        )
-
-    return (list(score_map.values()), pairwise_out)
+    return list(score_map.values())
 
 
-def _unblind_winner(raw: str, *, swapped: bool) -> Literal["arm_a", "arm_b", "tie"]:
-    cleaned = raw.strip().lower()
-    if cleaned in {"candidate_a", "a", "arm_a"}:
-        return "arm_b" if swapped else "arm_a"
-    if cleaned in {"candidate_b", "b", "arm_b"}:
-        return "arm_a" if swapped else "arm_b"
-    return "tie"
-
-
-def _build_track_comparison(
-    track: BenchmarkTrack,
-    eve_arm: str,
-    peer_arm: str,
+def _build_arm_comparison(
+    arm_a: str,
+    arm_b: str,
     *,
-    matchup_id: str = "",
     split: SplitManifest,
     score_map: dict[tuple[str, str], RubricScores],
     snapshots_by_arm: dict[str, SystemSnapshot],
-    pairwise: Sequence[PairwiseJudgement],
-) -> TrackComparison | None:
-    eff_matchup_id = matchup_id or f"{track.value}_{eve_arm}_vs_{peer_arm}"
+) -> ArmComparison | None:
     paired_qids = [
         q.id
         for q in split.questions
-        if (q.id, eve_arm) in score_map and (q.id, peer_arm) in score_map
+        if (q.id, arm_a) in score_map and (q.id, arm_b) in score_map
     ]
     if not paired_qids:
         return None
     q_map = {q.id: q for q in split.questions}
 
-    eve_means: dict[str, float] = {}
-    peer_means: dict[str, float] = {}
+    arm_a_means: dict[str, float] = {}
+    arm_b_means: dict[str, float] = {}
     paired_deltas: dict[str, PairedMetricDelta] = {}
 
     for rk in RUBRIC_KEYS:
-        a_vals = [score_map[(qid, eve_arm)].as_rubric_dict()[rk] for qid in paired_qids]
-        b_vals = [score_map[(qid, peer_arm)].as_rubric_dict()[rk] for qid in paired_qids]
+        a_vals = [score_map[(qid, arm_a)].as_rubric_dict()[rk] for qid in paired_qids]
+        b_vals = [score_map[(qid, arm_b)].as_rubric_dict()[rk] for qid in paired_qids]
         delta, ci_lo, ci_hi = paired_bootstrap_ci(a_vals, b_vals)
         w_p = wilcoxon_signed_rank_test(a_vals, b_vals)
         m_p: float | None = None
         if rk in {"R1", "R4"}:
             m_p = mcnemar_test([v >= 3.5 for v in a_vals], [v >= 3.5 for v in b_vals])
-        eve_means[rk] = round(_mean(a_vals), 3)
-        peer_means[rk] = round(_mean(b_vals), 3)
+        arm_a_means[rk] = round(_mean(a_vals), 3)
+        arm_b_means[rk] = round(_mean(b_vals), 3)
         paired_deltas[rk] = PairedMetricDelta(
             metric=rk,
-            eve_mean=eve_means[rk],
-            peer_mean=peer_means[rk],
+            arm_a_mean=arm_a_means[rk],
+            arm_b_mean=arm_b_means[rk],
             delta=round(delta, 3),
             ci95_low=round(ci_lo, 3),
             ci95_high=round(ci_hi, 3),
@@ -743,51 +627,25 @@ def _build_track_comparison(
             n_paired=len(paired_qids),
         )
 
-    # Pairwise wins/ties/losses (explicit blind pairwise if provided, else R1+R4 composite)
-    pair_j = [
-        j
-        for j in pairwise
-        if {j.arm_a, j.arm_b} == {eve_arm, peer_arm} and j.question_id in set(paired_qids)
-    ]
+    # Per-question wins/ties/losses derived deterministically from the R1+R2+R4 rubric composite
     wins = ties = losses = 0
-    if pair_j:
-        for j in pair_j:
-            if j.winner == "tie":
-                ties += 1
-            elif (j.arm_a == eve_arm and j.winner == "arm_a") or (
-                j.arm_b == eve_arm and j.winner == "arm_b"
-            ):
-                wins += 1
-            else:
-                losses += 1
-        elo = bradley_terry_elo(pair_j, [eve_arm, peer_arm])
-    else:
-        synth_j: list[PairwiseJudgement] = []
-        for qid in paired_qids:
-            sa = score_map[(qid, eve_arm)]
-            sb = score_map[(qid, peer_arm)]
-            ca = 0.5 * sa.r1_accuracy + 0.25 * sa.r2_provenance + 0.25 * sa.r4_trust_calibration
-            cb = 0.5 * sb.r1_accuracy + 0.25 * sb.r2_provenance + 0.25 * sb.r4_trust_calibration
-            if ca - cb >= 0.25:
-                wins += 1
-                w: Literal["arm_a", "arm_b", "tie"] = "arm_a"
-            elif cb - ca >= 0.25:
-                losses += 1
-                w = "arm_b"
-            else:
-                ties += 1
-                w = "tie"
-            synth_j.append(
-                PairwiseJudgement(
-                    question_id=qid,
-                    matchup_id=eff_matchup_id,
-                    track=track,
-                    arm_a=eve_arm,
-                    arm_b=peer_arm,
-                    winner=w,
-                )
-            )
-        elo = bradley_terry_elo(synth_j, [eve_arm, peer_arm])
+    match_outcomes: list[tuple[str, str, Literal["arm_a", "arm_b", "tie"]]] = []
+    for qid in paired_qids:
+        sa = score_map[(qid, arm_a)]
+        sb = score_map[(qid, arm_b)]
+        ca = 0.5 * sa.r1_accuracy + 0.25 * sa.r2_provenance + 0.25 * sa.r4_trust_calibration
+        cb = 0.5 * sb.r1_accuracy + 0.25 * sb.r2_provenance + 0.25 * sb.r4_trust_calibration
+        if ca - cb >= 0.25:
+            wins += 1
+            w: Literal["arm_a", "arm_b", "tie"] = "arm_a"
+        elif cb - ca >= 0.25:
+            losses += 1
+            w = "arm_b"
+        else:
+            ties += 1
+            w = "tie"
+        match_outcomes.append((arm_a, arm_b, w))
+    elo = bradley_terry_elo(match_outcomes, [arm_a, arm_b])
 
     # Stratified breakdowns: source_collection, in_eve_index, domain, archetype
     strata: list[StratumComparison] = []
@@ -801,60 +659,60 @@ def _build_track_comparison(
         strata_groups[("archetype", q.archetype.value)].append(qid)
 
     for (stype, sval), qids in sorted(strata_groups.items()):
-        e_r1 = _mean([score_map[(i, eve_arm)].r1_accuracy for i in qids])
-        p_r1 = _mean([score_map[(i, peer_arm)].r1_accuracy for i in qids])
-        e_r4 = _mean([score_map[(i, eve_arm)].r4_trust_calibration for i in qids])
-        p_r4 = _mean([score_map[(i, peer_arm)].r4_trust_calibration for i in qids])
-        e_hits: list[float] = []
-        p_hits: list[float] = []
+        a_r1 = _mean([score_map[(i, arm_a)].r1_accuracy for i in qids])
+        b_r1 = _mean([score_map[(i, arm_b)].r1_accuracy for i in qids])
+        a_r4 = _mean([score_map[(i, arm_a)].r4_trust_calibration for i in qids])
+        b_r4 = _mean([score_map[(i, arm_b)].r4_trust_calibration for i in qids])
+        a_hits: list[float] = []
+        b_hits: list[float] = []
         for i in qids:
-            esig = score_map[(i, eve_arm)].signals
-            if esig is not None and esig.paper_hit_at_k is not None:
-                e_hits.append(1.0 if esig.paper_hit_at_k else 0.0)
-            psig = score_map[(i, peer_arm)].signals
-            if psig is not None and psig.paper_hit_at_k is not None:
-                p_hits.append(1.0 if psig.paper_hit_at_k else 0.0)
+            asig = score_map[(i, arm_a)].signals
+            if asig is not None and asig.paper_hit_at_k is not None:
+                a_hits.append(1.0 if asig.paper_hit_at_k else 0.0)
+            bsig = score_map[(i, arm_b)].signals
+            if bsig is not None and bsig.paper_hit_at_k is not None:
+                b_hits.append(1.0 if bsig.paper_hit_at_k else 0.0)
         strata.append(
             StratumComparison(
                 stratum_type=stype,
                 stratum_value=sval,
                 n_paired=len(qids),
-                eve_r1=round(e_r1, 3),
-                peer_r1=round(p_r1, 3),
-                delta_r1=round(e_r1 - p_r1, 3),
-                eve_r4=round(e_r4, 3),
-                peer_r4=round(p_r4, 3),
-                delta_r4=round(e_r4 - p_r4, 3),
-                eve_paper_hit_rate=round(_mean(e_hits), 3) if e_hits else None,
-                peer_paper_hit_rate=round(_mean(p_hits), 3) if p_hits else None,
+                arm_a_r1=round(a_r1, 3),
+                arm_b_r1=round(b_r1, 3),
+                delta_r1=round(a_r1 - b_r1, 3),
+                arm_a_r4=round(a_r4, 3),
+                arm_b_r4=round(b_r4, 3),
+                delta_r4=round(a_r4 - b_r4, 3),
+                arm_a_paper_hit_rate=round(_mean(a_hits), 3) if a_hits else None,
+                arm_b_paper_hit_rate=round(_mean(b_hits), 3) if b_hits else None,
             )
         )
 
     verdict, r7_summary, r7_conditions = classify_r7_verdict(
-        eve_means=eve_means,
-        peer_means=peer_means,
+        arm_a_means=arm_a_means,
+        arm_b_means=arm_b_means,
         paired_deltas=paired_deltas,
         strata=strata,
         wins=wins,
         losses=losses,
+        arm_a=arm_a,
+        arm_b=arm_b,
     )
 
-    return TrackComparison(
-        matchup_id=eff_matchup_id,
-        track=track,
-        eve_arm=eve_arm,
-        peer_arm=peer_arm,
+    return ArmComparison(
+        arm_a=arm_a,
+        arm_b=arm_b,
         n_paired=len(paired_qids),
-        eve_snapshot=snapshots_by_arm.get(eve_arm),
-        peer_snapshot=snapshots_by_arm.get(peer_arm),
-        eve_rubric_means=eve_means,
-        peer_rubric_means=peer_means,
+        arm_a_snapshot=snapshots_by_arm.get(arm_a),
+        arm_b_snapshot=snapshots_by_arm.get(arm_b),
+        arm_a_rubric_means=arm_a_means,
+        arm_b_rubric_means=arm_b_means,
         paired_deltas=paired_deltas,
         wins=wins,
         ties=ties,
         losses=losses,
-        elo_eve=elo.get(eve_arm),
-        elo_peer=elo.get(peer_arm),
+        elo_a=elo.get(arm_a),
+        elo_b=elo.get(arm_b),
         strata=strata,
         r7_verdict=verdict,
         r7_summary=r7_summary,
@@ -981,31 +839,36 @@ def summarize_benchmark(
     split: SplitManifest,
     responses: Sequence[ArmResponse],
     *,
+    arms: Sequence[str] | None = None,
     snapshots: Sequence[SystemSnapshot] = (),
     judgements_payload: dict[str, Any] | None = None,
     blind_key: dict[str, Any] | None = None,
-    track_pairs: Sequence[TrackPairInput] = DEFAULT_TRACK_PAIRS,
     benchmark_id: str | None = None,
     generation_prompt: str | None = None,
     stage_timings: Sequence[StageTiming] = (),
 ) -> BenchmarkSummary:
-    """Compute complete R1-R7 ``BenchmarkSummary`` across all arms and paired tracks."""
+    """Compute complete R1-R7 ``BenchmarkSummary`` across all evaluated arms and arm pairs."""
+    allowed_arms_list = [a.strip() for a in arms if a.strip()] if arms else None
+    allowed_arms = set(allowed_arms_list) if allowed_arms_list else None
+
     scoring_started_at = datetime.now(UTC).isoformat()
     t_score0 = time.perf_counter()
     q_map = {q.id: q for q in split.questions}
     dedup: dict[tuple[str, str], ArmResponse] = {}
     for r in responses:
-        if r.question_id in q_map:
-            dedup[(r.question_id, r.arm_id)] = r
+        if r.question_id not in q_map:
+            continue
+        if allowed_arms is not None and r.arm_id not in allowed_arms:
+            continue
+        dedup[(r.question_id, r.arm_id)] = r
     valid_responses = list(dedup.values())
 
     base_scores = [
         score_response(q_map[r.question_id], r, all_responses=valid_responses)
         for r in valid_responses
     ]
-    pairwise: list[PairwiseJudgement] = []
     if judgements_payload is not None and blind_key is not None:
-        scores, pairwise = apply_blind_judgements(base_scores, judgements_payload, blind_key)
+        scores = apply_blind_judgements(base_scores, judgements_payload, blind_key)
     else:
         scores = base_scores
 
@@ -1017,8 +880,13 @@ def summarize_benchmark(
     for r in valid_responses:
         resp_by_arm[r.arm_id].append(r)
 
+    if allowed_arms_list:
+        ordered_arm_ids = [aid for aid in dict.fromkeys(allowed_arms_list) if aid in resp_by_arm]
+    else:
+        ordered_arm_ids = sorted(resp_by_arm)
+
     arm_summaries: list[ArmSummary] = []
-    for aid in sorted(resp_by_arm):
+    for aid in ordered_arm_ids:
         arm_resps = resp_by_arm[aid]
         arm_scores = [score_map[(r.question_id, aid)] for r in arm_resps]
         rubric_means = {
@@ -1084,21 +952,26 @@ def summarize_benchmark(
             )
         )
 
-    comparisons: list[TrackComparison] = []
-    for raw_pair in track_pairs:
-        matchup = _normalize_matchup(raw_pair)
-        comp = _build_track_comparison(
-            matchup.track,
-            matchup.eve_arm,
-            matchup.peer_arm,
-            matchup_id=matchup.matchup_id,
-            split=split,
-            score_map=score_map,
-            snapshots_by_arm=snaps_by_arm,
-            pairwise=pairwise,
-        )
-        if comp is not None:
-            comparisons.append(comp)
+    comp_by_pair: dict[tuple[str, str], ArmComparison] = {}
+    for i, arm_a in enumerate(ordered_arm_ids):
+        for arm_b in ordered_arm_ids[i + 1 :]:
+            comp_ab = _build_arm_comparison(
+                arm_a,
+                arm_b,
+                split=split,
+                score_map=score_map,
+                snapshots_by_arm=snaps_by_arm,
+            )
+            if comp_ab is not None:
+                comp_by_pair[(arm_a, arm_b)] = comp_ab
+                comp_by_pair[(arm_b, arm_a)] = invert_arm_comparison(comp_ab)
+
+    comparisons: list[ArmComparison] = [
+        comp_by_pair[(arm_a, arm_b)]
+        for arm_a in ordered_arm_ids
+        for arm_b in ordered_arm_ids
+        if arm_a != arm_b and (arm_a, arm_b) in comp_by_pair
+    ]
 
     ts = datetime.now(UTC)
     scoring_duration_s = round(time.perf_counter() - t_score0, 4)
@@ -1127,55 +1000,46 @@ def summarize_benchmark(
         generation_prompt=effective_prompt,
         stage_timings=merged_timings,
         arms=arm_summaries,
-        track_comparisons=comparisons,
+        arm_comparisons=comparisons,
         per_question_scores=scores,
-        pairwise_judgements=pairwise,
     )
 
 
 def compare_runs(
     split: SplitManifest,
     *,
-    eve_responses: Sequence[ArmResponse],
-    peer_responses: Sequence[ArmResponse],
-    eve_arm: str,
-    peer_arm: str,
-    track: BenchmarkTrack = BenchmarkTrack.TRACK5_EVOLUTION,
-    eve_label: str | None = None,
-    peer_label: str | None = None,
-    eve_snapshot: SystemSnapshot | None = None,
-    peer_snapshot: SystemSnapshot | None = None,
+    responses_a: Sequence[ArmResponse],
+    responses_b: Sequence[ArmResponse],
+    arm_a: str,
+    arm_b: str,
+    label_a: str | None = None,
+    label_b: str | None = None,
+    snapshot_a: SystemSnapshot | None = None,
+    snapshot_b: SystemSnapshot | None = None,
     generation_prompt: str | None = None,
     stage_timings: Sequence[StageTiming] = (),
 ) -> BenchmarkSummary:
-    """Compare two separate runs (e.g. Track 5 EVE v2.0 vs. v1.9.1) on the same split."""
-    a_id = eve_label or (f"{eve_arm}__new" if eve_arm == peer_arm else eve_arm)
-    b_id = peer_label or (f"{peer_arm}__base" if eve_arm == peer_arm else peer_arm)
+    """Compare two separate runs (e.g. longitudinal snapshots or two arm dirs) on the same split."""
+    a_id = label_a or (f"{arm_a}__a" if arm_a == arm_b else arm_a)
+    b_id = label_b or (f"{arm_b}__b" if arm_a == arm_b else arm_b)
 
     relabeled_a = [
-        r.model_copy(update={"arm_id": a_id}) for r in eve_responses if r.arm_id == eve_arm
+        r.model_copy(update={"arm_id": a_id}) for r in responses_a if r.arm_id == arm_a
     ]
     relabeled_b = [
-        r.model_copy(update={"arm_id": b_id}) for r in peer_responses if r.arm_id == peer_arm
+        r.model_copy(update={"arm_id": b_id}) for r in responses_b if r.arm_id == arm_b
     ]
     snaps: list[SystemSnapshot] = []
-    if eve_snapshot is not None:
-        snaps.append(eve_snapshot.model_copy(update={"arm_id": a_id}))
-    if peer_snapshot is not None:
-        snaps.append(peer_snapshot.model_copy(update={"arm_id": b_id}))
+    if snapshot_a is not None:
+        snaps.append(snapshot_a.model_copy(update={"arm_id": a_id}))
+    if snapshot_b is not None:
+        snaps.append(snapshot_b.model_copy(update={"arm_id": b_id}))
 
     return summarize_benchmark(
         split,
         relabeled_a + relabeled_b,
+        arms=[a_id, b_id],
         snapshots=snaps,
-        track_pairs=(
-            TrackMatchup(
-                matchup_id=f"{track.value}_{a_id}_vs_{b_id}",
-                track=track,
-                eve_arm=a_id,
-                peer_arm=b_id,
-            ),
-        ),
         benchmark_id=f"compare_{a_id}_vs_{b_id}",
         generation_prompt=generation_prompt,
         stage_timings=stage_timings,

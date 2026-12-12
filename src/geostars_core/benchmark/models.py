@@ -4,29 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Literal, NamedTuple
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
-class BenchmarkTrack(StrEnum):
-    """Paired modality comparison tracks."""
-
-    TRACK1_FINETUNED = "track1_finetuned"
-    TRACK2_RAG = "track2_rag"
-    TRACK3_AGENTIC = "track3_agentic"
-    TRACK4_GEECODEGEN = "track4_geecodegen"
-    TRACK5_EVOLUTION = "track5_evolution"
-
-
-class TrackMatchup(NamedTuple):
-    """Named head-to-head arm matchup within a benchmark track."""
-
-    matchup_id: str
-    track: BenchmarkTrack
-    eve_arm: str
-    peer_arm: str
 
 
 class ArmModality(StrEnum):
@@ -77,7 +58,7 @@ class FailureAttribution(StrEnum):
 
 
 class WorthwhileVerdict(StrEnum):
-    """R7 comparative go/no-go decision verdict per EVE modality vs. peer."""
+    """R7 comparative go/no-go decision verdict for ``arm_a`` vs. ``arm_b``."""
 
     CLEAR_ADVANTAGE = "clear_advantage"
     NICHE_ADVANTAGE = "niche_advantage"
@@ -105,14 +86,6 @@ OUTCOME_DEFAULT_R4: dict[OutcomeCategory, float] = {
     OutcomeCategory.METHODOLOGICAL_ERROR: 1.0,
     OutcomeCategory.EXECUTION_OR_TOOL_FAILURE: 0.5,
     OutcomeCategory.HALLUCINATED: 0.0,
-}
-
-TRACK_LABELS: dict[BenchmarkTrack, str] = {
-    BenchmarkTrack.TRACK1_FINETUNED: "Track 1: Fine-Tuned LLM",
-    BenchmarkTrack.TRACK2_RAG: "Track 2: EVE RAG vs. Lit/Web Search",
-    BenchmarkTrack.TRACK3_AGENTIC: "Track 3: EVE Agentic vs. GEE Analysis",
-    BenchmarkTrack.TRACK4_GEECODEGEN: "Track 4: EVE vs. Host GEE Codegen",
-    BenchmarkTrack.TRACK5_EVOLUTION: "Track 5: EVE Version Evolution",
 }
 
 
@@ -171,7 +144,6 @@ class ArmConfig(BaseModel):
 
     arm_id: str = Field(..., min_length=1)
     label: str = ""
-    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG
     modality: ArmModality = ArmModality.RAG
     provider: str = "eve"
     llm_type: str | None = None
@@ -238,7 +210,7 @@ class ExtractedClaim(BaseModel):
 
 
 class FinalCodeArtifact(BaseModel):
-    """Final returned GEE code artifact for Track 3/4 (disregarding repair iterations)."""
+    """Final returned GEE code artifact for ``gee_execution`` / ``gee_codegen`` arms."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -357,30 +329,14 @@ class RubricScores(BaseModel):
         }
 
 
-class PairwiseJudgement(BaseModel):
-    """Blinded pairwise preference judgement between two arms on the same question."""
-
-    model_config = ConfigDict(extra="allow")
-
-    question_id: str = Field(..., min_length=1)
-    matchup_id: str = ""
-    track: BenchmarkTrack = BenchmarkTrack.TRACK2_RAG
-    arm_a: str = Field(..., min_length=1)
-    arm_b: str = Field(..., min_length=1)
-    winner: Literal["arm_a", "arm_b", "tie"] = "tie"
-    dimension_winners: dict[str, Literal["arm_a", "arm_b", "tie"]] = Field(default_factory=dict)
-    rationale: str = ""
-    blind_order_swapped: bool = False
-
-
 class PairedMetricDelta(BaseModel):
-    """Paired statistical difference (``eve_arm - peer_arm``) on a single metric."""
+    """Paired statistical difference (``arm_a - arm_b``) on a single metric."""
 
     model_config = ConfigDict(extra="allow")
 
     metric: str
-    eve_mean: float
-    peer_mean: float
+    arm_a_mean: float
+    arm_b_mean: float
     delta: float
     ci95_low: float
     ci95_high: float
@@ -397,36 +353,34 @@ class StratumComparison(BaseModel):
     stratum_type: str
     stratum_value: str
     n_paired: int
-    eve_r1: float
-    peer_r1: float
+    arm_a_r1: float
+    arm_b_r1: float
     delta_r1: float
-    eve_r4: float
-    peer_r4: float
+    arm_a_r4: float
+    arm_b_r4: float
     delta_r4: float
-    eve_paper_hit_rate: float | None = None
-    peer_paper_hit_rate: float | None = None
+    arm_a_paper_hit_rate: float | None = None
+    arm_b_paper_hit_rate: float | None = None
 
 
-class TrackComparison(BaseModel):
-    """Paired head-to-head track comparison carrying R7 Worthwhile Verdict."""
+class ArmComparison(BaseModel):
+    """Paired head-to-head comparison (``arm_a`` vs. ``arm_b``) carrying R7 Worthwhile Verdict."""
 
     model_config = ConfigDict(extra="allow")
 
-    matchup_id: str = ""
-    track: BenchmarkTrack
-    eve_arm: str
-    peer_arm: str
+    arm_a: str
+    arm_b: str
     n_paired: int = 0
-    eve_snapshot: SystemSnapshot | None = None
-    peer_snapshot: SystemSnapshot | None = None
-    eve_rubric_means: dict[str, float] = Field(default_factory=dict)
-    peer_rubric_means: dict[str, float] = Field(default_factory=dict)
+    arm_a_snapshot: SystemSnapshot | None = None
+    arm_b_snapshot: SystemSnapshot | None = None
+    arm_a_rubric_means: dict[str, float] = Field(default_factory=dict)
+    arm_b_rubric_means: dict[str, float] = Field(default_factory=dict)
     paired_deltas: dict[str, PairedMetricDelta] = Field(default_factory=dict)
     wins: int = 0
     ties: int = 0
     losses: int = 0
-    elo_eve: float | None = None
-    elo_peer: float | None = None
+    elo_a: float | None = None
+    elo_b: float | None = None
     strata: list[StratumComparison] = Field(default_factory=list)
     r7_verdict: WorthwhileVerdict = WorthwhileVerdict.PARITY
     r7_summary: str = ""
@@ -544,9 +498,8 @@ class BenchmarkSummary(BaseModel):
     generation_prompt: str = ""
     stage_timings: list[StageTiming] = Field(default_factory=list)
     arms: list[ArmSummary] = Field(default_factory=list)
-    track_comparisons: list[TrackComparison] = Field(default_factory=list)
+    arm_comparisons: list[ArmComparison] = Field(default_factory=list)
     per_question_scores: list[RubricScores] = Field(default_factory=list)
-    pairwise_judgements: list[PairwiseJudgement] = Field(default_factory=list)
 
 
 class TraceEventType(StrEnum):

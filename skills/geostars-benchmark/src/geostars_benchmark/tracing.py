@@ -416,11 +416,6 @@ def _synthesize_judging_events(
         if isinstance(blind_key, Mapping) and isinstance(blind_key.get("rubric_key"), Mapping)
         else {}
     )
-    pair_key = (
-        blind_key.get("pair_key")
-        if isinstance(blind_key, Mapping) and isinstance(blind_key.get("pair_key"), Mapping)
-        else {}
-    )
 
     if isinstance(judgements_payload, Mapping):
         top_thinking = extract_thinking_from_payload(judgements_payload)
@@ -490,39 +485,6 @@ def _synthesize_judging_events(
                     metadata={"packet_id": pkt_id, "source": "judgements.json"},
                 )
             )
-
-        for idx, p in enumerate(judgements_payload.get("pairwise_judgements") or []):
-            if not isinstance(p, Mapping):
-                continue
-            pair_id = str(p.get("pair_id") or f"pair_{idx + 1}")
-            if pair_id in existing_judging_keys:
-                continue
-            pmap = pair_key.get(pair_id) if isinstance(pair_key, Mapping) else None
-            qid = (
-                str(pmap.get("question_id"))
-                if isinstance(pmap, Mapping) and pmap.get("question_id")
-                else str(p.get("question_id") or "")
-            ) or None
-            thinking = extract_thinking_from_payload(p)
-            out.append(
-                TraceEvent(
-                    event_id=f"judge_pair_{pair_id}",
-                    event_type=TraceEventType.JUDGING,
-                    stage="llm_judging",
-                    component="llm_judging",
-                    question_id=qid,
-                    provider="blind_host_agent",
-                    operation="blind_pairwise_judgement",
-                    request={"pair_id": pair_id, "matchup_id": p.get("matchup_id")},
-                    response={
-                        k: v
-                        for k, v in p.items()
-                        if k not in {"thinking", "reasoning", "reasoning_content", "thought"}
-                    },
-                    thinking=thinking,
-                    metadata={"pair_id": pair_id, "source": "judgements.json"},
-                )
-            )
     elif summary is not None and not existing_judging_keys:
         for sc in summary.per_question_scores:
             if sc.judged_by == "deterministic":
@@ -543,20 +505,6 @@ def _synthesize_judging_events(
                         "failure_attribution": sc.failure_attribution.value,
                         "rationale": sc.rationale,
                     },
-                    metadata={"source": "benchmark_summary.json"},
-                )
-            )
-        for pj in summary.pairwise_judgements:
-            out.append(
-                TraceEvent(
-                    event_id=f"judge_pair_{pj.matchup_id or pj.track.value}_{pj.question_id}",
-                    event_type=TraceEventType.JUDGING,
-                    stage="llm_judging",
-                    component="llm_judging",
-                    question_id=pj.question_id,
-                    provider="blind_host_agent",
-                    operation="pairwise_judgement",
-                    response=pj.model_dump(mode="json"),
                     metadata={"source": "benchmark_summary.json"},
                 )
             )
@@ -731,9 +679,8 @@ def build_benchmark_trace(
     judgements_block: dict[str, Any] | None = None
     if judgements_payload is not None:
         judgements_block = redact_secrets(dict(judgements_payload))
-    elif summary is not None and (
-        any(s.judged_by != "deterministic" for s in summary.per_question_scores)
-        or summary.pairwise_judgements
+    elif summary is not None and any(
+        s.judged_by != "deterministic" for s in summary.per_question_scores
     ):
         judgements_block = {
             "rubric_judgements": [
@@ -748,9 +695,6 @@ def build_benchmark_trace(
                 }
                 for s in summary.per_question_scores
                 if s.judged_by != "deterministic"
-            ],
-            "pairwise_judgements": [
-                pj.model_dump(mode="json") for pj in summary.pairwise_judgements
             ],
         }
 
