@@ -91,15 +91,57 @@ Only flag genuine scientific issues.
 """
 
 
+_PROSE_REVIEW_PROMPT = """\
+You are a senior Earth Observation scientist reviewing a non-code conceptual / methodological
+EO answer for scientific coherence.
+
+**Question**
+{question}
+
+**Candidate EO Answer / Methodology**
+{response_text}
+
+{metadata_section}
+{hints_section}
+**Evaluate the EO methodology against these four criteria:**
+1. **`CMP-01` (`dataset_appropriateness`)**: Are the recommended/cited EO sensors and datasets
+   scientifically appropriate for the phenomenon, scale, cloud/weather regime, and timeframe?
+2. **`CMP-02` (`operation_ordering`)**: Is the described methodological workflow logically ordered?
+3. **`CMP-03` (`missing_steps`)**: Are critical EO preprocessing steps omitted (e.g., cloud/shadow
+   masking, radiometric/atmospheric correction, terrain/speckle filtering, equal-area projection)?
+4. **`CMP-04` (`domain_concerns`)**: Are there sensor/physical concerns (optical vs. SAR under
+   heavy clouds, spectral band/resolution mismatch, temporal mismatch, or inappropriate reducer)?
+
+Submit your findings to `evaluate_compatibility` as a JSON list of objects:
+```json
+[
+  {{
+    "check_id": "CMP-01" | "CMP-02" | "CMP-03" | "CMP-04" | "CMP-05",
+    "check": "<short_name>",
+    "severity": "info" | "warning" | "critical",
+    "message": "<concise explanation>"
+  }}
+]
+```
+Only flag genuine scientific issues.
+"""
+
+
 def prepare_compatibility_review(
     question: str,
-    graph_raw: str,
+    graph_raw: str = "",
     *,
     sanity_metadata: dict[str, Any] | None = None,
+    response_text: str | None = None,
 ) -> dict[str, Any]:
-    """Build deterministic pre-check hints and the scientific review rubric."""
-    graph = parse_validation_mermaid(graph_raw)
-    precheck_hints = _collect_precheck_hints(graph)
+    """Build deterministic pre-check hints and the scientific review rubric (DAG or prose)."""
+    has_graph = bool(graph_raw and graph_raw.strip())
+    graph = parse_validation_mermaid(graph_raw) if has_graph else None
+    precheck_hints = (
+        _collect_precheck_hints(graph)
+        if graph is not None
+        else _collect_prose_precheck_hints(question, response_text or "")
+    )
 
     meta_section = ""
     if sanity_metadata and sanity_metadata.get("extractions"):
@@ -114,22 +156,38 @@ def prepare_compatibility_review(
         hints_lines = "\n".join(f"- {hint}" for hint in precheck_hints)
         hints_section = f"**Deterministic structural hints to verify**\n{hints_lines}\n"
 
-    prompt = _REVIEW_PROMPT.format(
-        question=question.strip(),
-        graph=graph.raw,
-        metadata_section=meta_section,
-        hints_section=hints_section,
-    )
-
-    return {
-        "component": "compatibility",
-        "criteria": list(COMPATIBILITY_CRITERIA),
-        "graph_summary": {
+    if graph is not None:
+        prompt = _REVIEW_PROMPT.format(
+            question=question.strip(),
+            graph=graph.raw,
+            metadata_section=meta_section,
+            hints_section=hints_section,
+        )
+        graph_summary: dict[str, Any] = {
             "nodes": [n.model_dump() for n in graph.nodes],
             "edges": [e.model_dump() for e in graph.edges],
             "dataset_nodes": [n.id for n in graph.dataset_nodes()],
             "referenced_datasets": graph.referenced_datasets(),
-        },
+        }
+    else:
+        prompt = _PROSE_REVIEW_PROMPT.format(
+            question=question.strip(),
+            response_text=(response_text or "(no prose answer provided)").strip()[:4000],
+            metadata_section=meta_section,
+            hints_section=hints_section,
+        )
+        graph_summary = {
+            "nodes": [],
+            "edges": [],
+            "dataset_nodes": [],
+            "referenced_datasets": [],
+            "prose_only_mode": True,
+        }
+
+    return {
+        "component": "compatibility",
+        "criteria": list(COMPATIBILITY_CRITERIA),
+        "graph_summary": graph_summary,
         "precheck_hints": precheck_hints,
         "instructions": prompt,
     }
@@ -208,4 +266,24 @@ def _collect_precheck_hints(graph: Any) -> list[str]:
                 f"Suspicious ordering: aggregation node '{src.id}' ({src.label}) precedes "
                 f"filtering/masking node '{tgt.id}' ({tgt.label})."
             )
+    return hints
+
+
+def _collect_prose_precheck_hints(question: str, response_text: str) -> list[str]:
+    hints: list[str] = []
+    combined = f"{question}\n{response_text}".lower()
+    resp_l = response_text.lower()
+    optical_sensors = ("sentinel-2", "sentinel 2", "landsat", "modis")
+    if any(s in resp_l for s in optical_sensors) and "cloud" not in resp_l:
+        hints.append(
+            "Optical sensor discussed without mentioning cloud or shadow masking."
+        )
+    if any(k in combined for k in ("flood", "storm", "cyclone", "monsoon", "tropical")) and (
+        any(s in resp_l for s in optical_sensors)
+        and not any(r in resp_l for r in ("sar", "sentinel-1", "sentinel 1", "radar"))
+    ):
+        hints.append(
+            "Cloud-prone flood/storm/tropical context relies solely on optical imagery without "
+            "discussing SAR/radar alternatives."
+        )
     return hints

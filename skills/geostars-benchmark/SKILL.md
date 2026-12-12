@@ -53,6 +53,9 @@ and user-supplied custom EO questions (with or without reference answers).
 5. **Select Evaluated Arms (`--arms`) — All Pairs Computed Automatically**:
    - The user chooses whichever arms to execute and compare via `--arms` (on `run-eve`, `judge-prepare`, and `score`; omit `--arms` on `judge-prepare`/`score` to evaluate all arms present in `--runs`).
    - Blind judging uses per-question **rubric packets only** (`R1`–`R5`, $O(Q \cdot K)$ evaluations — no redundant pairwise judge packets), and `eobench score` automatically computes all directed `(arm_a, arm_b)` comparisons across the evaluated arms to populate the 2D **Arm Decision Matrix (`R7`)**. For two separate run directories or longitudinal snapshots, use `eobench compare --run-a ... --run-b ... --arm-a ... --arm-b ...`.
+6. **Every Section, Graph, Table & KPI Must Carry a `(?)` Hover Explanation**:
+   - `./scripts/eobench report` automatically attaches `(?)` hover/focus/tap explanation popovers (via `geostars_core.reporting`) to every section, KPI card, Chart.js chart, and table column in `benchmark_report.html` and `index.html`, plus `[(?)](# "...")` hover links in `summary_tables.md`.
+   - Whenever you author **any additional or standalone HTML or Markdown report**, include a `(?)` hover explanation on every section, graph, table, and summary element so readers can immediately interpret what is being shown.
 
 ## Available Built-In Arms
 

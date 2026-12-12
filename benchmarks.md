@@ -161,7 +161,7 @@ flowchart TD
 
 ### 3.1 `data/eoqa_benchmark.json` Schema Contract
 
-Each entry in `data/eoqa_benchmark.json` uses a flat, uniform 6-field JSON schema: `id`, `source_paper`, `question`, `answer`, `domain`, and `source_collection`.
+Each entry in `data/eoqa_benchmark.json` uses a flat, uniform 8-field JSON schema: `id`, `source_paper`, `question`, `answer`, `domain`, `source_collection`, `spatial_reference`, and `temporal_reference`. Every `question` explicitly states both a specific spatial and temporal frame of reference extracted from its source paper, paired with structured `spatial_reference` and `temporal_reference` fields.
 
 `load_eoqa_dataset()` maps each entry directly into a `BenchmarkQuestion`:
 - Reads top-level **`question`** as `BenchmarkQuestion.question` and top-level **`answer`** (or `reference_answer` for custom JSON inputs) as `BenchmarkQuestion.reference_answer`.
@@ -178,7 +178,7 @@ Inspecting the repository's `data/eoqa_benchmark.json` via `eobench dataset insp
 | **`eve_jan2026` Split** | **2,293** items across 3 core domains: `water` (1,907), `landslides` (222), `wildfires` (164) |
 | **`websearch` (OOD) Split** | **2,500** items across 26 EO domains (24 out-of-distribution domains plus `wildfires` [104] and `landslides` [96], giving **27 unique EO domains** overall) |
 | **27 EO Domains** | `water`, `landslides`, `wildfires`, `cryosphere`, `volcanology`, `earthquakes`, `forests`, `agriculture`, `coastal`, `air quality`, `urban heat`, `groundwater`, `wetlands`, `greenhouse gases`, `oceanography`, `permafrost`, `snow cover`, `urban growth`, `mining`, `soil`, `drought`, `atmosphere`, `biodiversity`, `floods`, `sea ice`, `solar energy`, `rangelands` |
-| **Heuristic Archetypes** | `eo_computable` (2,962), `literature_lookup` (1,216), `cross_sensor_synthesis` (300), `conceptual_methodology` (220), `near_realtime_monitoring` (95) |
+| **Heuristic Archetypes** | `eo_computable` (2,969), `literature_lookup` (1,209), `cross_sensor_synthesis` (312), `conceptual_methodology` (208), `near_realtime_monitoring` (95) |
 
 #### Counts by `domain` and `source_collection`
 

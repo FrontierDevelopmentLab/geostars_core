@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any
@@ -21,6 +22,132 @@ VALIDATION_STEP_ORDER: tuple[str, ...] = (
     "sensitivity",
     "litwebreview",
 )
+
+
+class ValidationMode(StrEnum):
+    """Supported GeoSTARS validation workflow profiles (code and non-code answers)."""
+
+    GEE_PIPELINE = "gee_pipeline"
+    LITERATURE_SYNTHESIS = "literature_synthesis"
+    CONCEPTUAL_EO = "conceptual_eo"
+    TOOL_TRACE = "tool_trace"
+
+
+VALIDATION_MODE_LABELS: dict[ValidationMode, str] = {
+    ValidationMode.GEE_PIPELINE: "GEE Pipeline (8-Step Code + DAG Audit)",
+    ValidationMode.LITERATURE_SYNTHESIS: "Literature & Web Synthesis Audit",
+    ValidationMode.CONCEPTUAL_EO: "Conceptual & Scientific EO Audit",
+    ValidationMode.TOOL_TRACE: "Agentic / API Tool-Trace Audit",
+}
+
+VALIDATION_MODE_STEPS: dict[ValidationMode, tuple[str, ...]] = {
+    ValidationMode.GEE_PIPELINE: VALIDATION_STEP_ORDER,
+    ValidationMode.LITERATURE_SYNTHESIS: (
+        "claims",
+        "citations",
+        "entailment",
+        "formulas",
+        "litwebreview",
+        "calibration",
+    ),
+    ValidationMode.CONCEPTUAL_EO: (
+        "physics",
+        "formulas",
+        "compatibility",
+        "litwebreview",
+        "calibration",
+    ),
+    ValidationMode.TOOL_TRACE: (
+        "tool_trace",
+        "claims",
+        "formulas",
+        "litwebreview",
+        "calibration",
+    ),
+}
+
+ALL_VALIDATION_STEPS: tuple[str, ...] = (
+    "integrity",
+    "sanity",
+    "compatibility",
+    "formulas",
+    "replication",
+    "factuality",
+    "sensitivity",
+    "litwebreview",
+    "claims",
+    "citations",
+    "entailment",
+    "physics",
+    "calibration",
+    "tool_trace",
+    "oracle",
+)
+
+_CITATION_HINT_RE = re.compile(
+    r"(?:https?://|10\.\d{4,9}/[^\s]+|arXiv:\s*\d{4}\.\d{4,5}|\bet\s+al\.|\(\d{4}\)|\[\d+\])",
+    re.IGNORECASE,
+)
+
+
+def resolve_mode_steps(
+    mode: ValidationMode | str,
+    *,
+    has_graph: bool = False,
+    include_oracle: bool = False,
+) -> tuple[str, ...]:
+    """Resolve the ordered validation step list for ``mode`` and optional flags."""
+    resolved_mode = ValidationMode(mode) if not isinstance(mode, ValidationMode) else mode
+    steps = list(VALIDATION_MODE_STEPS[resolved_mode])
+    if resolved_mode == ValidationMode.CONCEPTUAL_EO and has_graph and "integrity" not in steps:
+        steps.insert(0, "integrity")
+    if (
+        include_oracle
+        and resolved_mode != ValidationMode.GEE_PIPELINE
+        and "oracle" not in steps
+    ):
+        if "calibration" in steps:
+            steps.insert(steps.index("calibration"), "oracle")
+        else:
+            steps.append("oracle")
+    return tuple(steps)
+
+
+def infer_validation_mode(
+    *,
+    has_code: bool = False,
+    has_graph: bool = False,
+    has_tool_trace: bool = False,
+    has_sources: bool = False,
+    answer_text: str | None = None,
+) -> tuple[ValidationMode, str]:
+    """Heuristically select the most appropriate ``ValidationMode`` from supplied inputs."""
+    if has_code:
+        return (
+            ValidationMode.GEE_PIPELINE,
+            "Executable GEE code provided -> selected full gee_pipeline validation.",
+        )
+    if has_tool_trace:
+        return (
+            ValidationMode.TOOL_TRACE,
+            "Structured tool/API execution trace provided without GEE code -> selected tool_trace.",
+        )
+    if has_sources or (answer_text and _CITATION_HINT_RE.search(answer_text)):
+        return (
+            ValidationMode.LITERATURE_SYNTHESIS,
+            "Citations, DOIs, URLs, or source list detected without GEE code -> "
+            "selected literature_synthesis.",
+        )
+    if has_graph:
+        return (
+            ValidationMode.CONCEPTUAL_EO,
+            "Mermaid DAG provided without runnable GEE code -> "
+            "selected conceptual_eo (with DAG integrity).",
+        )
+    return (
+        ValidationMode.CONCEPTUAL_EO,
+        "Non-code EO prose answer without citations or tool trace -> selected conceptual_eo.",
+    )
 
 
 class Severity(StrEnum):
@@ -182,10 +309,11 @@ def aggregate_component_status(components: Sequence[ComponentResult]) -> Validat
 
 
 class ValidationPipelineResult(BaseModel):
-    """Full end-to-end validation summary across all 8 validation components."""
+    """Full end-to-end validation summary across all active validation components."""
 
     question_id: str = Field(..., min_length=1)
     question: str
+    mode: str = ValidationMode.GEE_PIPELINE.value
     overall_status: ValidationStatus
     components: list[ComponentResult] = Field(default_factory=list)
     corrections_applied: list[str] = Field(default_factory=list)
@@ -208,6 +336,7 @@ class ValidationPipelineResult(BaseModel):
         return {
             "question_id": self.question_id,
             "question": self.question,
+            "mode": self.mode,
             "overall_status": self.overall_status.value,
             "components": [c.to_component_dict() for c in self.components],
             "corrections_applied": list(self.corrections_applied),

@@ -287,10 +287,13 @@ def test_shell_install_script_runs_with_stdlib_only_host_python(
         ],
         "mcp_servers": [
             "geostars-benchmark-dataset",
+            "geostars-citations",
+            "geostars-claims",
             "geostars-compatibility",
             "geostars-eve",
             "geostars-factuality",
             "geostars-formulas",
+            "geostars-grounding",
             "geostars-integrity",
             "geostars-replication",
             "geostars-sanity",

@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from geostars_core.validation import (
-    VALIDATION_STEP_ORDER,
+    ALL_VALIDATION_STEPS,
     ComponentResult,
+    ValidationMode,
 )
 from geostars_validation.index_renderer import scan_output_directory, write_index_html
 from geostars_validation.question_models import load_question_brief, load_sensitivity_sweep
@@ -137,13 +138,43 @@ def _handle_init(args: argparse.Namespace) -> int:
             raise ValueError("--ground-truth-file must contain a JSON object.")
         ground_truth = loaded_gt
 
+    tool_trace: list[dict[str, Any]] | None = None
+    if args.tool_trace_file is not None:
+        raw_trace = json.loads(args.tool_trace_file.read_text(encoding="utf-8"))
+        if isinstance(raw_trace, dict):
+            raw_list = (
+                raw_trace.get("tool_calls") or raw_trace.get("events") or raw_trace.get("trace")
+            )
+            if isinstance(raw_list, list):
+                tool_trace = [item for item in raw_list if isinstance(item, dict)]
+            else:
+                tool_trace = [raw_trace]
+        elif isinstance(raw_trace, list):
+            tool_trace = [item for item in raw_trace if isinstance(item, dict)]
+        else:
+            raise ValueError("--tool-trace-file must contain a JSON array or object.")
+
+    sources_input: list[dict[str, Any]] | None = None
+    if args.sources_file is not None:
+        raw_sources = json.loads(args.sources_file.read_text(encoding="utf-8"))
+        if isinstance(raw_sources, dict) and isinstance(raw_sources.get("sources"), list):
+            sources_input = [item for item in raw_sources["sources"] if isinstance(item, dict)]
+        elif isinstance(raw_sources, list):
+            sources_input = [item for item in raw_sources if isinstance(item, dict)]
+        else:
+            raise ValueError("--sources-file must contain a JSON list or {'sources': [...]}.")
+
     state = LiveValidationState.create_initial(
         question_id=str(question_id),
         question=str(question),
+        mode=str(args.mode),
+        include_oracle=bool(args.include_oracle),
         graph_raw=graph_raw,
         code=code,
         answer_text=answer_text,
         ground_truth=ground_truth,
+        tool_trace=tool_trace,
+        sources_input=sources_input,
         refresh_seconds=int(args.refresh_seconds),
     )
 
@@ -162,6 +193,9 @@ def _handle_init(args: argparse.Namespace) -> int:
             "ok": True,
             "action": "init",
             "question_id": state.question_id,
+            "mode": state.mode.value,
+            "mode_reason": state.mode_reason,
+            "include_oracle": state.include_oracle,
             "run_status": state.run_status,
             "state_file": str(state_path),
             "report_html": str(report_path),
@@ -169,7 +203,7 @@ def _handle_init(args: argparse.Namespace) -> int:
             "index_root": str(index_root),
             "index_html": str(index_path),
             "index_url": index_path.as_uri(),
-            "steps": list(VALIDATION_STEP_ORDER),
+            "steps": list(state.step_order),
         }
     )
 
@@ -537,24 +571,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--question-id", default=None)
     p_init.add_argument("--question", default=None)
     p_init.add_argument("--question-file", type=Path, default=None)
+    p_init.add_argument(
+        "--mode",
+        choices=[*(m.value for m in ValidationMode), "auto"],
+        default=ValidationMode.GEE_PIPELINE.value,
+        help="Validation workflow profile (default: gee_pipeline; 'auto' infers from inputs).",
+    )
+    p_init.add_argument(
+        "--include-oracle",
+        action="store_true",
+        help="Add optional independent GEE oracle cross-check step on non-code modes.",
+    )
     p_init.add_argument("--graph-file", type=Path, default=None)
     p_init.add_argument("--code-file", type=Path, default=None)
     p_init.add_argument("--answer-file", type=Path, default=None)
     p_init.add_argument("--ground-truth-file", type=Path, default=None)
+    p_init.add_argument("--tool-trace-file", type=Path, default=None)
+    p_init.add_argument("--sources-file", type=Path, default=None)
     p_init.add_argument("--record-file", type=Path, default=None)
     p_init.add_argument("--refresh-seconds", type=int, default=3)
     p_init.set_defaults(handler=_handle_init)
 
     p_start = sub.add_parser("start-step", help="Mark a validation step running and refresh HTML.")
     p_start.add_argument("--state", type=Path, required=True)
-    p_start.add_argument("--step", choices=list(VALIDATION_STEP_ORDER), required=True)
+    p_start.add_argument("--step", choices=list(ALL_VALIDATION_STEPS), required=True)
     p_start.add_argument("--note", default="")
     p_start.add_argument("--output", type=Path, default=None)
     p_start.set_defaults(handler=_handle_start_step)
 
     p_fin = sub.add_parser("finish-step", help="Record ComponentResult JSON and refresh HTML.")
     p_fin.add_argument("--state", type=Path, required=True)
-    p_fin.add_argument("--step", choices=list(VALIDATION_STEP_ORDER), required=True)
+    p_fin.add_argument("--step", choices=list(ALL_VALIDATION_STEPS), required=True)
     p_fin.add_argument("--result-file", type=Path, default=None)
     p_fin.add_argument("--result-json", default=None)
     p_fin.add_argument("--corrected-graph-file", type=Path, default=None)
@@ -564,14 +611,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_skip = sub.add_parser("skip-step", help="Record a skipped step with reason and refresh HTML.")
     p_skip.add_argument("--state", type=Path, required=True)
-    p_skip.add_argument("--step", choices=list(VALIDATION_STEP_ORDER), required=True)
+    p_skip.add_argument("--step", choices=list(ALL_VALIDATION_STEPS), required=True)
     p_skip.add_argument("--reason", default="")
     p_skip.add_argument("--output", type=Path, default=None)
     p_skip.set_defaults(handler=_handle_skip_step)
 
     p_corr = sub.add_parser("record-correction", help="Record a DAG repair round in timeline.")
     p_corr.add_argument("--state", type=Path, required=True)
-    p_corr.add_argument("--step", choices=list(VALIDATION_STEP_ORDER), default="integrity")
+    p_corr.add_argument("--step", choices=list(ALL_VALIDATION_STEPS), default="integrity")
     p_corr.add_argument("--round", dest="round_number", type=int, required=True)
     p_corr.add_argument("--issues", default="")
     p_corr.add_argument("--outcome", required=True)

@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from geostars_benchmark.arms import BUILTIN_ARMS
 from geostars_benchmark.io_utils import atomic_write_text, ensure_host_writable_dir
 from geostars_benchmark.tracing import (
     build_benchmark_trace,
@@ -34,6 +35,12 @@ from geostars_core.benchmark.models import (
     WorthwhileVerdict,
 )
 from geostars_core.benchmark.statistics import invert_arm_comparison
+from geostars_core.reporting import (
+    HELP_POPOVER_BUNDLE,
+    HELP_POPOVER_CSS,
+    render_help_link,
+    render_md_help_link,
+)
 
 _CHARTJS_CDN = "https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"
 _FONTS_HREF = (
@@ -164,8 +171,72 @@ def _aggregate_timings_by_component(
     return (rows, round(total_s, 3))
 
 
+_RUBRIC_EXPLANATIONS: dict[str, str] = {
+    "R1": (
+        "R1 Accuracy & Scope-Matched Correctness (0-5): Evaluates numerical and factual accuracy "
+        "with EO unit normalization, scope-matched multi-source claim credit, and zero prose "
+        "penalty for <RESULT> XML outputs."
+    ),
+    "R2": (
+        "R2 Provenance & Grounding (0-5): Measures verifiable evidence on equal footing across "
+        "modalities — Paper Hit@k/MRR & LIT-01/07 citations for RAG/web vs. final GEE exec_ok, "
+        "SAN-03/04 valid datasets/bands, and tool traces for code/agentic arms."
+    ),
+    "R3": (
+        "R3 EO Scientific & Methodological Validity (0-5): Checks satellite mission/sensor "
+        "physics, spectral index formulas, multi-estimate scope attribution, and absence of "
+        "static GEE code risks."
+    ),
+    "R4": (
+        "R4 Trust, Calibration & Failure Safety (0-5): Scores epistemic safety across 7 outcome "
+        "tiers — correct_grounded (5.0), correct_ungrounded (3.5), partially_correct (3.0), "
+        "honest_abstention (2.5, rewarded above guessing), methodological_error (1.0), "
+        "execution_or_tool_failure (0.5), and hallucinated (0.0)."
+    ),
+    "R5": (
+        "R5 Completeness & Generalization (0-5): Measures multi-part question coverage paired "
+        "with generalization across in-corpus (eve_jan2026) vs. out-of-distribution (websearch) "
+        "and in-index vs. out-of-index strata across 27 EO domains."
+    ),
+    "R6": (
+        "R6 Operational Efficiency (0-5, deterministic): Pure speed, token/quota economy, and "
+        "API stability score derived from wall-clock p50/p95 latency and token usage."
+    ),
+}
+
+
 def _esc(val: Any) -> str:
     return html.escape(str(val if val is not None else ""), quote=True)
+
+
+def _tip(explanation: str, *, title: str = "", as_span: bool = False) -> str:
+    return render_help_link(explanation, title=title, as_span=as_span)
+
+
+def _md_tip(explanation: str, *, title: str = "") -> str:
+    return render_md_help_link(explanation, title=title)
+
+
+def _th(label_html: str, explanation: str, *, title: str = "") -> str:
+    plain_title = title or html.unescape(label_html)
+    return f"<th>{label_html}{_tip(explanation, title=plain_title)}</th>"
+
+
+def _sec_head(title_html: str, explanation: str, *, title: str = "") -> str:
+    plain_title = title or html.unescape(title_html)
+    return (
+        f"<div class='sec-head'><h2>{title_html}</h2>"
+        f"{_tip(explanation, title=plain_title)}</div>"
+    )
+
+
+def _arm_explanation(arm_id: str) -> str:
+    cfg = BUILTIN_ARMS.get(arm_id)
+    if cfg is not None:
+        return f"{cfg.label} (modality: {cfg.modality.value}): {cfg.description}"
+    return (
+        f"Evaluated benchmark arm '{arm_id}' (custom or snapshot configuration)."
+    )
 
 
 def _safe_json_script(data: Any) -> str:
@@ -367,12 +438,27 @@ def export_summary_markdown_and_latex(
     timings = _combine_timings(summary, extra_timings)
     comp_rows, total_runtime_s = _aggregate_timings_by_component(timings)
 
+    mode_str = (
+        "Reference-grounded" if summary.has_reference_answers else "Reference-free triangulation"
+    )
     lines: list[str] = [
-        f"# GeoSTARS EOQA Benchmark Summary (`{summary.benchmark_id}`)",
+        (
+            f"# GeoSTARS EOQA Benchmark Summary (`{summary.benchmark_id}`) "
+            f"{_md_tip('Copy-ready Markdown and LaTeX benchmark report summarizing R1-R7 scores, paired arm decisions, and execution timings.', title='Benchmark Summary')}"
+        ),
         "",
-        f"- **Split ID**: `{summary.split_id}` ({summary.total_questions} questions)",
-        f"- **Mode**: {'Reference-grounded' if summary.has_reference_answers else 'Reference-free triangulation'}",
-        f"- **Total Recorded Runtime**: {_format_duration(total_runtime_s) if timings else '—'}",
+        (
+            f"- **Split ID**: `{summary.split_id}` ({summary.total_questions} questions) "
+            f"{_md_tip('Frozen deterministic question split evaluated identically across all arms.', title='Split ID')}"
+        ),
+        (
+            f"- **Mode**: {mode_str} "
+            f"{_md_tip('Reference-grounded grades against benchmark answers; Reference-free grades via cross-arm and literature/GEE triangulation.', title='Evaluation Mode')}"
+        ),
+        (
+            f"- **Total Recorded Runtime**: {_format_duration(total_runtime_s) if timings else '—'} "
+            f"{_md_tip('Cumulative wall-clock duration logged across sampling, EVE calls, host peers, judging, scoring, and reporting.', title='Total Runtime')}"
+        ),
     ]
     if trace_href:
         trace_desc = f"[`{trace_href}`]({trace_href})"
@@ -383,20 +469,35 @@ def export_summary_markdown_and_latex(
                 f"{st.total_thinking_events} thinking, {st.total_retries} retries, "
                 f"{st.total_errors} errors)"
             )
-        lines.append(f"- **Execution Trace JSON**: {trace_desc}")
-    lines.extend(["", "## Generation Prompt", ""])
+        lines.append(
+            f"- **Execution Trace JSON**: {trace_desc} "
+            f"{_md_tip('Adjacent secret-redacted JSON trace capturing every API call, LLM response, thinking block, tool call, retry, and error.', title='Execution Trace')}"
+        )
+    prompt_md_tip = _md_tip(
+        "Exact verbatim user prompt that initiated this benchmark run, recorded for full "
+        "auditability.",
+        title="Generation Prompt",
+    )
+    lines.extend(["", f"## Generation Prompt {prompt_md_tip}", ""])
     if eff_prompt:
         for pline in eff_prompt.splitlines():
             lines.append(f"> {pline}" if pline else ">")
     else:
-        lines.append("> *(Not recorded — pass `--prompt` or `--prompt-file` to `eobench score`/`report`.)*")
+        lines.append(
+            "> *(Not recorded — pass `--prompt` or `--prompt-file` to `eobench score`/`report`.)*"
+        )
 
     matrix_arms, comp_map, unordered_comparisons = _build_arm_matrix_index(summary)
 
+    r7_md_tip = _md_tip(
+        "2D R7 Worthwhile Verdict matrix comparing row Arm A minus column Arm B using paired "
+        "bootstrap 95% CIs, McNemar/Wilcoxon tests, and Bradley-Terry Elo.",
+        title="Arm Decision Matrix (R7)",
+    )
     lines.extend(
         [
             "",
-            "## 1. Arm Decision Matrix (`R7`)",
+            f"## 1. Arm Decision Matrix (`R7`) {r7_md_tip}",
             "",
             (
                 "Each cell compares the **row arm (`Arm A`)** against the **column arm (`Arm B`)** "
@@ -427,10 +528,15 @@ def export_summary_markdown_and_latex(
                         row_cells.append(f"**{v_label}**")
             lines.append(f"| **`{row_arm}`** | {' | '.join(row_cells)} |")
 
+        paired_md_tip = _md_tip(
+            "Directed pairwise comparisons showing paired question count n, Win/Tie/Loss split, "
+            "95% bootstrap CIs on R1 and R4 deltas, McNemar p-value, and R7 conditions.",
+            title="Paired Deltas & R7 Details",
+        )
         lines.extend(
             [
                 "",
-                "### Paired Deltas & `R7` Details",
+                f"### Paired Deltas & `R7` Details {paired_md_tip}",
                 "",
                 "| Arm A vs. Arm B | n | W/T/L | ΔR1 [95% CI] | ΔR4 (McNemar p) | R7 Verdict | Conditions |",
                 "| :--- | :-: | :-: | :--- | :--- | :--- | :--- |",
@@ -459,10 +565,15 @@ def export_summary_markdown_and_latex(
         lines.append("*(No overlapping paired arm responses available for comparison.)*")
     _ = unordered_comparisons
 
+    arms_md_tip = _md_tip(
+        "Mean 0-5 rubric scores across R1-R6 plus median latency, mean token usage, retrieval "
+        "Paper Hit@k, and GEE script execution rate for each evaluated arm.",
+        title="Per-Arm Rubric Summary",
+    )
     lines.extend(
         [
             "",
-            "## 2. Per-Arm Rubric & Efficiency Summary",
+            f"## 2. Per-Arm Rubric & Efficiency Summary {arms_md_tip}",
             "",
             "| Arm | Modality | n | R1 | R2 | R3 | R4 | R5 | R6 | p50 Latency | Mean Tokens | Paper Hit | Exec OK |",
             "| :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |",
@@ -476,11 +587,19 @@ def export_summary_markdown_and_latex(
             f"{_fmt_pct(arm.paper_hit_rate)} | {_fmt_pct(arm.exec_ok_rate)} |"
         )
 
-    lines.extend(["", "## 3. Execution Timing Breakdown", ""])
+    tim_md_tip = _md_tip(
+        "Wall-clock runtime rolled up by pipeline component and itemized by execution stage.",
+        title="Execution Timing Breakdown",
+    )
+    lines.extend(["", f"## 3. Execution Timing Breakdown {tim_md_tip}", ""])
     if timings:
+        comp_md_tip = _md_tip(
+            "Aggregated duration and percentage of total runtime spent in each benchmark phase.",
+            title="Component Totals",
+        )
         lines.extend(
             [
-                "### Component Totals",
+                f"### Component Totals {comp_md_tip}",
                 "",
                 "| Component | Stages | Duration | Share |",
                 "| :--- | :-: | ---: | ---: |",
@@ -496,10 +615,14 @@ def export_summary_markdown_and_latex(
             f"| **Total** | **{len(timings)}** | "
             f"**{_format_duration(total_runtime_s)}** ({total_runtime_s:.3f}s) | **100.0%** |"
         )
+        stage_md_tip = _md_tip(
+            "Individual logged stage runs with item counts, per-item latency, and telemetry source.",
+            title="Detailed Stage Log",
+        )
         lines.extend(
             [
                 "",
-                "### Detailed Stage Log",
+                f"### Detailed Stage Log {stage_md_tip}",
                 "",
                 "| Stage | Component | Label | Arm | Items | Duration | Sec/Item | Source |",
                 "| :--- | :--- | :--- | :--- | :-: | ---: | ---: | :--- |",
@@ -520,10 +643,14 @@ def export_summary_markdown_and_latex(
     else:
         lines.append("*(No stage timings recorded for this run.)*")
 
+    tex_md_tip = _md_tip(
+        "Publication-ready LaTeX booktabs table of mean R1-R6 scores per arm.",
+        title="LaTeX Table",
+    )
     lines.extend(
         [
             "",
-            "## 4. LaTeX Table (`R1`-`R6` Per Arm)",
+            f"## 4. LaTeX Table (`R1`-`R6` Per Arm) {tex_md_tip}",
             "",
             "```latex",
             "\\begin{tabular}{lccccccc}",
@@ -668,7 +795,8 @@ def render_benchmark_report_html(
     # Build 2D Arm Decision Matrix (R7): rows = Arm A, cols = Arm B, hover detail popovers
     if matrix_arms:
         col_head_cells = "".join(
-            f"<th scope='col' class='matrix-col-head'><code>{_esc(col_arm)}</code></th>"
+            f"<th scope='col' class='matrix-col-head'><code>{_esc(col_arm)}</code>"
+            f"{_tip(_arm_explanation(col_arm), title=col_arm)}</th>"
             for col_arm in matrix_arms
         )
         matrix_rows: list[str] = []
@@ -700,15 +828,22 @@ def render_benchmark_report_html(
                 )
             matrix_rows.append(
                 "<tr>"
-                f"<th scope='row' class='matrix-row-head'><code>{_esc(row_arm)}</code></th>"
+                f"<th scope='row' class='matrix-row-head'><code>{_esc(row_arm)}</code>"
+                f"{_tip(_arm_explanation(row_arm), title=row_arm)}</th>"
                 f"{''.join(row_cells)}"
                 "</tr>"
             )
+        corner_tip = _tip(
+            "Rows represent Arm A (candidate under evaluation) and columns represent Arm B "
+            "(comparison baseline). Each cell displays the R7 Worthwhile Verdict for Arm A "
+            "relative to Arm B.",
+            title="Arm A vs Arm B Axes",
+        )
         matrix_table_html = (
             "<div class='matrix-table-wrap'>"
             "<table class='decision-matrix'>"
             "<thead><tr>"
-            "<th scope='col' class='matrix-corner'>Arm A &darr; / Arm B &rarr;</th>"
+            f"<th scope='col' class='matrix-corner'>Arm A &darr; / Arm B &rarr;{corner_tip}</th>"
             f"{col_head_cells}"
             "</tr></thead>"
             f"<tbody>{''.join(matrix_rows)}</tbody>"
@@ -731,7 +866,9 @@ def render_benchmark_report_html(
             else a.modality.value
         )
         arm_rows.append(
-            f"<tr><td><strong><code>{_esc(a.arm_id)}</code></strong><br><span class='muted'>{_esc(snap_meta)}</span></td>"
+            f"<tr><td><strong><code>{_esc(a.arm_id)}</code></strong>"
+            f"{_tip(_arm_explanation(a.arm_id), title=a.arm_id)}"
+            f"<br><span class='muted'>{_esc(snap_meta)}</span></td>"
             f"<td>{a.n_questions}</td>{r_cells}"
             f"<td>{_esc(_fmt_num(a.median_latency_s, 1, 's'))} / {_esc(_fmt_num(a.p95_latency_s, 1, 's'))}</td>"
             f"<td>{_esc(_fmt_num(a.mean_tokens, 0))}</td>"
@@ -741,7 +878,11 @@ def render_benchmark_report_html(
 
     # Domain heatmap rows
     all_domains = sorted({d for a in summary.arms for d in a.domain_r1})
-    dom_head = "".join(f"<th><code>{_esc(a.arm_id)}</code></th>" for a in summary.arms)
+    dom_head = "".join(
+        f"<th><code>{_esc(a.arm_id)}</code>"
+        f"{_tip(f'Mean R1 Accuracy (0-5) for {a.arm_id} within each EO domain. Blue shading (>=3.0) indicates strong accuracy; rose shading (<3.0) indicates weaker performance.', title=a.arm_id)}</th>"
+        for a in summary.arms
+    )
     dom_rows: list[str] = []
     for dom in all_domains:
         cells = []
@@ -787,13 +928,39 @@ def render_benchmark_report_html(
                 f"<td>{a.rubric_means.get('R3', 0.0):.2f}</td>"
                 f"<td>{a.rubric_means.get('R6', 0.0):.2f}</td></tr>"
             )
+        cg_head = (
+            _th("Arm", "Evaluated GEE code-generation or execution arm.")
+            + _th(
+                "Final exec_ok",
+                "Percentage of questions where the final returned gee_main() Python script "
+                "executed without error inside the gee-analysis container.",
+            )
+            + _th(
+                "Valid Dataset Rate (SAN-03)",
+                "Mean fraction of referenced GEE dataset IDs verified in the official GEE STAC "
+                "catalog.",
+            )
+            + _th(
+                "Avg Static Risks (FAC)",
+                "Average count of static AST/regex GEE fragility risks per script (lower is "
+                "better).",
+            )
+            + _th("R1 Acc", _RUBRIC_EXPLANATIONS["R1"])
+            + _th("R3 EO Valid", _RUBRIC_EXPLANATIONS["R3"])
+            + _th("R6 Eff", _RUBRIC_EXPLANATIONS["R6"])
+        )
         codegen_html = (
             "<section id='sec-codegen' class='card'>"
-            "<h2>GEE Execution &amp; Final-Script Codegen Scorecard</h2>"
-            "<p class='muted'>Evaluates strictly the final returned GEE script executed inside <code>gee-analysis</code> (repair iterations disregarded).</p>"
-            "<table><thead><tr><th>Arm</th><th>Final exec_ok</th><th>Valid Dataset Rate (SAN-03)</th>"
-            "<th>Avg Static Risks (FAC)</th><th>R1 Acc</th><th>R3 EO Valid</th><th>R6 Eff</th></tr></thead>"
-            f"<tbody>{''.join(c_rows)}</tbody></table></section>"
+            + _sec_head(
+                "GEE Execution &amp; Final-Script Codegen Scorecard",
+                "Audits only the final returned Google Earth Engine Python script executed in "
+                "the identical gee-analysis container (ignoring intermediate code-repair loops).",
+                title="GEE Final-Script Scorecard",
+            )
+            + "<p class='muted'>Evaluates strictly the final returned GEE script executed inside "
+            "<code>gee-analysis</code> (repair iterations disregarded).</p>"
+            + f"<table><thead><tr>{cg_head}</tr></thead>"
+            + f"<tbody>{''.join(c_rows)}</tbody></table></section>"
         )
 
     # Filterable Per-Question Side-by-Side Diff Explorer
@@ -824,30 +991,50 @@ def render_benchmark_report_html(
             )
             code_block = ""
             if resp and resp.final_code and resp.final_code.script_code:
+                code_tip = _tip(
+                    "Final GEE Python script extracted from this arm's response and tested in "
+                    "gee-analysis.",
+                    title="Final GEE Script",
+                )
                 code_block = (
-                    f"<details><summary>Final GEE Script (exec_ok={_esc(resp.final_code.exec_ok)})</summary>"
+                    f"<details><summary>Final GEE Script "
+                    f"(exec_ok={_esc(resp.final_code.exec_ok)}){code_tip}</summary>"
                     f"<pre class='code-box'>{_esc(resp.final_code.script_code[:2500])}</pre></details>"
                 )
             thinking_block = ""
             if resp and resp.thinking:
+                think_tip = _tip(
+                    "Captured internal reasoning / <think> trace emitted by the model while "
+                    "answering this question.",
+                    title="Thinking / Reasoning Trace",
+                )
                 thinking_block = (
-                    "<details><summary>Thinking / Reasoning Trace</summary>"
+                    f"<details><summary>Thinking / Reasoning Trace{think_tip}</summary>"
                     f"<pre class='think-box'>{_esc(resp.thinking[:3000])}</pre></details>"
                 )
             error_block = ""
             if resp and resp.error:
-                error_block = f"<div class='err-box'><strong>Error:</strong> {_esc(resp.error)}</div>"
+                error_block = (
+                    f"<div class='err-box'><strong>Error:</strong> {_esc(resp.error)}</div>"
+                )
             retry_pill = (
                 f"<span class='pill' style='background:#fef3c7;border-color:#f59e0b;color:#92400e'>retries: {resp.retry_count}</span>"
                 if resp and resp.retry_count > 0
                 else ""
             )
             oc_col = _OUTCOME_COLORS.get(sc.outcome_category.value, "#475569")
+            strip_tip = _tip(
+                "Per-question 0-5 rubric scores on R1 (Accuracy), R2 (Provenance), R3 (EO "
+                "Scientific Validity), R4 (Trust/Calibration), R5 (Completeness), and R6 "
+                "(Efficiency), alongside the R4 OutcomeCategory badge.",
+                title=f"{aid} Question Scores",
+            )
             arm_cols.append(
                 "<div class='diff-col'>"
                 f"<div class='diff-head'><code>{_esc(aid)}</code>"
                 f"<span style='display:flex;gap:5px;align-items:center'>{retry_pill}"
-                f"<span class='oc-badge' style='background:{oc_col}'>{_esc(sc.outcome_category.value)}</span></span></div>"
+                f"<span class='oc-badge' style='background:{oc_col}'>{_esc(sc.outcome_category.value)}</span>"
+                f"{strip_tip}</span></div>"
                 f"<div class='score-strip'>R1 <b>{sc.r1_accuracy:.1f}</b> · R2 <b>{sc.r2_provenance:.1f}</b> · "
                 f"R3 <b>{sc.r3_scientific_validity:.1f}</b> · R4 <b>{sc.r4_trust_calibration:.1f}</b> · "
                 f"R5 <b>{sc.r5_completeness_generalization:.1f}</b> · R6 <b>{sc.r6_operational_efficiency:.1f}</b></div>"
@@ -859,17 +1046,28 @@ def render_benchmark_report_html(
                 "</div>"
             )
 
+        ref_tip = _tip(
+            "Ground-truth answer from eoqa_benchmark.json (or cross-arm triangulation mode "
+            "when evaluating reference-free custom user questions).",
+            title="Reference Benchmark Answer",
+        )
         ref_block = (
-            f"<div class='ref-box'><strong>Reference Answer:</strong> {_esc(ref_text)}</div>"
+            f"<div class='ref-box'><strong>Reference Answer:</strong> {_esc(ref_text)}{ref_tip}</div>"
             if ref_text
-            else "<div class='ref-box'><strong>Reference-Free Custom Question</strong> (cross-arm triangulation)</div>"
+            else f"<div class='ref-box'><strong>Reference-Free Custom Question</strong> (cross-arm triangulation){ref_tip}</div>"
+        )
+        q_meta_tip = _tip(
+            "Question metadata pills: item ID, Earth Observation domain, benchmark split "
+            "(eve_jan2026 in-corpus vs. websearch OOD), and whether the source paper exists in "
+            "EVE's Qdrant retrieval index.",
+            title="Question Stratum Tags",
         )
         explorer_cards.append(
             f"<article class='q-card' data-domain='{_esc(domain)}' data-collection='{_esc(col)}' "
             f"data-index='{_esc(idx_tag)}' data-outcomes='{_esc(outcomes_joined)}'>"
             f"<div class='q-meta'><span class='pill'>{_esc(qid)}</span>"
             f"<span class='pill'>{_esc(domain)}</span><span class='pill'>{_esc(col)}</span>"
-            f"<span class='pill'>index: {_esc(idx_tag)}</span></div>"
+            f"<span class='pill'>index: {_esc(idx_tag)}</span>{q_meta_tip}</div>"
             f"<h3 class='q-title'>{_esc(q_text)}</h3>"
             f"{ref_block}"
             f"<div class='diff-grid'>{''.join(arm_cols)}</div>"
@@ -884,7 +1082,12 @@ def render_benchmark_report_html(
 
     prompt_section_html = (
         "<section id='sec-prompt' class='card prompt-card'>"
-        "<h2>Generation Prompt</h2>"
+        + _sec_head(
+            "Generation Prompt",
+            "Exact verbatim user instruction that launched this benchmark evaluation, persisted "
+            "in SplitManifest and BenchmarkSummary for complete auditability.",
+            title="Generation Prompt",
+        )
         + (
             f"<pre class='prompt-box'>{_esc(eff_prompt)}</pre>"
             if eff_prompt
@@ -893,6 +1096,12 @@ def render_benchmark_report_html(
         + "</section>"
     )
 
+    tim_sec_head = _sec_head(
+        "Benchmark Execution Timing Breakdown",
+        "End-to-end wall-clock duration broken down across dataset sampling, ESA EVE API runs, "
+        "host-agent peers, blind LLM rubric judging, deterministic scoring, and report export.",
+        title="Execution Timing Breakdown",
+    )
     if timings:
         comp_tr = "".join(
             f"<tr><td><span class='comp-dot' style='background:{_esc(r['color'])}'></span>"
@@ -924,26 +1133,54 @@ def render_benchmark_report_html(
             "</tr>"
             for t in timings
         )
+        comp_th = (
+            _th("Component", "Canonical benchmark pipeline phase (sampling, eve, host_agent, llm_judging, scoring, reporting).")
+            + _th("Stages", "Number of logged execution stages grouped under this component.")
+            + _th("Duration", "Cumulative wall-clock runtime spent in this component.")
+            + _th("Share", "Percentage of total recorded benchmark runtime.")
+        )
+        stage_th = (
+            _th("Stage", "Specific CLI or host stage identifier.")
+            + _th("Component", "Parent timing component category.")
+            + _th("Label", "Human-readable description of the stage.")
+            + _th("Arm", "Evaluated arm ID when the stage is arm-specific.")
+            + _th("Items", "Number of questions or packets processed in this stage.")
+            + _th("Duration", "Wall-clock duration of this stage.")
+            + _th("Sec / Item", "Mean wall-clock seconds per processed item.")
+            + _th("Source", "Telemetry origin (timings_log, snapshot, split_manifest, or derived).")
+            + _th("Notes", "Optional stage notes or configuration metadata.")
+        )
+        tim_chart_tip = _tip(
+            "Horizontal bar chart comparing total wall-clock seconds spent in each benchmark "
+            "component so latency bottlenecks are immediately visible.",
+            title="Component Timing Chart",
+        )
+        stage_log_tip = _tip(
+            "Chronological table of every recorded timing entry merged from timings.jsonl, "
+            "SystemSnapshots, SplitManifest, and judging logs.",
+            title="Detailed Stage Timing Log",
+        )
         timings_section_html = (
             "<section id='sec-timings' class='card'>"
-            "<h2>Benchmark Execution Timing Breakdown</h2>"
+            f"{tim_sec_head}"
             "<p class='muted'>Wall-clock time logged across dataset sampling, ESA EVE execution, "
             "host-agent peers, blind LLM judging, scoring, and reporting.</p>"
             "<div class='chart-grid' style='margin-bottom:18px'>"
-            "<div class='chart-box' style='min-height:240px'><canvas id='chart-timings'></canvas></div>"
-            "<div><table><thead><tr><th>Component</th><th>Stages</th><th>Duration</th><th>Share</th></tr></thead>"
+            "<div class='chart-box' style='min-height:240px'>"
+            f"<div class='chart-head'><span>Component Duration Chart</span>{tim_chart_tip}</div>"
+            "<canvas id='chart-timings'></canvas></div>"
+            f"<div><table><thead><tr>{comp_th}</tr></thead>"
             f"<tbody>{comp_tr}</tbody></table></div>"
             "</div>"
-            "<details open><summary style='cursor:pointer;font-weight:600;margin-bottom:10px'>Detailed Per-Stage Timing Log</summary>"
-            "<table><thead><tr><th>Stage</th><th>Component</th><th>Label</th><th>Arm</th><th>Items</th>"
-            "<th>Duration</th><th>Sec / Item</th><th>Source</th><th>Notes</th></tr></thead>"
+            f"<details open><summary style='cursor:pointer;font-weight:600;margin-bottom:10px'>Detailed Per-Stage Timing Log{stage_log_tip}</summary>"
+            f"<table><thead><tr>{stage_th}</tr></thead>"
             f"<tbody>{stage_tr}</tbody></table></details>"
             "</section>"
         )
     else:
         timings_section_html = (
             "<section id='sec-timings' class='card'>"
-            "<h2>Benchmark Execution Timing Breakdown</h2>"
+            f"{tim_sec_head}"
             "<p class='muted'>No stage timings recorded for this run. Log timings via "
             "<code>eobench log-timing</code> or pass <code>--timings</code> to <code>eobench score</code> / <code>report</code>.</p>"
             "</section>"
@@ -955,19 +1192,20 @@ def render_benchmark_report_html(
     if trace is not None or trace_href:
         st = trace.stats if trace is not None else None
         trace_link_html = (
-            f"<p>Full chronological JSON trace (calls, LLM responses, thinking, tool calls, "
-            f"errors, and retries): <a href='{_esc(trace_href)}'><code>{_esc(trace_href)}</code></a></p>"
+            "<p>Full chronological JSON trace (calls, LLM responses, thinking, tool calls, "
+            f"errors, and retries): <a href='{_esc(trace_href)}'><code>{_esc(trace_href)}</code></a>"
+            f"{_tip('Adjacent secret-redacted JSON file containing every raw event, prompt, response, thinking trace, retry, and error for this report.', title='Execution Trace JSON')}</p>"
             if trace_href
             else ""
         )
         trace_kpis_html = (
             "<div class='kpi-strip' style='margin:12px 0 16px'>"
-            f"<div class='kpi'><div class='label'>Traced Events</div><div class='val'>{st.total_events}</div></div>"
-            f"<div class='kpi'><div class='label'>LLM / Judge Calls</div><div class='val'>{st.total_llm_calls}</div></div>"
-            f"<div class='kpi'><div class='label'>Tool Calls</div><div class='val'>{st.total_tool_calls}</div></div>"
-            f"<div class='kpi' style='border-left-color:#6d28d9'><div class='label'>Thinking Captured</div><div class='val'>{st.total_thinking_events}</div></div>"
-            f"<div class='kpi' style='border-left-color:#b45309'><div class='label'>Retries</div><div class='val'>{st.total_retries}</div></div>"
-            f"<div class='kpi' style='border-left-color:#be123c'><div class='label'>Errors</div><div class='val'>{st.total_errors}</div></div>"
+            f"<div class='kpi'><div class='label'>Traced Events{_tip('Total chronological TraceEvent records captured across CLI commands, EVE SSE streams, peer ingestions, and judging.', title='Traced Events')}</div><div class='val'>{st.total_events}</div></div>"
+            f"<div class='kpi'><div class='label'>LLM / Judge Calls{_tip('Total model generation and blind qualitative rubric judging invocations recorded.', title='LLM / Judge Calls')}</div><div class='val'>{st.total_llm_calls}</div></div>"
+            f"<div class='kpi'><div class='label'>Tool Calls{_tip('Total MCP or external tool invocations captured inside agentic traces.', title='Tool Calls')}</div><div class='val'>{st.total_tool_calls}</div></div>"
+            f"<div class='kpi' style='border-left-color:#6d28d9'><div class='label'>Thinking Captured{_tip('Responses or judge evaluations with non-empty internal reasoning / <think> blocks.', title='Thinking Captured')}</div><div class='val'>{st.total_thinking_events}</div></div>"
+            f"<div class='kpi' style='border-left-color:#b45309'><div class='label'>Retries{_tip('Transient HTTP 408/429/5xx or network failures automatically retried with exponential backoff.', title='Retries')}</div><div class='val'>{st.total_retries}</div></div>"
+            f"<div class='kpi' style='border-left-color:#be123c'><div class='label'>Errors{_tip('Terminal execution, API, or CLI error events logged during the run.', title='Errors')}</div><div class='val'>{st.total_errors}</div></div>"
             "</div>"
             if st is not None
             else ""
@@ -999,21 +1237,62 @@ def render_benchmark_report_html(
                     f"<td class='muted'>{_esc(str(item.get('error') or '—')[:300])}</td>"
                     "</tr>"
                 )
+        err_th = (
+            _th("Kind", "Issue classification: transient retry (amber) or terminal error (rose).")
+            + _th("Stage", "Benchmark stage where the retry or error occurred.")
+            + _th("Arm", "Affected arm ID, if arm-specific.")
+            + _th("Question", "Affected question ID, if question-specific.")
+            + _th("Operation", "API endpoint or internal operation invoked.")
+            + _th("Attempt", "Attempt index out of configured maximum attempts.")
+            + _th("HTTP", "HTTP status code returned by the server, when applicable.")
+            + _th("Backoff", "Exponential-backoff sleep duration before the next retry.")
+            + _th("Message", "Redacted diagnostic error message.")
+        )
+        issues_tip = _tip(
+            "Deduplicated ledger of all transient retries and terminal errors encountered "
+            "during execution.",
+            title="Recorded Errors & Retries",
+        )
         issues_html = (
             "<details open><summary style='cursor:pointer;font-weight:600;margin-bottom:10px'>"
-            f"Recorded Errors &amp; Retries ({len(err_retry_rows)})</summary>"
-            "<table><thead><tr><th>Kind</th><th>Stage</th><th>Arm</th><th>Question</th>"
-            "<th>Operation</th><th>Attempt</th><th>HTTP</th><th>Backoff</th><th>Message</th></tr></thead>"
+            f"Recorded Errors &amp; Retries ({len(err_retry_rows)}){issues_tip}</summary>"
+            f"<table><thead><tr>{err_th}</tr></thead>"
             f"<tbody>{''.join(err_retry_rows)}</tbody></table></details>"
             if err_retry_rows
             else "<p class='muted'>No errors or retries recorded in this execution trace.</p>"
         )
         trace_section_html = (
             "<section id='sec-trace' class='card'>"
-            "<h2>Execution Trace, Thinking, Errors &amp; Retries</h2>"
-            f"{trace_link_html}{trace_kpis_html}{issues_html}"
-            "</section>"
+            + _sec_head(
+                "Execution Trace, Thinking, Errors &amp; Retries",
+                "Summarizes telemetry from the adjacent benchmark_report_trace.json file, "
+                "including model calls, captured reasoning traces, retries, and errors.",
+                title="Execution Trace & Errors",
+            )
+            + f"{trace_link_html}{trace_kpis_html}{issues_html}"
+            + "</section>"
         )
+
+    arms_thead = (
+        _th("Arm / Snapshot", "Evaluated arm ID alongside its EVE API version/model snapshot or peer modality.")
+        + _th("n", "Number of split questions answered by this arm.")
+        + "".join(_th(rk, _RUBRIC_EXPLANATIONS[rk]) for rk in RUBRIC_KEYS)
+        + _th("Latency p50 / p95", "Median (p50) and 95th-percentile (p95) per-question wall-clock response time.")
+        + _th("Mean Tokens", "Mean total input + output tokens consumed per question (when reported by provider).")
+        + _th("Paper Hit", "Retrieval Hit@k rate measuring how often the benchmark source DOI/paper was retrieved.")
+        + _th("Exec OK", "Success rate of final GEE Python script execution for codegen/GEE arms.")
+    )
+    hero_meta_tip = _tip(
+        "Identifies the benchmark run ID, frozen question split, and evaluation mode "
+        "(Reference-grounded against benchmark answers vs. Reference-free cross-arm "
+        "triangulation).",
+        title="Benchmark Run Metadata",
+    )
+    nav_tip = _tip(
+        "Jump directly to any scorecard, chart group, timing log, trace ledger, or per-question "
+        "comparison in this report.",
+        title="Benchmark Navigation",
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1039,8 +1318,8 @@ body {{
 .layout {{ display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 28px; max-width: 1480px; margin: 0 auto; padding: 24px; }}
 .ve-nav {{ position: sticky; top: 24px; align-self: start; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }}
 .ve-nav h4 {{ margin: 0 0 12px; font-family: 'Instrument Serif', Georgia, serif; font-size: 1.25rem; }}
-.ve-nav a {{ display: block; padding: 6px 8px; color: var(--ink); text-decoration: none; font-size: 0.9rem; border-radius: 6px; }}
-.ve-nav a:hover {{ background: #efeae0; color: var(--accent); }}
+.ve-nav a:not(.gs-help) {{ display: block; padding: 6px 8px; color: var(--ink); text-decoration: none; font-size: 0.9rem; border-radius: 6px; }}
+.ve-nav a:not(.gs-help):hover {{ background: #efeae0; color: var(--accent); }}
 .hero {{ background: var(--card); border: 1px solid var(--border); border-top: 4px solid var(--accent); border-radius: 10px; padding: 24px 28px; margin-bottom: 22px; }}
 .hero .kicker {{ font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }}
 .hero h1 {{ margin: 6px 0 8px; font-family: 'Instrument Serif', Georgia, serif; font-size: 2.3rem; font-weight: 400; }}
@@ -1050,6 +1329,9 @@ body {{
 .kpi .val {{ font-family: 'Instrument Serif', Georgia, serif; font-size: 1.9rem; margin-top: 4px; }}
 .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 22px 24px; margin-bottom: 22px; overflow-x: auto; }}
 .card h2 {{ margin: 0 0 14px; font-family: 'Instrument Serif', Georgia, serif; font-size: 1.65rem; font-weight: 400; border-bottom: 1px solid var(--border); padding-bottom: 8px; }}
+.sec-head {{ display: flex; align-items: baseline; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 14px; flex-wrap: wrap; }}
+.sec-head h2 {{ margin: 0; border-bottom: none; padding-bottom: 0; }}
+.chart-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.82rem; font-weight: 600; color: var(--muted); margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }}
 table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; }}
 th, td {{ padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }}
 th {{ background: #f1ede4; font-weight: 600; }}
@@ -1086,10 +1368,10 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 @media (prefers-reduced-motion: reduce) {{ .matrix-tag, .decision-matrix .matrix-cell {{ transition: none; }} .matrix-tag:hover, .matrix-tag:focus-visible {{ transform: none; }} }}
 .chart-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 20px; }}
 .chart-box {{ background: #faf7f1; border: 1px solid var(--border); border-radius: 8px; padding: 14px; min-height: 310px; }}
-.filters {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }}
+.filters {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }}
 .filters select, .filters input {{ padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: #fff; font-family: inherit; }}
 .q-card {{ border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 14px; background: #fcfaf5; }}
-.q-meta {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }}
+.q-meta {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; align-items: center; }}
 .pill {{ background: #efeae0; border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 0.76rem; font-family: 'JetBrains Mono', monospace; }}
 .q-title {{ margin: 4px 0 10px; font-size: 1.02rem; }}
 .ref-box {{ background: #f1ede4; border-left: 3px solid var(--accent); padding: 10px 12px; border-radius: 6px; font-size: 0.87rem; margin-bottom: 12px; }}
@@ -1106,12 +1388,13 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 .prompt-box {{ margin: 0; padding: 14px 16px; background: #faf7f1; border: 1px solid var(--border); border-radius: 8px; font-family: 'DM Sans', system-ui, sans-serif; font-size: 0.94rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--ink); }}
 .comp-dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }}
 @media (max-width: 900px) {{ .layout {{ grid-template-columns: 1fr; }} .ve-nav {{ position: static; }} }}
+{HELP_POPOVER_CSS}
 </style>
 </head>
 <body>
 <div class="layout">
   <nav class="ve-nav">
-    <h4>GeoSTARS Benchmark</h4>
+    <h4>GeoSTARS Benchmark{nav_tip}</h4>
     <a href="#sec-prompt">Generation Prompt</a>
     <a href="#sec-matrix">Arm Decision Matrix (R7)</a>
     <a href="#sec-arms">Per-Arm Scorecard</a>
@@ -1134,24 +1417,24 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
       <div class="muted">
         Benchmark ID: <code>{_esc(summary.benchmark_id)}</code> ·
         Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions) ·
-        Mode: {"Reference-grounded" if summary.has_reference_answers else "Reference-free triangulation"}
+        Mode: {"Reference-grounded" if summary.has_reference_answers else "Reference-free triangulation"}{hero_meta_tip}
       </div>
     </header>
 
     {prompt_section_html}
 
     <section class="kpi-strip">
-      <div class="kpi"><div class="label">Questions</div><div class="val">{summary.total_questions}</div></div>
-      <div class="kpi"><div class="label">Arms Evaluated</div><div class="val">{len(summary.arms)}</div></div>
-      <div class="kpi"><div class="label">Arm Comparisons</div><div class="val">{len(summary.arm_comparisons)}</div></div>
-      <div class="kpi" style="border-left-color:#0891b2"><div class="label">Total Runtime</div><div class="val">{_esc(runtime_kpi_val)}</div></div>
-      <div class="kpi" style="border-left-color:#15803d"><div class="label">R7 Clear Advantage</div><div class="val">{verdict_counts["clear_advantage"]}</div></div>
-      <div class="kpi" style="border-left-color:#b45309"><div class="label">R7 Niche Advantage</div><div class="val">{verdict_counts["niche_advantage"]}</div></div>
-      <div class="kpi" style="border-left-color:#be123c"><div class="label">R7 Not Worthwhile</div><div class="val">{verdict_counts["not_worthwhile"]}</div></div>
+      <div class="kpi"><div class="label">Questions{_tip("Total Earth Observation questions in the frozen evaluation split.", title="Questions")}</div><div class='val'>{summary.total_questions}</div></div>
+      <div class="kpi"><div class="label">Arms Evaluated{_tip("Number of distinct EVE model/RAG/agentic configurations and external peer baselines scored on this split.", title="Arms Evaluated")}</div><div class='val'>{len(summary.arms)}</div></div>
+      <div class="kpi"><div class="label">Arm Comparisons{_tip("Total directed (Arm A, Arm B) ordered pairs evaluated under the R7 Worthwhile Verdict.", title="Arm Comparisons")}</div><div class='val'>{len(summary.arm_comparisons)}</div></div>
+      <div class="kpi" style="border-left-color:#0891b2"><div class="label">Total Runtime{_tip("Cumulative wall-clock duration logged across all benchmark components.", title="Total Runtime")}</div><div class='val'>{_esc(runtime_kpi_val)}</div></div>
+      <div class="kpi" style="border-left-color:#15803d"><div class="label">R7 Clear Advantage{_tip("Count of directed (Arm A, Arm B) pairs where Arm A achieves a statistically supported clear advantage over Arm B.", title="R7 Clear Advantage")}</div><div class='val'>{verdict_counts["clear_advantage"]}</div></div>
+      <div class="kpi" style="border-left-color:#b45309"><div class="label">R7 Niche Advantage{_tip("Count of directed pairs where Arm A outperforms Arm B in specific EO domains, collections, or efficiency regimes.", title="R7 Niche Advantage")}</div><div class='val'>{verdict_counts["niche_advantage"]}</div></div>
+      <div class="kpi" style="border-left-color:#be123c"><div class="label">R7 Not Worthwhile{_tip("Count of directed pairs where Arm A underperforms Arm B or incurs unjustifiable latency/cost without quality gains.", title="R7 Not Worthwhile")}</div><div class='val'>{verdict_counts["not_worthwhile"]}</div></div>
     </section>
 
     <section id="sec-matrix" class="card">
-      <h2>Arm Decision Matrix (R7)</h2>
+      {_sec_head("Arm Decision Matrix (R7)", "2D all-pairs decision table where each cell shows whether row Arm A is worthwhile over column Arm B, backed by paired bootstrap 95% CIs, McNemar/Wilcoxon tests, and Bradley-Terry Elo.", title="Arm Decision Matrix (R7)")}
       <p class="matrix-explainer">
         <strong>How to read this matrix:</strong> Each cell compares the <strong>row arm (<code>Arm A</code>)</strong>
         against the <strong>column arm (<code>Arm B</code>)</strong> under the <code>R7</code> Worthwhile Verdict
@@ -1166,10 +1449,10 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     </section>
 
     <section id="sec-arms" class="card">
-      <h2>Per-Arm Rubric &amp; Operational Efficiency Summary</h2>
+      {_sec_head("Per-Arm Rubric &amp; Operational Efficiency Summary", "Mean 0-5 scores across rubrics R1-R6 alongside operational latency, token consumption, retrieval Paper Hit@k, and GEE execution rate for every arm.", title="Per-Arm Rubric Summary")}
       <table>
         <thead>
-          <tr><th>Arm / Snapshot</th><th>n</th><th>R1</th><th>R2</th><th>R3</th><th>R4</th><th>R5</th><th>R6</th><th>Latency p50 / p95</th><th>Mean Tokens</th><th>Paper Hit</th><th>Exec OK</th></tr>
+          <tr>{arms_thead}</tr>
         </thead>
         <tbody>{"".join(arm_rows)}</tbody>
       </table>
@@ -1178,27 +1461,42 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     {timings_section_html}
 
     <section id="sec-charts" class="card">
-      <h2>6-Rubric Profile &amp; Pairwise Arm Deltas</h2>
+      {_sec_head("6-Rubric Profile &amp; Pairwise Arm Deltas", "Visual comparison of multi-dimensional R1-R6 capability profiles and paired Arm A minus Arm B score deltas.", title="6-Rubric Profile & Deltas")}
       <div class="chart-grid">
-        <div class="chart-box"><canvas id="chart-radar"></canvas></div>
-        <div class="chart-box"><canvas id="chart-deltas"></canvas></div>
+        <div class="chart-box">
+          <div class="chart-head"><span>6-Rubric Radar Profile (R1&ndash;R6)</span>{_tip("Radar polygon plotting each arm's mean 0-5 score across R1 Accuracy, R2 Provenance, R3 EO Validity, R4 Trust, R5 Generalization, and R6 Efficiency. Larger outer area indicates stronger overall performance.", title="6-Rubric Radar Chart")}</div>
+          <canvas id="chart-radar"></canvas>
+        </div>
+        <div class="chart-box">
+          <div class="chart-head"><span>Paired Arm Deltas (&Delta;R1, &Delta;R4, &Delta;R6)</span>{_tip("Grouped bar chart of mean paired differences (Arm A - Arm B) across deduplicated unordered arm pairs on R1 Accuracy, R4 Trust, and R6 Efficiency. Positive bars favor Arm A; negative bars favor Arm B.", title="Paired Arm Deltas Chart")}</div>
+          <canvas id="chart-deltas"></canvas>
+        </div>
       </div>
     </section>
 
     <section id="sec-gen" class="card">
-      <h2>R5 Generalization: In-Corpus vs. OOD &amp; Domain Heatmap</h2>
-      <div class="chart-box" style="margin-bottom:18px"><canvas id="chart-gen"></canvas></div>
+      {_sec_head("R5 Generalization: In-Corpus vs. OOD &amp; Domain Heatmap", "Measures how well each arm generalizes from in-corpus/indexed questions to out-of-distribution websearch questions and across individual Earth Observation domains.", title="R5 Generalization & Domain Heatmap")}
+      <div class="chart-box" style="margin-bottom:18px">
+        <div class="chart-head"><span>R1 Accuracy Across Corpus &amp; Qdrant Index Strata</span>{_tip("Grouped bar chart comparing mean R1 Accuracy (0-5) on eve_jan2026 (in-corpus) vs. websearch (OOD) splits and in_eve_index vs. out_of_index papers. Small drop-offs indicate strong generalization.", title="Strata Generalization Chart")}</div>
+        <canvas id="chart-gen"></canvas>
+      </div>
       <table>
-        <thead><tr><th>EO Domain</th>{dom_head}</tr></thead>
+        <thead><tr>{_th("EO Domain", "Earth Observation scientific subdomain from the 27-domain EOQA taxonomy.")}{dom_head}</tr></thead>
         <tbody>{"".join(dom_rows)}</tbody>
       </table>
     </section>
 
     <section id="sec-outcomes" class="card">
-      <h2>R4 Outcome Categories &amp; R1-vs-R6 Efficiency Pareto</h2>
+      {_sec_head("R4 Outcome Categories &amp; R1-vs-R6 Efficiency Pareto", "Contrasts epistemic failure-safety distributions (R4) with the Accuracy-vs-Efficiency Pareto frontier.", title="R4 Outcomes & Efficiency Pareto")}
       <div class="chart-grid">
-        <div class="chart-box"><canvas id="chart-outcomes"></canvas></div>
-        <div class="chart-box"><canvas id="chart-pareto"></canvas></div>
+        <div class="chart-box">
+          <div class="chart-head"><span>R4 Outcome Distribution (%)</span>{_tip("100% stacked bar chart breaking each arm's answers into 7 mutually exclusive R4 outcomes: correct_grounded, correct_ungrounded, partially_correct, honest_abstention (rewarded above guessing), methodological_error, execution_or_tool_failure, and hallucinated.", title="R4 Outcome Distribution")}</div>
+          <canvas id="chart-outcomes"></canvas>
+        </div>
+        <div class="chart-box">
+          <div class="chart-head"><span>Accuracy (R1) vs. Efficiency (R6) Pareto</span>{_tip("Bubble chart plotting R6 Operational Efficiency (X-axis) against R1 Accuracy (Y-axis), with bubble radius proportional to R4 Trust. Arms closer to the top-right corner with larger bubbles dominate the Pareto frontier.", title="Accuracy vs Efficiency Pareto")}</div>
+          <canvas id="chart-pareto"></canvas>
+        </div>
       </div>
     </section>
 
@@ -1207,12 +1505,13 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
     {trace_section_html}
 
     <section id="sec-diff" class="card">
-      <h2>Side-by-Side Per-Question Diff Explorer</h2>
+      {_sec_head("Side-by-Side Per-Question Diff Explorer", "Interactive question-by-question inspector comparing reference answers, arm outputs, R1-R6 rubric scores, outcome badges, reasoning traces, and GEE scripts.", title="Per-Question Diff Explorer")}
       <div class="filters">
         <select id="f-domain"><option value="">All Domains</option>{domain_options}</select>
         <select id="f-col"><option value="">All Collections</option><option value="eve_jan2026">eve_jan2026</option><option value="websearch">websearch</option><option value="user_custom">user_custom</option></select>
         <select id="f-idx"><option value="">Any Index Presence</option><option value="in_index">in_eve_index</option><option value="out_of_index">out_of_index</option></select>
         <input id="f-search" type="search" placeholder="Filter question text or outcome...">
+        {_tip("Filter question cards client-side by EO domain, source collection, EVE Qdrant index presence, or free-text search across questions, answers, and outcomes.", title="Explorer Filters")}
       </div>
       <div id="explorer-list">{"".join(explorer_cards)}</div>
     </section>
@@ -1220,6 +1519,7 @@ code {{ font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }}
 </div>
 
 <div id="matrix-floating-tip" class="matrix-floating-tip" role="tooltip" popover="manual" hidden></div>
+{HELP_POPOVER_BUNDLE}
 
 <script type="application/json" id="eobench-chart-data">{_safe_json_script(chart_payload)}</script>
 <script>
@@ -1414,7 +1714,8 @@ def render_benchmark_index_html(
 
     prompt_html = (
         "<div class='prompt-callout'>"
-        "<div class='callout-label'>Generation Prompt</div>"
+        "<div class='callout-label'>Generation Prompt"
+        f"{_tip('Exact verbatim prompt that requested this benchmark run.', title='Generation Prompt')}</div>"
         + (
             f"<pre class='prompt-pre'>{_esc(eff_prompt)}</pre>"
             if eff_prompt
@@ -1430,7 +1731,8 @@ def render_benchmark_index_html(
     timing_html = (
         "<div class='timing-bar'>"
         f"<span class='t-pill total'><strong>Total Runtime</strong>: {_esc(_format_duration(total_runtime_s))}</span>"
-        f"{timing_pills}</div>"
+        f"{timing_pills}"
+        f"{_tip('Component-by-component wall-clock runtime summary for this benchmark bundle.', title='Execution Timing Summary')}</div>"
         if timings
         else ""
     )
@@ -1445,12 +1747,28 @@ def render_benchmark_index_html(
             f"<span class='t-pill'><strong>Thinking</strong>: {st.total_thinking_events}</span>"
             f"<span class='t-pill'><strong>Retries</strong>: {st.total_retries}</span>"
             f"<span class='t-pill'><strong>Errors</strong>: {st.total_errors}</span>"
+            f"{_tip('Summary telemetry from the adjacent benchmark_report_trace.json execution trace.', title='Trace Telemetry')}"
             "</div>"
         )
     trace_cta = (
         f"  <a class=\"cta\" style=\"background:#6d28d9\" href=\"{_esc(trace_href)}\">Execution Trace JSON</a>\n"
         if trace_href
         else ""
+    )
+    idx_thead = (
+        _th("Asset Path", "Relative path to the generated file inside the benchmark output folder.")
+        + _th("Type", "File extension indicating report, JSON, CSV, Markdown, or script format.")
+        + _th("Size", "On-disk file size in kilobytes.")
+    )
+    cta_tip = _tip(
+        "Direct links to the interactive HTML Benchmark Dashboard, adjacent Execution Trace JSON, "
+        "copy-ready Markdown/LaTeX tables, and per-question CSV export.",
+        title="Primary Benchmark Deliverables",
+    )
+    idx_h1_tip = _tip(
+        "Offline asset index cataloging every report, run checkpoint, split manifest, trace log, "
+        "and score export inside this benchmark output directory.",
+        title="Benchmark Asset Directory",
     )
 
     return f"""<!DOCTYPE html>
@@ -1461,17 +1779,19 @@ body {{ margin:0; padding:32px; font-family: system-ui, sans-serif; background:#
 table {{ width:100%; border-collapse:collapse; margin-top:16px; }}
 th, td {{ padding:9px 10px; border-bottom:1px solid #ddd6c7; text-align:left; }}
 th {{ background:#f1ede4; }}
-a {{ color:#0369a1; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+a:not(.gs-help):not(.cta) {{ color:#0369a1; text-decoration:none; }}
+a:not(.gs-help):not(.cta):hover {{ text-decoration:underline; }}
 .muted {{ color:#5b6775; }}
-.cta {{ display:inline-block; margin:10px 10px 10px 0; padding:8px 14px; background:#0369a1; color:#fff; border-radius:6px; font-weight:600; }}
+.cta {{ display:inline-block; margin:10px 10px 10px 0; padding:8px 14px; background:#0369a1; color:#fff; border-radius:6px; font-weight:600; text-decoration:none; }}
 .prompt-callout {{ margin:14px 0; padding:12px 14px; background:#faf7f1; border:1px solid #ddd6c7; border-left:4px solid #0369a1; border-radius:6px; }}
 .callout-label {{ font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:#0369a1; font-weight:700; margin-bottom:6px; }}
 .prompt-pre {{ margin:0; font-family:inherit; font-size:0.9rem; line-height:1.5; white-space:pre-wrap; word-break:break-word; }}
-.timing-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 6px; }}
+.timing-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 6px; align-items:center; }}
 .t-pill {{ background:#efeae0; border:1px solid #ddd6c7; border-radius:999px; padding:4px 10px; font-size:0.8rem; }}
 .t-pill.total {{ background:#e0f2fe; border-color:#7dd3fc; color:#0c4a6e; }}
+{HELP_POPOVER_CSS}
 </style></head><body><div class="wrap">
-<h1>GeoSTARS EOQA Benchmark Asset Directory</h1>
+<h1>GeoSTARS EOQA Benchmark Asset Directory{idx_h1_tip}</h1>
 <p>Benchmark: <code>{_esc(summary.benchmark_id)}</code> · Split: <code>{_esc(summary.split_id)}</code> ({summary.total_questions} questions)</p>
 {prompt_html}
 {timing_html}
@@ -1480,10 +1800,11 @@ a {{ color:#0369a1; text-decoration:none; }} a:hover {{ text-decoration:underlin
   <a class="cta" href="{_esc(report_filename)}">Open Benchmark Dashboard</a>
 {trace_cta}  <a class="cta" style="background:#3f6212" href="summary_tables.md">Markdown / LaTeX Tables</a>
   <a class="cta" style="background:#5b6775" href="summary_scores.csv">Download Scores CSV</a>
+  {cta_tip}
 </div>
-<table><thead><tr><th>Asset Path</th><th>Type</th><th>Size</th></tr></thead>
+<table><thead><tr>{idx_thead}</tr></thead>
 <tbody>{"".join(rows)}</tbody></table>
-</div></body></html>
+</div>{HELP_POPOVER_BUNDLE}</body></html>
 """
 
 

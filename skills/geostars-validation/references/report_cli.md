@@ -9,8 +9,8 @@ browser tab refreshes cleanly without partial writes.
 
 ### `init`
 Initializes `<output-dir>/validation_state.json`, `<output-dir>/validation_report.html`, and
-`<index-root>/index.html` with all 8 steps in `pending` state and
-`<meta http-equiv="refresh" content="3">` enabled.
+`<index-root>/index.html` with all active steps for the selected validation mode in `pending` state
+and `<meta http-equiv="refresh" content="3">` enabled.
 
 Run from the **top-level question output folder** (so Docker mounts `${PWD}` at `/workspace`).
 When `--index-root` is omitted and `--output-dir` is a validation subfolder (`validation_out`,
@@ -24,19 +24,32 @@ its parent folder so `index.html` is placed at the top level of the question out
   [--question-id q001] \
   [--question "What is the mean NDVI..."] \
   [--question-file ./question.txt] \
+  [--mode gee_pipeline|literature_synthesis|conceptual_eo|tool_trace|auto] \
+  [--include-oracle] \
   [--graph-file ./graph.mmd] \
   [--code-file ./analysis.py] \
   [--answer-file ./answer.txt] \
   [--ground-truth-file ./ground_truth.json] \
+  [--tool-trace-file ./tool_trace.json] \
+  [--sources-file ./sources.json] \
   [--record-file ./question_record.json] \
   [--refresh-seconds 3]
 ```
 
+- `--mode` selects the validation profile (defaults to `gee_pipeline` for backwards compatibility;
+  pass `--mode auto` to infer from supplied inputs).
+- `--include-oracle` appends the optional independent GEE computational oracle cross-check step
+  (`oracle`, `ORC-00..03`) immediately before `calibration` on non-code modes.
+- `--tool-trace-file` accepts a JSON list of tool call records (or `{"tool_calls": [...]}`).
+- `--sources-file` accepts a JSON list of source metadata objects (or `{"sources": [...]}`).
 - `--record-file` natively ingests `QuestionRecordModel` JSON created by `gee-analysis`
   (`./scripts/gee record ...`).
 
 ### `start-step`
 Marks a step `running`, records its UTC start timestamp, and updates the HTML progress bar.
+Valid `--step` names cover all active profile steps (`integrity`, `sanity`, `compatibility`,
+`formulas`, `replication`, `factuality`, `sensitivity`, `litwebreview`, `claims`, `citations`,
+`entailment`, `physics`, `calibration`, `tool_trace`, `oracle`).
 
 ```bash
 ./scripts/valreport start-step \

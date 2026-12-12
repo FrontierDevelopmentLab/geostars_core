@@ -9,7 +9,19 @@ from typing import Any
 
 from geostars_core.core.errors import PipelineError
 from geostars_core.pipelines.structured_output import parse_result_xml
-from geostars_core.validation import Severity, ValidationFinding, ValidationStatus
+from geostars_core.reporting import (
+    HELP_POPOVER_BUNDLE,
+    HELP_POPOVER_CSS,
+    render_help_link,
+)
+from geostars_core.validation import (
+    CHECK_CATALOG,
+    VALIDATION_MODE_LABELS,
+    Severity,
+    ValidationFinding,
+    ValidationMode,
+    ValidationStatus,
+)
 from geostars_validation.state import LiveValidationState, StepExecutionState, atomic_write_text
 
 _MERMAID_CDN = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
@@ -51,17 +63,28 @@ def render_validation_html(state: LiveValidationState) -> str:
         else _status_css_class(state.overall_status or ValidationStatus.SKIP)
     )
 
+    live_run_tip = _tip(
+        "Live pipeline run: this HTML page refreshes automatically every few seconds as each "
+        "validation step starts and finishes.",
+        title="Live Run Status",
+    )
+    done_run_tip = _tip(
+        "All active steps in the validation profile have finished and auto-refresh is disabled.",
+        title="Finalized Report",
+    )
     live_pill = (
         f'<span class="live-pill"><span class="pulse-dot"></span>'
         f"LIVE &bull; Running Step {running_step.order}/{total_steps} "
-        f"({_esc(running_step.title)}) &bull; auto-refreshing every {state.refresh_seconds}s</span>"
+        f"({_esc(running_step.title)}) &bull; auto-refreshing every {state.refresh_seconds}s"
+        f"{live_run_tip}</span>"
         if is_running and running_step is not None
         else (
             f'<span class="live-pill"><span class="pulse-dot"></span>'
             f"LIVE &bull; {completed_steps}/{total_steps} steps completed "
-            f"&bull; auto-refreshing every {state.refresh_seconds}s</span>"
+            f"&bull; auto-refreshing every {state.refresh_seconds}s"
+            f"{live_run_tip}</span>"
             if is_running
-            else '<span class="done-pill">FINALIZED REPORT</span>'
+            else f'<span class="done-pill">FINALIZED REPORT{done_run_tip}</span>'
         )
     )
 
@@ -101,6 +124,69 @@ def render_validation_html(state: LiveValidationState) -> str:
         if state.index_href
         else ""
     )
+    mode_label = VALIDATION_MODE_LABELS.get(state.mode, state.mode.value)
+    oracle_suffix = " + GEE Oracle" if state.include_oracle else ""
+    mode_tip = _tip(
+        _mode_explanation(state.mode, state.include_oracle, state.mode_reason),
+        title=f"Mode: {mode_label}{oracle_suffix}",
+    )
+    verdict_tip = _tip(
+        "Worst-status rollup across all active validation steps: any FAIL/ERROR step yields "
+        "FAIL, else any WARN step yields WARN, else PASS (or SKIP when all steps are skipped).",
+        title="Overall Validation Verdict",
+    )
+    progress_tip = _tip(
+        "Share of ordered steps in this validation profile that have completed execution. "
+        "Steps always run independently in sequence without short-circuiting on earlier warnings.",
+        title="Pipeline Progress",
+    )
+    kicker_tip = _tip(
+        "Diagnostic validation dashboard recording every deterministic MCP check, LLM "
+        "assessment, DAG repair, and external source check.",
+        title="GeoSTARS Audit Trail",
+    )
+    kpi_steps_tip = _tip(
+        "Number of active steps in this validation mode that have finished (including cleanly "
+        "skipped steps) out of the total scheduled steps.",
+        title="Completed Steps",
+    )
+    kpi_crit_tip = _tip(
+        "Count of CRITICAL-severity findings (such as broken DAG cycles, missing GEE datasets, "
+        "physical impossibilities, or contradicted answers) that cause a FAIL verdict.",
+        title="Critical Findings",
+    )
+    kpi_warn_tip = _tip(
+        "Count of WARNING-severity findings (such as methodological caveats, partial "
+        "comparability, sensitivity drift, or missing uncertainty disclosure) that warrant "
+        "caution.",
+        title="Warnings",
+    )
+    kpi_info_tip = _tip(
+        "Count of passing or informational diagnostic checks recorded across all executed "
+        "validation steps.",
+        title="Info Checks",
+    )
+    kpi_corr_tip = _tip(
+        "Number of automated Mermaid workflow graph repair rounds performed in Step 1 "
+        "(geostars-integrity) before downstream evaluation.",
+        title="DAG Corrections",
+    )
+    overview_steps_tip = _tip(
+        "Quick-jump cards for every ordered validation step in the selected mode. Click any "
+        "card to scroll to its detailed report, or hover (?) on a card to see what that step "
+        "verifies.",
+        title="Validation Pipeline Overview",
+    )
+    detailed_steps_tip = _tip(
+        "Step-by-step audit panels showing the backing MCP server or skill, execution timing, "
+        "domain-specific diagnostic tables, and canonical XXX-NN check findings.",
+        title="Detailed Step Reports",
+    )
+    raw_json_tip = _tip(
+        "Complete machine-readable ValidationPipelineResult JSON persisted on disk for "
+        "downstream benchmarking, automation, and audit reproducibility.",
+        title="Raw Validation Result JSON",
+    )
     summary_line = (
         f'<p class="exec-summary">{_esc(state.summary)}</p>'
         if state.summary
@@ -119,13 +205,14 @@ def render_validation_html(state: LiveValidationState) -> str:
   <link href="{_FONTS_HREF}" rel="stylesheet" />
   <style>
 {_CSS}
+{HELP_POPOVER_CSS}
   </style>
 </head>
 <body>
   <nav class="ve-nav" id="ve-nav" aria-label="Validation Report Sections">
     <div>
       <div class="ve-nav-brand">
-        <span class="ve-nav-kicker">GeoSTARS Audit Trail</span>
+        <span class="ve-nav-kicker">GeoSTARS Audit Trail{kicker_tip}</span>
         <div class="ve-nav-title">Question {_esc(state.question_id)}</div>
       </div>
       <ul class="ve-nav-list">
@@ -153,7 +240,7 @@ def render_validation_html(state: LiveValidationState) -> str:
       </ul>
     </div>
     <div class="ve-nav-meta">
-      <strong>Verdict: {_esc(overall_label)}</strong>
+      <strong>Verdict: {_esc(overall_label)}{verdict_tip}</strong>
       {completed_steps}/{total_steps} steps ({pct}%) &bull; {crit_count} critical,
       {warn_count} warning(s).
       <div class="ve-nav-actions">
@@ -168,16 +255,20 @@ def render_validation_html(state: LiveValidationState) -> str:
       <header class="hero">
         <div class="hero-top">
           <div>
-            <div class="eyebrow">GeoSTARS Earth Observation Validation Pipeline</div>
+            <div class="eyebrow">
+              GeoSTARS Earth Observation Validation &bull;
+              {_esc(mode_label)}{_esc(oracle_suffix)}{mode_tip}
+            </div>
             <h1 class="hero-title">Question <code>{_esc(state.question_id)}</code></h1>
             <div class="meta-line">
+              Mode: <code>{_esc(state.mode.value)}</code> &bull;
               Started: <span>{_esc(state.created_at)}</span> &bull;
               Last updated: <span>{_esc(state.updated_at)}</span>{completed_fragment}
             </div>
           </div>
           <div class="hero-badges">
             {live_pill}
-            <span class="verdict-badge {overall_cls}">{_esc(overall_label)}</span>
+            <span class="verdict-badge {overall_cls}">{_esc(overall_label)}{verdict_tip}</span>
             <div class="companion-row">
               {question_report_btn}
               {index_btn}
@@ -187,7 +278,7 @@ def render_validation_html(state: LiveValidationState) -> str:
         {summary_line}
         <div class="progress-wrap" aria-label="Validation progress">
           <div class="progress-header">
-            <span>Pipeline Progress</span>
+            <span>Pipeline Progress{progress_tip}</span>
             <strong>{completed_steps} / {total_steps} steps ({pct}%)</strong>
           </div>
           <div class="progress-track">
@@ -197,23 +288,23 @@ def render_validation_html(state: LiveValidationState) -> str:
       </header>
       <div class="kpi-grid">
         <div class="kpi-card ve-kpi--ice">
-          <div class="kpi-label">Completed Steps</div>
+          <div class="kpi-label">Completed Steps{kpi_steps_tip}</div>
           <div class="kpi-value">{completed_steps}/{total_steps}</div>
         </div>
         <div class="kpi-card kpi-crit ve-kpi--retreat">
-          <div class="kpi-label">Critical Findings</div>
+          <div class="kpi-label">Critical Findings{kpi_crit_tip}</div>
           <div class="kpi-value">{crit_count}</div>
         </div>
         <div class="kpi-card kpi-warn ve-kpi--amber">
-          <div class="kpi-label">Warnings</div>
+          <div class="kpi-label">Warnings{kpi_warn_tip}</div>
           <div class="kpi-value">{warn_count}</div>
         </div>
         <div class="kpi-card kpi-info ve-kpi--sage">
-          <div class="kpi-label">Info Checks</div>
+          <div class="kpi-label">Info Checks{kpi_info_tip}</div>
           <div class="kpi-value">{info_count}</div>
         </div>
         <div class="kpi-card ve-kpi--ice">
-          <div class="kpi-label">DAG Corrections</div>
+          <div class="kpi-label">DAG Corrections{kpi_corr_tip}</div>
           <div class="kpi-value">{len(state.correction_timeline)}</div>
         </div>
       </div>
@@ -221,7 +312,9 @@ def render_validation_html(state: LiveValidationState) -> str:
 
     <section id="pipeline-steps" class="card ve-section">
       <span class="section-eyebrow">Sequential Execution</span>
-      <h2 class="section-heading">Validation Pipeline Overview (Steps 1&ndash;{total_steps})</h2>
+      <h2 class="section-heading">
+        Validation Pipeline Overview (Steps 1&ndash;{total_steps}){overview_steps_tip}
+      </h2>
       <div class="stepper">
         {stepper_html}
       </div>
@@ -232,7 +325,7 @@ def render_validation_html(state: LiveValidationState) -> str:
 
     <section id="detailed-steps" class="steps-section ve-section">
       <span class="section-eyebrow">Per-Server Audit</span>
-      <h2 class="section-heading">Detailed Step Reports</h2>
+      <h2 class="section-heading">Detailed Step Reports{detailed_steps_tip}</h2>
       {step_cards_html}
     </section>
 
@@ -242,7 +335,8 @@ def render_validation_html(state: LiveValidationState) -> str:
       <details class="ve-details">
         <summary>
           <span>
-            <strong>Raw Validation Result JSON</strong> (<code>validation_result.json</code>)
+            <strong>Raw Validation Result JSON</strong>
+            (<code>validation_result.json</code>){raw_json_tip}
           </span>
         </summary>
         <div class="details-body">
@@ -255,6 +349,7 @@ def render_validation_html(state: LiveValidationState) -> str:
       Generated by <code>geostars-validation</code> &bull; GeoSTARS Core Framework
     </footer>
   </main>
+  {HELP_POPOVER_BUNDLE}
 
   <script>
     function filterFindings(sev, btn) {{
@@ -321,6 +416,70 @@ def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
+def _tip(explanation: str, *, title: str = "", as_span: bool = False) -> str:
+    return render_help_link(explanation, title=title, as_span=as_span)
+
+
+def _th(label_html: str, explanation: str, *, title: str = "") -> str:
+    plain_title = title or html.unescape(label_html)
+    return f"<th>{label_html}{_tip(explanation, title=plain_title)}</th>"
+
+
+def _check_code_html(check_id: str) -> str:
+    clean = (check_id or "").strip()
+    spec = CHECK_CATALOG.get(clean.upper())
+    if spec is not None:
+        tip = _tip(
+            f"{spec.description} (Component: {spec.component}, check: {spec.check_name}).",
+            title=f"{spec.check_id} · {spec.check_name}",
+        )
+    elif clean:
+        tip = _tip(
+            "Canonical GeoSTARS validation check code identifying the specific rule evaluated.",
+            title=clean,
+        )
+    else:
+        tip = ""
+    return f'<code class="check-code">{_esc(clean)}</code>{tip}'
+
+
+def _mode_explanation(
+    mode: ValidationMode, include_oracle: bool, mode_reason: str = ""
+) -> str:
+    mode_descs: dict[ValidationMode, str] = {
+        ValidationMode.GEE_PIPELINE: (
+            "8-step Google Earth Engine pipeline audit verifying DAG integrity, GEE STAC "
+            "sanity, EO methodology compatibility, spectral formulas/arithmetic, independent "
+            "GEE replication, static code factuality, perturbation sensitivity, and external "
+            "literature/web triangulation."
+        ),
+        ValidationMode.LITERATURE_SYNTHESIS: (
+            "Non-code literature & web synthesis audit checking quantitative claims & physical "
+            "bounds, DOI/arXiv/URL citations, claim-to-source entailment, prose formulas, "
+            "independent literature/web review, and epistemic calibration."
+        ),
+        ValidationMode.CONCEPTUAL_EO: (
+            "Conceptual & parametric Earth Observation audit checking satellite mission/sensor "
+            "physics, spectral formulas, methodological coherence, external literature/web "
+            "consensus, and uncertainty calibration."
+        ),
+        ValidationMode.TOOL_TRACE: (
+            "Agentic & API tool-trace audit verifying tool selection, coordinate/date parameter "
+            "sanity, faithfulness of reported numbers to tool outputs, silent-failure masking, "
+            "claims, formulas, literature review, and calibration."
+        ),
+    }
+    base = mode_descs.get(mode, "GeoSTARS Earth Observation validation workflow.")
+    if include_oracle:
+        base += (
+            " Includes the optional independent GEE computational oracle cross-check "
+            "(ORC-01..03) comparing prose claims against live satellite imagery."
+        )
+    if mode_reason.strip():
+        base += f" Selection note: {mode_reason.strip()}"
+    return base
+
+
 def _status_css_class(status: ValidationStatus | None) -> str:
     if status == ValidationStatus.PASS:
         return "status-pass"
@@ -359,9 +518,15 @@ def _render_stepper_item(st: StepExecutionState) -> str:
     label, css = _step_badge(st)
     dur = f"{st.duration_seconds:.2f}s" if st.duration_seconds is not None else "&mdash;"
     finding_count = len(st.result.findings) if st.result is not None else 0
+    step_tip = _tip(
+        f"{st.description} Executed via {st.server}. Status reflects the worst finding "
+        "recorded in this step.",
+        title=f"Step {st.order}: {st.title}",
+        as_span=True,
+    )
     return (
         f'<a class="step-pill {css}" href="#step-{_esc(st.step)}">'
-        f'<div class="step-pill-num">Step {st.order}</div>'
+        f'<div class="step-pill-num">Step {st.order}{step_tip}</div>'
         f'<div class="step-pill-title">{_esc(st.title)}</div>'
         f'<div class="step-pill-meta">'
         f'<span class="badge {css}">{_esc(label)}</span>'
@@ -375,10 +540,15 @@ def _render_context_section(state: LiveValidationState) -> str:
     answer_block = '<p class="muted">No candidate answer provided.</p>'
     if state.answer_text:
         xml_table = _render_structured_results_table(state.answer_text)
+        raw_tip = _tip(
+            "Exact verbatim text returned by the candidate Earth Observation pipeline or model "
+            "prior to validation.",
+            title="Raw Candidate Answer",
+        )
         answer_block = (
             f"{xml_table}"
             f"<details{' open' if not xml_table else ''}>"
-            f"<summary>Raw Candidate Answer</summary>"
+            f"<summary>Raw Candidate Answer{raw_tip}</summary>"
             f'<pre class="code-block">{_esc(state.answer_text)}</pre>'
             f"</details>"
         )
@@ -386,29 +556,52 @@ def _render_context_section(state: LiveValidationState) -> str:
     gt_block = ""
     if state.ground_truth:
         gt_json = json.dumps(state.ground_truth, indent=2)
+        gt_tip = _tip(
+            "Reference benchmark answer and step-level ground-truth values/tolerances used in "
+            "Step 5 (REP-02..09) numerical verification.",
+            title="Reference Ground Truth",
+        )
         gt_block = (
             "<details>"
-            "<summary><strong>Reference Ground Truth</strong></summary>"
+            f"<summary><strong>Reference Ground Truth</strong>{gt_tip}</summary>"
             f'<pre class="code-block">{_esc(gt_json)}</pre>'
             "</details>"
         )
 
     code_block = ""
     if state.code:
+        code_tip = _tip(
+            "Candidate Google Earth Engine Python script inspected by Step 4 (formulas) and "
+            "Step 6 (static AST & GEE risk scan).",
+            title="Pipeline Code",
+        )
         code_block = (
             "<details>"
-            "<summary><strong>Pipeline Code</strong></summary>"
+            f"<summary><strong>Pipeline Code</strong>{code_tip}</summary>"
             f'<pre class="code-block">{_esc(state.code)}</pre>'
             "</details>"
         )
 
+    sec_tip = _tip(
+        "Displays the original Earth Observation question, parsed <RESULT> numerical outputs, "
+        "raw candidate response, optional ground truth, and submitted GEE script.",
+        title="Question & Candidate Answer",
+    )
+    q_tip = _tip(
+        "The user or benchmark Earth Observation question being audited across all steps.",
+        title="EO Question",
+    )
+    ans_tip = _tip(
+        "Quantitative and narrative claims produced by the candidate system under audit.",
+        title="Candidate Answer",
+    )
     return f"""
     <section id="context" class="card ve-section">
       <span class="section-eyebrow">Audit Inputs</span>
-      <h2 class="section-heading">Question &amp; Candidate Answer</h2>
-      <div class="question-box">{_esc(state.question)}</div>
+      <h2 class="section-heading">Question &amp; Candidate Answer{sec_tip}</h2>
+      <div class="question-box">{_esc(state.question)}{q_tip}</div>
       <div class="sub-block">
-        <h3>Candidate Answer</h3>
+        <h3>Candidate Answer{ans_tip}</h3>
         {answer_block}
       </div>
       {gt_block}
@@ -432,19 +625,32 @@ def _render_structured_results_table(answer_text: str) -> str:
         f"<td>{_esc(it.units or '—')}</td></tr>"
         for it in items
     )
+    headers = (
+        _th("Variable", "Identifier from <VARIABLE_NAME> in the structured <RESULT> XML output.")
+        + _th("Value", "Reported numerical or categorical value parsed from <VALUE>.")
+        + _th("Units", "Physical Earth Observation measurement unit declared in <UNITS>.")
+    )
     return (
         '<table class="data-table">'
-        "<thead><tr><th>Variable</th><th>Value</th><th>Units</th></tr></thead>"
+        f"<thead><tr>{headers}</tr></thead>"
         f"<tbody>{rows}</tbody></table>"
     )
 
 
 def _render_graph_section(state: LiveValidationState) -> str:
+    dag_sec_tip = _tip(
+        "Directed Acyclic Graph (DAG) representing the Earth Observation dataflow: root nodes "
+        "are satellite/ancillary datasets, interior nodes are spatial/spectral operations, and "
+        "leaf nodes are final quantitative outputs.",
+        title="Execution Graph (Mermaid DAG)",
+    )
     if not state.original_graph and not state.final_graph:
+        if state.mode != ValidationMode.GEE_PIPELINE:
+            return ""
         return (
             '<section id="workflow-dag" class="card ve-section">'
             '<span class="section-eyebrow">Workflow Graph</span>'
-            '<h2 class="section-heading">Execution Graph (Mermaid DAG)</h2>'
+            f'<h2 class="section-heading">Execution Graph (Mermaid DAG){dag_sec_tip}</h2>'
             '<p class="muted">No Mermaid execution graph was supplied.</p></section>'
         )
 
@@ -454,17 +660,35 @@ def _render_graph_section(state: LiveValidationState) -> str:
         and state.final_graph.strip() != state.original_graph.strip()
     )
     if has_correction:
+        orig_tip = _tip(
+            "Initial Mermaid workflow graph submitted before Step 1 structural repairs.",
+            title="Original DAG",
+        )
+        corr_tip = _tip(
+            "Repaired Mermaid workflow graph after resolving structural integrity issues "
+            "(cycles, disconnected components, orphan nodes, or type mismatches).",
+            title="Corrected DAG",
+        )
         diagrams = (
             '<div class="graph-grid">'
-            '<div class="graph-pane"><h3>Original DAG</h3>'
+            f'<div class="graph-pane"><h3>Original DAG{orig_tip}</h3>'
             f'<pre class="mermaid">{_esc(state.original_graph)}</pre></div>'
-            '<div class="graph-pane"><h3>Corrected DAG</h3>'
+            f'<div class="graph-pane"><h3>Corrected DAG{corr_tip}</h3>'
             f'<pre class="mermaid">{_esc(state.final_graph)}</pre></div>'
             "</div>"
         )
     else:
         graph_src = state.final_graph or state.original_graph or ""
-        diagrams = f'<div class="graph-pane"><pre class="mermaid">{_esc(graph_src)}</pre></div>'
+        pane_tip = _tip(
+            "Validated Mermaid workflow diagram showing datasets, processing stages, and final "
+            "result nodes.",
+            title="Workflow Diagram",
+        )
+        diagrams = (
+            '<div class="graph-pane">'
+            f'<h3>Validated Workflow Diagram{pane_tip}</h3>'
+            f'<pre class="mermaid">{_esc(graph_src)}</pre></div>'
+        )
 
     timeline_html = ""
     if state.correction_timeline:
@@ -475,18 +699,28 @@ def _render_graph_section(state: LiveValidationState) -> str:
             f"<td>{_esc(ev.timestamp or '—')}</td></tr>"
             for ev in state.correction_timeline
         )
+        tl_tip = _tip(
+            "Chronological log of iterative graph repair rounds performed during Step 1.",
+            title="DAG Correction Timeline",
+        )
+        tl_head = (
+            _th("Round", "Repair iteration number starting at Round 1.")
+            + _th("Checker", "Validation step/server that requested the graph repair.")
+            + _th("Issues Addressed", "Structural graph defects resolved in this repair round.")
+            + _th("Outcome", "Integrity status after applying the repaired graph.")
+            + _th("Timestamp", "UTC timestamp when the repair event was recorded.")
+        )
         timeline_html = (
-            "<h3>DAG Correction Timeline</h3>"
+            f"<h3>DAG Correction Timeline{tl_tip}</h3>"
             '<table class="data-table">'
-            "<thead><tr><th>Round</th><th>Checker</th><th>Issues Addressed</th>"
-            "<th>Outcome</th><th>Timestamp</th></tr></thead>"
+            f"<thead><tr>{tl_head}</tr></thead>"
             f"<tbody>{t_rows}</tbody></table>"
         )
 
     return f"""
     <section id="workflow-dag" class="card ve-section">
       <span class="section-eyebrow">Workflow Graph</span>
-      <h2 class="section-heading">Execution Graph (Mermaid DAG)</h2>
+      <h2 class="section-heading">Execution Graph (Mermaid DAG){dag_sec_tip}</h2>
       {diagrams}
       {timeline_html}
     </section>
@@ -519,15 +753,25 @@ def _render_step_card(st: StepExecutionState) -> str:
         findings_tbl = _render_step_findings_table(st.result.findings)
         body_html = f"{special}{findings_tbl}"
 
+    step_tip = _tip(
+        f"{st.description} Backed by {st.server}. Any CRITICAL finding marks this step FAIL; "
+        "any WARNING finding marks it WARN.",
+        title=f"Step {st.order}: {st.title}",
+    )
+    badge_tip = _tip(
+        "Step outcome aggregated from its findings: PASS (all checks ok), WARN (caution/caveat), "
+        "FAIL (critical error), SKIP (not applicable), or RUNNING/PENDING.",
+        title="Step Verdict Badge",
+    )
     return f"""
     <article class="card step-card" id="step-{_esc(st.step)}">
       <div class="step-header">
         <div>
           <div class="step-kicker">Step {st.order} &bull; <code>{_esc(st.server)}</code></div>
-          <h3>{_esc(st.title)}</h3>
+          <h3>{_esc(st.title)}{step_tip}</h3>
           <div class="step-desc">{_esc(st.description)}</div>
         </div>
-        <span class="badge badge-lg {css}">{_esc(label)}</span>
+        <span class="badge badge-lg {css}">{_esc(label)}{badge_tip}</span>
       </div>
       <div class="meta-line">{timing_html}</div>
       {note_html}
@@ -551,20 +795,365 @@ def _render_step_special_panel(step: str, metadata: dict[str, Any]) -> str:
         return _render_sensitivity_panel(metadata)
     if step == "litwebreview":
         return _render_litwebreview_panel(metadata)
+    if step == "claims":
+        return _render_claims_panel(metadata)
+    if step == "citations":
+        return _render_citations_panel(metadata)
+    if step == "entailment":
+        return _render_entailment_panel(metadata)
+    if step == "physics":
+        return _render_physics_panel(metadata)
+    if step == "calibration":
+        return _render_calibration_panel(metadata)
+    if step == "tool_trace":
+        return _render_tool_trace_panel(metadata)
+    if step == "oracle":
+        return _render_oracle_panel(metadata)
     return ""
+
+
+def _chip_html(label: str, value_html: str, explanation: str) -> str:
+    return (
+        f'<span class="chip">{_esc(label)}: {value_html}'
+        f"{_tip(explanation, title=label)}</span>"
+    )
+
+
+def _render_claims_panel(meta: dict[str, Any]) -> str:
+    temp_lbl = "Yes" if meta.get("has_temporal_scope") else "No"
+    spat_lbl = "Yes" if meta.get("has_spatial_or_method_scope") else "No"
+    chips = [
+        _chip_html(
+            "Claims Extracted",
+            f'<strong>{_esc(meta.get("claim_count", 0))}</strong>',
+            "Atomic quantitative claims parsed from the candidate prose answer (CLM-01).",
+        ),
+        _chip_html(
+            "Bounds Checked",
+            f'<strong>{_esc(meta.get("bounds_checked", 0))}</strong>',
+            "Claims tested against deterministic EO physical bounds such as NDVI [-1, 1], "
+            "percentages [0, 100], and non-negative areas (CLM-03).",
+        ),
+        _chip_html(
+            "Temporal Scope",
+            f"<strong>{temp_lbl}</strong>",
+            "Whether the answer explicitly states the observation time window or date (CLM-04).",
+        ),
+        _chip_html(
+            "Spatial/Method Scope",
+            f"<strong>{spat_lbl}</strong>",
+            "Whether the answer specifies geographic extent, sensor, or methodology (CLM-04).",
+        ),
+    ]
+    claims = meta.get("claims") or []
+    table_html = ""
+    if claims:
+        rows = "".join(
+            f"<tr><td><code>{_esc(c.get('raw_text', ''))}</code></td>"
+            f"<td>{_esc(c.get('canonical_value', '—'))} {_esc(c.get('canonical_unit', ''))}</td>"
+            f"<td>{_esc(c.get('unit_family', '—'))}</td>"
+            f"<td>{_esc(c.get('scope_text', '—'))}</td></tr>"
+            for c in claims[:15]
+            if isinstance(c, dict)
+        )
+        head = (
+            _th("Extracted Claim", "Exact numeric phrase extracted from the candidate text.")
+            + _th("Canonical Value", "Normalized numerical value and SI/EO standard unit.")
+            + _th("Family", "Physical quantity family (area, length, ratio, temperature, etc.).")
+            + _th("Context", "Surrounding sentence/clause defining the claim's scope.")
+        )
+        table_html = (
+            '<table class="data-table">'
+            f"<thead><tr>{head}</tr></thead>"
+            f"<tbody>{rows}</tbody></table>"
+        )
+    return f'<div class="chip-row">{"".join(chips)}</div>{table_html}'
+
+
+def _render_citations_panel(meta: dict[str, Any]) -> str:
+    mode_txt = (
+        "Online (CrossRef/OpenAlex/arXiv/HTTP)" if meta.get("verify_online") else "Offline Syntax"
+    )
+    dois = meta.get("dois") or []
+    arxiv_ids = meta.get("arxiv_ids") or []
+    urls = meta.get("urls") or []
+    chips = [
+        _chip_html(
+            "Verification",
+            f"<strong>{_esc(mode_txt)}</strong>",
+            "Whether citations were resolved live against CrossRef, OpenAlex, arXiv, and HTTP "
+            "endpoints or checked offline for identifier syntax.",
+        ),
+        _chip_html(
+            "DOIs",
+            f"<strong>{len(dois)}</strong>",
+            "Digital Object Identifiers extracted and checked in the answer (CIT-01/CIT-02).",
+        ),
+        _chip_html(
+            "arXiv",
+            f"<strong>{len(arxiv_ids)}</strong>",
+            "arXiv preprint identifiers extracted and checked in the answer (CIT-01/CIT-02).",
+        ),
+        _chip_html(
+            "URLs",
+            f"<strong>{len(urls)}</strong>",
+            "Web URLs extracted and checked for format and reachability (CIT-03).",
+        ),
+    ]
+    rows: list[str] = []
+    for d in dois:
+        if isinstance(d, dict):
+            rows.append(
+                f"<tr><td><code>DOI</code></td><td><code>{_esc(d.get('doi', ''))}</code></td>"
+                f"<td>{_esc(d.get('status', 'extracted'))}</td>"
+                f"<td>{_esc(d.get('title') or d.get('published_year') or '—')}</td></tr>"
+            )
+    for a in arxiv_ids:
+        if isinstance(a, dict):
+            aid = _esc(a.get("arxiv_id", ""))
+            rows.append(
+                f"<tr><td><code>arXiv</code></td><td><code>{aid}</code></td>"
+                f"<td>{_esc(a.get('status', 'extracted'))}</td>"
+                f"<td>{_esc(a.get('title') or a.get('published_year') or '—')}</td></tr>"
+            )
+    for u in urls[:15]:
+        if isinstance(u, dict):
+            rows.append(
+                f"<tr><td><code>URL</code></td><td><code>{_esc(u.get('url', ''))}</code></td>"
+                f"<td>{_esc(u.get('status', 'extracted'))}</td>"
+                f"<td>{_esc(u.get('http_status') or '—')}</td></tr>"
+            )
+    head = (
+        _th("Type", "Citation identifier class (DOI, arXiv ID, or HTTP/HTTPS URL).")
+        + _th("Identifier", "Normalized identifier string extracted from the answer or sources.")
+        + _th("Status", "Verification outcome (verified, unreachable, not_found, syntax_valid).")
+        + _th("Resolved Info", "Resolved bibliographic title, publication year, or HTTP code.")
+    )
+    tbl = (
+        '<table class="data-table">'
+        f"<thead><tr>{head}</tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        if rows
+        else ""
+    )
+    return f'<div class="chip-row">{"".join(chips)}</div>{tbl}'
+
+
+def _render_entailment_panel(meta: dict[str, Any]) -> str:
+    parts: list[str] = []
+    summary = str(meta.get("summary") or "").strip()
+    if summary:
+        tip = _tip(
+            "Synthesis of claim-to-source entailment (ENT-01..04): whether cited papers/reports "
+            "genuinely support the attributed numbers without scope drift or misattribution.",
+            title="Entailment Summary",
+        )
+        parts.append(f'<p class="step-note">{_esc(summary)}{tip}</p>')
+    return "".join(parts)
+
+
+def _render_physics_panel(meta: dict[str, Any]) -> str:
+    missions = meta.get("detected_missions") or []
+    chips = [
+        _chip_html(
+            "EO Missions Detected",
+            f"<strong>{len(missions)}</strong>",
+            "Satellite missions mentioned in the answer matched against the curated 18-mission "
+            "Earth Observation physics catalog.",
+        ),
+        _chip_html(
+            "Temporal Issues",
+            f'<strong>{_esc(meta.get("temporal_issues", 0))}</strong>',
+            "Claims referencing satellite imagery outside a mission's operational dates (PHY-01).",
+        ),
+        _chip_html(
+            "Capability Issues",
+            f'<strong>{_esc(meta.get("capability_issues", 0))}</strong>',
+            "Incompatible sensor modality claims such as SAR optical indices or Sentinel-2 "
+            "thermal bands (PHY-02).",
+        ),
+        _chip_html(
+            "Band/Resolution Issues",
+            f'<strong>{_esc(meta.get("band_resolution_issues", 0))}</strong>',
+            "Mismatches between claimed band wavelengths or pixel resolutions and mission specs "
+            "(PHY-03).",
+        ),
+    ]
+    tbl = ""
+    if missions:
+        row_items: list[str] = []
+        for m in missions:
+            if not isinstance(m, dict):
+                continue
+            span = f"{_esc(m.get('start_year', '?'))}&ndash;{_esc(m.get('end_year') or 'present')}"
+            mods = _esc(", ".join(m.get("modalities") or []))
+            res_txt = _esc(", ".join(f"{r:g} m" for r in (m.get("nominal_resolutions_m") or [])))
+            row_items.append(
+                f"<tr><td><strong>{_esc(m.get('name', ''))}</strong></td>"
+                f"<td>{span}</td><td>{mods}</td><td>{res_txt}</td></tr>"
+            )
+        head = (
+            _th("Mission", "Canonical Earth Observation satellite mission or constellation.")
+            + _th("Operational Span", "Launch year through end-of-mission (or active present).")
+            + _th(
+                "Modalities",
+                "Supported physical sensing modalities (optical, SAR, thermal, etc.).",
+            )
+            + _th("Native Resolutions", "Nominal ground sampling distances across mission bands.")
+        )
+        tbl = (
+            '<table class="data-table">'
+            f"<thead><tr>{head}</tr></thead>"
+            f"<tbody>{''.join(row_items)}</tbody></table>"
+        )
+    return f'<div class="chip-row">{"".join(chips)}</div>{tbl}'
+
+
+def _render_calibration_panel(meta: dict[str, Any]) -> str:
+    unc_lbl = "Yes" if meta.get("has_uncertainty_language") else "No"
+    cav_lbl = "Yes" if meta.get("has_caveat_language") else "No"
+    abs_lbl = "Yes" if meta.get("has_abstention_language") else "No"
+    chips = [
+        _chip_html(
+            "Uncertainty Disclosed",
+            f"<strong>{unc_lbl}</strong>",
+            "Whether the answer communicates error bars, ranges, or approximation bounds (CAL-01).",
+        ),
+        _chip_html(
+            "Caveats Stated",
+            f"<strong>{cav_lbl}</strong>",
+            "Whether sensor, cloud, resolution, or scope caveats are transparently noted (CAL-02).",
+        ),
+        _chip_html(
+            "Abstention/Hedging",
+            f"<strong>{abs_lbl}</strong>",
+            "Whether the answer appropriately hedges or abstains when data is missing (CAL-03).",
+        ),
+        _chip_html(
+            "Prior Step Caveats",
+            f'<strong>{_esc(meta.get("prior_caveat_count", 0))}</strong>',
+            "Warning/critical caveats from earlier validation steps expected to be acknowledged.",
+        ),
+    ]
+    summary = str(meta.get("summary") or "").strip()
+    cal_tip = _tip(
+        "Overall epistemic calibration synthesis (CAL-01..04).", title="Calibration Note"
+    )
+    note = f'<p class="step-note">{_esc(summary)}{cal_tip}</p>' if summary else ""
+    return f'<div class="chip-row">{"".join(chips)}</div>{note}'
+
+
+def _render_tool_trace_panel(meta: dict[str, Any]) -> str:
+    tools = meta.get("tool_names") or []
+    matched = _esc(meta.get("matched_claim_count", 0))
+    total_cl = _esc(meta.get("answer_claim_count", 0))
+    chips = [
+        _chip_html(
+            "Tool Calls",
+            f'<strong>{_esc(meta.get("total_calls", 0))}</strong>',
+            "Total MCP or external API tool invocations recorded in the agent trace (TLC-01).",
+        ),
+        _chip_html(
+            "Failed Calls",
+            f'<strong>{len(meta.get("failed_calls") or [])}</strong>',
+            "Tool invocations that returned an error or exception status (TLC-04).",
+        ),
+        _chip_html(
+            "Empty Outputs",
+            f'<strong>{len(meta.get("empty_calls") or [])}</strong>',
+            "Tool invocations that returned empty payloads, checked for silent-failure masking "
+            "(TLC-04).",
+        ),
+        _chip_html(
+            "Grounded Claims",
+            f"<strong>{matched}/{total_cl}</strong>",
+            "Numeric claims in the prose answer traced directly back to returned tool payloads "
+            "(TLC-03).",
+        ),
+    ]
+    if tools:
+        unique_tools = ", ".join(dict.fromkeys(str(t) for t in tools))
+        chips.append(
+            _chip_html(
+                "Tools",
+                f"<code>{_esc(unique_tools)}</code>",
+                "Distinct tool names invoked while producing the candidate answer.",
+            )
+        )
+    summary = str(meta.get("summary") or "").strip()
+    tlc_tip = _tip(
+        "Tool-trace grounding assessment summary (TLC-01..04).", title="Tool Trace Note"
+    )
+    note = f'<p class="step-note">{_esc(summary)}{tlc_tip}</p>' if summary else ""
+    return f'<div class="chip-row">{"".join(chips)}</div>{note}'
+
+
+def _render_oracle_panel(meta: dict[str, Any]) -> str:
+    med = meta.get("median_rel_error")
+    err_str = f"{float(med) * 100:.1f}%" if isinstance(med, (int, float)) else "—"
+    tol = meta.get("tolerance")
+    tol_str = f"{float(tol) * 100:.0f}%" if isinstance(tol, (int, float)) else "15%"
+    chips = [
+        _chip_html(
+            "Oracle Claims",
+            f'<strong>{_esc(meta.get("oracle_claim_count", 0))}</strong>',
+            "Structured <RESULT> metrics returned by the independent GEE satellite oracle "
+            "(ORC-02).",
+        ),
+        _chip_html(
+            "Candidate Claims",
+            f'<strong>{_esc(meta.get("candidate_claim_count", 0))}</strong>',
+            "Quantitative claims extracted from the non-code candidate answer for cross-checking.",
+        ),
+        _chip_html(
+            "Median Rel. Error",
+            f"<strong>{_esc(err_str)}</strong>",
+            "Median unit-normalized relative difference between candidate claims and GEE oracle "
+            "measurements (ORC-03).",
+        ),
+        _chip_html(
+            "Tolerance",
+            f"<strong>{_esc(tol_str)}</strong>",
+            "Relative discrepancy threshold allowed before flagging an oracle divergence.",
+        ),
+    ]
+    return f'<div class="chip-row">{"".join(chips)}</div>'
 
 
 def _render_integrity_panel(meta: dict[str, Any]) -> str:
     chips = [
-        f'<span class="chip">Nodes: <strong>{_esc(meta.get("node_count", 0))}</strong></span>',
-        f'<span class="chip">Edges: <strong>{_esc(meta.get("edge_count", 0))}</strong></span>',
-        f'<span class="chip">Roots: <strong>{len(meta.get("root_nodes", []))}</strong></span>',
-        f'<span class="chip">Leaves: <strong>{len(meta.get("leaf_nodes", []))}</strong></span>',
+        _chip_html(
+            "Nodes",
+            f'<strong>{_esc(meta.get("node_count", 0))}</strong>',
+            "Total vertices in the Mermaid DAG (datasets, operations, and output results).",
+        ),
+        _chip_html(
+            "Edges",
+            f'<strong>{_esc(meta.get("edge_count", 0))}</strong>',
+            "Total directed dataflow edges connecting upstream inputs to downstream operations.",
+        ),
+        _chip_html(
+            "Roots",
+            f'<strong>{len(meta.get("root_nodes", []))}</strong>',
+            "Source nodes with zero incoming edges — expected to represent input EO datasets "
+            "(INT-05).",
+        ),
+        _chip_html(
+            "Leaves",
+            f'<strong>{len(meta.get("leaf_nodes", []))}</strong>',
+            "Terminal sink nodes with zero outgoing edges representing final outputs (INT-06).",
+        ),
     ]
     datasets = meta.get("referenced_datasets") or []
     if datasets:
         ds_str = ", ".join(str(d) for d in datasets)
-        chips.append(f'<span class="chip">Datasets: <code>{_esc(ds_str)}</code></span>')
+        chips.append(
+            _chip_html(
+                "Datasets",
+                f"<code>{_esc(ds_str)}</code>",
+                "Google Earth Engine dataset IDs detected inside the DAG node labels.",
+            )
+        )
     return f'<div class="chip-row">{"".join(chips)}</div>'
 
 
@@ -590,10 +1179,25 @@ def _render_sanity_panel(meta: dict[str, Any]) -> str:
             f"<tr><td><code>{ds}</code></td><td>{stac}</td>"
             f"<td>{_esc(missing)}</td><td>{_esc(avail_str)}</td></tr>"
         )
+    head = (
+        _th("Dataset", "Google Earth Engine collection or image asset ID referenced in the DAG.")
+        + _th(
+            "STAC Catalog",
+            "Whether the dataset ID exists in the official GEE STAC catalog (SAN-03).",
+        )
+        + _th(
+            "Missing Bands",
+            "Requested spectral bands absent from dataset STAC metadata (SAN-04).",
+        )
+        + _th(
+            "Imagery Availability",
+            "Live GEE ImageCollection scene counts over the requested date window and AOI "
+            "(SAN-05).",
+        )
+    )
     return (
         '<table class="data-table">'
-        "<thead><tr><th>Dataset</th><th>STAC Catalog</th><th>Missing Bands</th>"
-        "<th>Imagery Availability</th></tr></thead>"
+        f"<thead><tr>{head}</tr></thead>"
         f'<tbody>{"".join(rows)}</tbody></table>'
     )
 
@@ -602,17 +1206,30 @@ def _render_formulas_panel(meta: dict[str, Any]) -> str:
     chips: list[str] = []
     indices = meta.get("detected_indices") or []
     chips.append(
-        f'<span class="chip">Spectral Indices: <strong>'
-        f'{_esc(", ".join(indices) if indices else "None")}</strong></span>'
+        _chip_html(
+            "Spectral Indices",
+            f'<strong>{_esc(", ".join(indices) if indices else "None")}</strong>',
+            "Standard remote-sensing spectral indices (NDVI, NDWI, NBR, NDSI, EVI, SAVI, NDBI) "
+            "checked against reference band formulas (FRM-01..03).",
+        )
     )
     units = meta.get("checked_unit_conversions") or []
     chips.append(
-        f'<span class="chip">Unit Conversions Checked: <strong>'
-        f'{_esc(", ".join(units) if units else "None")}</strong></span>'
+        _chip_html(
+            "Unit Conversions Checked",
+            f'<strong>{_esc(", ".join(units) if units else "None")}</strong>',
+            "Physical unit conversions verified in code/prose (such as m2 to km2, Kelvin to "
+            "Celsius, or optical reflectance scale factors; FRM-04).",
+        )
     )
     arith = meta.get("arithmetic_expressions_checked", 0)
     chips.append(
-        f'<span class="chip">Arithmetic Expressions Verified: <strong>{arith}</strong></span>'
+        _chip_html(
+            "Arithmetic Expressions Verified",
+            f"<strong>{arith}</strong>",
+            "Inline mathematical calculations in the response re-evaluated via safe Python AST "
+            "(MTH-01).",
+        )
     )
     return f'<div class="chip-row">{"".join(chips)}</div>'
 
@@ -624,18 +1241,34 @@ def _render_replication_panel(meta: dict[str, Any]) -> str:
     if truth_rows:
         rows = "".join(
             f"<tr><td>{_esc(r.get('sub_question', '—'))}</td>"
-            f"<td><code>{_esc(r.get('code', ''))}</code></td>"
+            f"<td>{_check_code_html(str(r.get('code', '')))}</td>"
             f"<td>{_esc(r.get('expected'))}</td>"
             f"<td>{_esc(r.get('gee_result'))}</td>"
             f"<td>{_esc(r.get('actual'))}</td>"
             f"<td><strong>{_esc(r.get('classification', ''))}</strong></td></tr>"
             for r in truth_rows
         )
+        tt_tip = _tip(
+            "Three-way numerical comparison across Reference Ground Truth, Independent GEE "
+            "Replication, and Candidate Answer (REP-02..REP-06).",
+            title="3-Way Replication Truth Table",
+        )
+        tt_head = (
+            _th("Sub-question", "Metric or intermediate step evaluated against ground truth.")
+            + _th("Code", "Canonical REP-02..REP-06 truth-table outcome code.")
+            + _th("Expected", "Reference ground-truth value.")
+            + _th("Replicated GEE", "Value obtained by independent Step 5 GEE re-execution.")
+            + _th("Candidate Answer", "Value reported in the candidate answer under audit.")
+            + _th(
+                "Classification",
+                "Truth-table state (replicated_correctly, detected_incorrect, replicated_a_false, "
+                "failed_replicate_truth, or failed_replicate_false).",
+            )
+        )
         blocks.append(
-            "<h4>3-Way Replication Truth Table</h4>"
+            f"<h4>3-Way Replication Truth Table{tt_tip}</h4>"
             '<table class="data-table">'
-            "<thead><tr><th>Sub-question</th><th>Code</th><th>Expected</th>"
-            "<th>Replicated GEE</th><th>Candidate Answer</th><th>Classification</th></tr></thead>"
+            f"<thead><tr>{tt_head}</tr></thead>"
             f"<tbody>{rows}</tbody></table>"
         )
 
@@ -654,11 +1287,26 @@ def _render_replication_panel(meta: dict[str, Any]) -> str:
                 f'<td><span class="badge {badge_cls}">{badge_txt}</span></td></tr>'
             )
         rows = "".join(row_items)
+        dc_tip = _tip(
+            "Direct reference-free reproducibility comparison (REP-10) checking whether "
+            "independent GEE re-execution from the abstract DAG reproduces the candidate numbers "
+            "within tolerance.",
+            title="Candidate vs. Independent Replication",
+        )
+        dc_head = (
+            _th("Metric", "Output variable name matched between candidate and replication.")
+            + _th("Candidate", "Numeric value reported by the candidate answer.")
+            + _th("Replicated GEE", "Numeric value produced by independent GEE execution.")
+            + _th("Units", "Measurement unit for the compared metric.")
+            + _th(
+                "Match",
+                "MATCH when relative difference is within Step 5 tolerance, else MISMATCH.",
+            )
+        )
         blocks.append(
-            "<h4>Candidate vs. Independent Replication</h4>"
+            f"<h4>Candidate vs. Independent Replication{dc_tip}</h4>"
             '<table class="data-table">'
-            "<thead><tr><th>Metric</th><th>Candidate</th><th>Replicated GEE</th>"
-            "<th>Units</th><th>Match</th></tr></thead>"
+            f"<thead><tr>{dc_head}</tr></thead>"
             f"<tbody>{rows}</tbody></table>"
         )
 
@@ -671,10 +1319,20 @@ def _render_replication_panel(meta: dict[str, Any]) -> str:
             f"<td>{_esc(e.get('source', ''))}</td></tr>"
             for e in extracted[:12]
         )
+        ex_tip = _tip(
+            "Numeric values extracted from the independent Step 5 GEE replication run (REP-07).",
+            title="Replicated Numerical Outputs",
+        )
+        ex_head = (
+            _th("Variable", "Parsed variable name or numeric token identifier.")
+            + _th("Value", "Extracted numerical value from replicated output.")
+            + _th("Unit", "Detected physical unit suffix, if any.")
+            + _th("Extractor", "Extraction method (<RESULT> XML parser or regex fallback).")
+        )
         blocks.append(
-            "<h4>Replicated Numerical Outputs</h4>"
+            f"<h4>Replicated Numerical Outputs{ex_tip}</h4>"
             '<table class="data-table">'
-            "<thead><tr><th>Variable</th><th>Value</th><th>Unit</th><th>Extractor</th></tr></thead>"
+            f"<thead><tr>{ex_head}</tr></thead>"
             f"<tbody>{rows}</tbody></table>"
         )
 
@@ -715,11 +1373,35 @@ def _render_sensitivity_panel(meta: dict[str, Any]) -> str:
             f"<td>{float(info.get('cv', 0.0)):.4f}</td>"
             f'<td><span class="badge {bar_cls}">{"PASS" if within else "EXCEEDED"}</span></td></tr>'
         )
+    sen_tip = _tip(
+        "Evaluates how much the output changes when perturbing temporal window, spatial AOI, "
+        "index thresholds, or sensor datasets (SEN-02..08).",
+        title="Perturbation Sensitivity Summary",
+    )
+    sen_head = (
+        _th("Axis", "Perturbation dimension tested (temporal, spatial, threshold, or dataset).")
+        + _th("Baseline", "Unperturbed baseline metric value (SEN-01).")
+        + _th("Perturbed", "Most divergent output value observed across perturbed runs.")
+        + _th("Rel. Delta", "Maximum relative change |perturbed - baseline| / |baseline|.")
+        + _th(
+            "Drift vs 2&times;Tol",
+            "Visual bar scaled to 2x tolerance: green <= tolerance, amber <= 2x tolerance, "
+            "rose > 2x tolerance.",
+            title="Drift vs 2x Tolerance",
+        )
+        + _th(
+            "CV",
+            "Coefficient of variation (std / |mean|) across baseline and perturbed runs (SEN-07).",
+        )
+        + _th(
+            "Bounds",
+            "PASS if relative delta stays within the tolerance band (SEN-06), else EXCEEDED.",
+        )
+    )
     return (
-        f"<h4>Perturbation Sensitivity Summary (tolerance = {tol:.0%})</h4>"
+        f"<h4>Perturbation Sensitivity Summary (tolerance = {tol:.0%}){sen_tip}</h4>"
         '<table class="data-table">'
-        "<thead><tr><th>Axis</th><th>Baseline</th><th>Perturbed</th><th>Rel. Delta</th>"
-        "<th>Drift vs 2&times;Tol</th><th>CV</th><th>Bounds</th></tr></thead>"
+        f"<thead><tr>{sen_head}</tr></thead>"
         f'<tbody>{"".join(rows)}</tbody></table>'
     )
 
@@ -746,33 +1428,73 @@ def _render_litwebreview_panel(meta: dict[str, Any]) -> str:
 
     chips: list[str] = []
     if verdict:
-        chips.append(f'<span class="chip">Consensus: <strong>{_esc(verdict)}</strong></span>')
-    chips.append(f'<span class="chip">Sources: <strong>{len(sources)}</strong></span>')
+        chips.append(
+            _chip_html(
+                "Consensus",
+                f"<strong>{_esc(verdict)}</strong>",
+                "Qualitative scientific consensus verdict (LIT-04) bounded by source "
+                "comparability.",
+            )
+        )
+    chips.append(
+        _chip_html(
+            "Sources",
+            f"<strong>{len(sources)}</strong>",
+            "Deduplicated external papers, preprints, agency bulletins, and web sources (LIT-02).",
+        )
+    )
     if isinstance(comp_counts, dict) and comp_counts:
         n_direct = int(comp_counts.get("direct_comparable", 0))
         n_partial = int(comp_counts.get("partially_comparable", 0))
         n_indirect = int(comp_counts.get("contextual_only", 0)) + int(
             comp_counts.get("not_comparable", 0)
         )
-        chips.append(f'<span class="chip">Direct Answer: <strong>{n_direct}</strong></span>')
+        chips.append(
+            _chip_html(
+                "Direct Answer",
+                f"<strong>{n_direct}</strong>",
+                "External sources matching the exact spatial extent, time window, and metric "
+                "(LIT-01).",
+            )
+        )
         if n_partial:
             chips.append(
-                f'<span class="chip">Partially Comparable: <strong>{n_partial}</strong></span>'
+                _chip_html(
+                    "Partially Comparable",
+                    f"<strong>{n_partial}</strong>",
+                    "Sources covering the same event/region with noted scope or method "
+                    "differences.",
+                )
             )
         if n_indirect:
             chips.append(
-                f'<span class="chip">Contextual / Non-Comparable: '
-                f"<strong>{n_indirect}</strong></span>"
+                _chip_html(
+                    "Contextual / Non-Comparable",
+                    f"<strong>{n_indirect}</strong>",
+                    "Background or broader-region sources retained for context but excluded from "
+                    "false numeric contradiction flags.",
+                )
             )
     for st_key, count in sorted(type_counts.items()):
         lbl = str(st_key).replace("_", " ").title()
-        chips.append(f'<span class="chip">{_esc(lbl)}: <strong>{count}</strong></span>')
+        chips.append(
+            _chip_html(
+                lbl,
+                f"<strong>{count}</strong>",
+                f"Count of reviewed external sources in category '{lbl}'.",
+            )
+        )
     if chips:
         blocks.append(f'<div class="chip-row">{"".join(chips)}</div>')
 
     synthesis = str(meta.get("executive_synthesis", "")).strip()
     if synthesis:
-        blocks.append(f'<div class="question-box">{_esc(synthesis)}</div>')
+        syn_tip = _tip(
+            "Step 8 synthesis reconciling candidate findings and Steps 1-7 caveats with external "
+            "literature, space-agency reports, and web evidence.",
+            title="Literature & Web Synthesis",
+        )
+        blocks.append(f'<div class="question-box">{_esc(synthesis)}{syn_tip}</div>')
 
     comparisons = meta.get("metric_comparisons") or []
     if comparisons:
@@ -829,12 +1551,35 @@ def _render_litwebreview_panel(meta: dict[str, Any]) -> str:
                 f"<td>{src_html}</td></tr>"
             )
         if mc_rows:
+            mc_tip = _tip(
+                "Comparability-aware quantitative comparison (LIT-03) of candidate numbers "
+                "against published external values or [min, max] ranges.",
+                title="Quantitative Literature Comparison",
+            )
+            mc_head = (
+                _th("Metric", "Candidate EO variable or quantity compared.")
+                + _th("Candidate", "Value reported by the candidate answer.")
+                + _th("External Ref", "Published value or [min, max] range in the external source.")
+                + _th("Unit", "Physical unit used for comparison.")
+                + _th(
+                    "Concordance",
+                    "LIT-03 agreement level (consistent, partially consistent, divergent, "
+                    "contradictory, or uncomparable).",
+                )
+                + _th(
+                    "Comparability &amp; Scope",
+                    "Comparability level and any spatial, temporal, metric, or sensor mismatches.",
+                    title="Comparability & Scope",
+                )
+                + _th(
+                    "Source",
+                    "External study, agency activation, or report providing the reference.",
+                )
+            )
             blocks.append(
-                "<h4>Quantitative Comparison vs. External Literature &amp; Reports</h4>"
+                f"<h4>Quantitative Comparison vs. External Literature &amp; Reports{mc_tip}</h4>"
                 '<div class="table-wrapper"><table class="data-table">'
-                "<thead><tr><th>Metric</th><th>Candidate</th><th>External Ref</th>"
-                "<th>Unit</th><th>Concordance</th><th>Comparability &amp; Scope</th>"
-                "<th>Source</th></tr></thead>"
+                f"<thead><tr>{mc_head}</tr></thead>"
                 f"<tbody>{''.join(mc_rows)}</tbody></table></div>"
             )
 
@@ -845,7 +1590,7 @@ def _render_litwebreview_panel(meta: dict[str, Any]) -> str:
             if not isinstance(tr, dict):
                 continue
             cids = " ".join(
-                f'<code class="check-code">{_esc(cid)}</code>'
+                _check_code_html(str(cid))
                 for cid in (tr.get("check_ids") or [])
             ) or "&mdash;"
             align = str(tr.get("alignment", "contextualizes"))
@@ -859,11 +1604,29 @@ def _render_litwebreview_panel(meta: dict[str, Any]) -> str:
                 f"{_esc(align.replace('_', ' ').upper())}</span></td></tr>"
             )
         if tr_rows:
+            tr_tip = _tip(
+                "Cross-references internal validation flags/caveats from earlier steps against "
+                "published domain studies and agency reports (LIT-05).",
+                title="Steps 1-7 Triangulation",
+            )
+            tr_head = (
+                _th(
+                    "Prior Step",
+                    "Earlier validation step whose finding or caveat is triangulated.",
+                )
+                + _th("Codes", "Canonical XXX-NN check codes linked to this triangulation note.")
+                + _th("Internal Finding", "Caveat, discrepancy, or behavior observed internally.")
+                + _th("External Context", "How external literature/reports explain or qualify it.")
+                + _th(
+                    "Alignment",
+                    "Relationship (confirms, explains caveat, qualifies, contextualizes, or "
+                    "contradicts).",
+                )
+            )
             blocks.append(
-                "<h4>Triangulation With Steps 1&ndash;7 Validation Outcomes</h4>"
+                f"<h4>Triangulation With Steps 1&ndash;7 Validation Outcomes{tr_tip}</h4>"
                 '<div class="table-wrapper"><table class="data-table">'
-                "<thead><tr><th>Prior Step</th><th>Codes</th><th>Internal Finding</th>"
-                "<th>External Context</th><th>Alignment</th></tr></thead>"
+                f"<thead><tr>{tr_head}</tr></thead>"
                 f"<tbody>{''.join(tr_rows)}</tbody></table></div>"
             )
 
@@ -910,11 +1673,33 @@ def _render_litwebreview_panel(meta: dict[str, Any]) -> str:
                 f"<td>{_esc(finding)}</td></tr>"
             )
         if src_rows:
+            src_tip = _tip(
+                "Deduplicated external bibliography with source category, LIT-01 comparability "
+                "classification, venue/agency, and extracted finding (LIT-02 & LIT-07).",
+                title="Verified External Sources",
+            )
+            src_head = (
+                _th("Title", "Publication, preprint, agency bulletin, or article title and link.")
+                + _th(
+                    "Type",
+                    "Source category (Journal Article, Arxiv Preprint, Government Agency, etc.).",
+                )
+                + _th(
+                    "Comparability",
+                    "LIT-01 classification (Direct Answer, Partially Comparable, Contextual Only, "
+                    "or Not Comparable) plus any scope mismatch notes.",
+                )
+                + _th(
+                    "Venue / Agency",
+                    "Publishing journal, institution, or space/government agency.",
+                )
+                + _th("Year", "Publication or release year.")
+                + _th("Key Finding", "Concise quantitative or domain takeaway from this source.")
+            )
             blocks.append(
-                f"<h4>Verified External Sources ({len(src_rows)})</h4>"
+                f"<h4>Verified External Sources ({len(src_rows)}){src_tip}</h4>"
                 '<div class="table-wrapper"><table class="data-table">'
-                "<thead><tr><th>Title</th><th>Type</th><th>Comparability</th>"
-                "<th>Venue / Agency</th><th>Year</th><th>Key Finding</th></tr></thead>"
+                f"<thead><tr>{src_head}</tr></thead>"
                 f"<tbody>{''.join(src_rows)}</tbody></table></div>"
             )
 
@@ -930,7 +1715,7 @@ def _render_step_findings_table(findings: list[ValidationFinding]) -> str:
         sv_cls = _severity_css_class(f.severity)
         row_items.append(
             "<tr>"
-            f'<td><code class="check-code">{_esc(f.check_id)}</code></td>'
+            f"<td>{_check_code_html(f.check_id)}</td>"
             f"<td><code>{_esc(f.check_name)}</code></td>"
             f'<td><span class="badge {st_cls}">{_esc(f.status.value.upper())}</span></td>'
             f'<td><span class="sev-pill {sv_cls}">{_esc(f.severity.value.upper())}</span></td>'
@@ -938,18 +1723,33 @@ def _render_step_findings_table(findings: list[ValidationFinding]) -> str:
             "</tr>"
         )
     rows = "".join(row_items)
+    head = (
+        _th(
+            "Code",
+            "Canonical GeoSTARS XXX-NN check code. Hover (?) on any code for its definition.",
+        )
+        + _th("Check", "Internal check identifier within this validation component.")
+        + _th("Status", "Check outcome: PASS, WARN, FAIL, or SKIP.")
+        + _th("Severity", "Impact level: CRITICAL (causes FAIL), WARNING (causes WARN), or INFO.")
+        + _th("Message", "Detailed diagnostic explanation produced by the check.")
+    )
     return (
         '<table class="data-table">'
-        "<thead><tr><th>Code</th><th>Check</th><th>Status</th><th>Severity</th>"
-        "<th>Message</th></tr></thead>"
+        f"<thead><tr>{head}</tr></thead>"
         f"<tbody>{rows}</tbody></table>"
     )
 
 
 def _render_consolidated_findings(findings: list[ValidationFinding]) -> str:
+    sec_tip = _tip(
+        "Unified filterable ledger of all findings emitted across every validation step. Use the "
+        "severity filter pills on the right to isolate Critical or Warning items.",
+        title="Consolidated Findings",
+    )
     if not findings:
         return (
-            '<section class="card"><h2>All Findings</h2>'
+            f'<section id="consolidated-findings" class="card ve-section">'
+            f"<h2>All Findings{sec_tip}</h2>"
             '<p class="muted">No findings have been emitted yet.</p></section>'
         )
 
@@ -959,7 +1759,7 @@ def _render_consolidated_findings(findings: list[ValidationFinding]) -> str:
         sv_cls = _severity_css_class(f.severity)
         row_items.append(
             f'<tr data-severity="{_esc(f.severity.value)}">'
-            f'<td><code class="check-code">{_esc(f.check_id)}</code></td>'
+            f"<td>{_check_code_html(f.check_id)}</td>"
             f"<td><code>{_esc(f.component)}</code></td>"
             f"<td><code>{_esc(f.check_name)}</code></td>"
             f'<td><span class="badge {st_cls}">{_esc(f.status.value.upper())}</span></td>'
@@ -968,12 +1768,24 @@ def _render_consolidated_findings(findings: list[ValidationFinding]) -> str:
             "</tr>"
         )
     rows = "".join(row_items)
+    filter_tip = _tip(
+        "Filter table rows client-side by finding severity (All, Critical, Warning, or Info).",
+        title="Severity Filter",
+    )
+    head = (
+        _th("Code", "Canonical GeoSTARS XXX-NN check code.")
+        + _th("Step", "Validation component that emitted this finding.")
+        + _th("Check", "Specific rule or rubric criterion evaluated.")
+        + _th("Status", "Check pass/warn/fail/skip outcome.")
+        + _th("Severity", "Severity tier (CRITICAL, WARNING, or INFO).")
+        + _th("Message", "Human-readable diagnostic finding and evidence.")
+    )
     return f"""
     <section id="consolidated-findings" class="card ve-section">
       <div class="findings-header">
         <div>
           <span class="section-eyebrow">Audit Findings</span>
-          <h2 class="section-heading">Consolidated Findings ({len(findings)})</h2>
+          <h2 class="section-heading">Consolidated Findings ({len(findings)}){sec_tip}</h2>
         </div>
         <div class="filter-bar">
           <button type="button" class="filter-btn active"
@@ -984,13 +1796,14 @@ def _render_consolidated_findings(findings: list[ValidationFinding]) -> str:
                   onclick="filterFindings('warning', this)">Warning</button>
           <button type="button" class="filter-btn"
                   onclick="filterFindings('info', this)">Info</button>
+          {filter_tip}
         </div>
       </div>
       <div class="table-wrapper">
       <table class="data-table">
         <thead>
           <tr>
-            <th>Code</th><th>Step</th><th>Check</th><th>Status</th><th>Severity</th><th>Message</th>
+            {head}
           </tr>
         </thead>
         <tbody id="all-findings-body">{rows}</tbody>

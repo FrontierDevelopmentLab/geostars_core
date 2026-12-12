@@ -7,6 +7,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+from geostars_core.reporting import render_md_help_link
 from geostars_core.validation import (
     ComponentResult,
     Severity,
@@ -1060,32 +1061,88 @@ def render_litwebreview_markdown(
     if comp_counts.get("unclassified", 0):
         comp_summary += f" | Unclassified: {comp_counts['unclassified']}"
 
+    h_title = render_md_help_link(
+        "Step 8 external literature and web triangulation dossier cross-checking candidate EO "
+        "claims and Steps 1-7 caveats against journals, preprints, space/government agencies, "
+        "scientific networks, and reputable news.",
+        title="Literature & Web Review Report",
+    )
+    h_status = render_md_help_link(
+        "Overall Step 8 status aggregated from LIT-01..07 checks (PASS, WARN, FAIL, or SKIP).",
+        title="Validation Status",
+    )
+    h_verdict = render_md_help_link(
+        "Qualitative scientific consensus (LIT-04) bounded by LIT-01 source comparability.",
+        title="External Consensus Verdict",
+    )
+    h_sources = render_md_help_link(
+        "Count of deduplicated external references verified in this review (LIT-02 & LIT-07).",
+        title="Unique Sources Reviewed",
+    )
+    h_comp = render_md_help_link(
+        "Breakdown of external sources by spatial, temporal, and metric comparability to the "
+        "exact question.",
+        title="Answer Comparability (LIT-01)",
+    )
     lines: list[str] = [
-        "# Literature & Web Review Report (Step 8: `geostars-litwebreview`)",
+        f"# Literature & Web Review Report (Step 8: `geostars-litwebreview`) {h_title}",
         "",
-        f"- **Validation Status**: `{result.status.value.upper()}`",
-        f"- **External Consensus Verdict**: **{verdict}**",
-        f"- **Unique Sources Reviewed**: {len(sources)}",
-        f"- **Answer Comparability (`LIT-01`)**: {comp_summary}",
+        f"- **Validation Status** {h_status}: `{result.status.value.upper()}`",
+        f"- **External Consensus Verdict** {h_verdict}: **{verdict}**",
+        f"- **Unique Sources Reviewed** {h_sources}: {len(sources)}",
+        f"- **Answer Comparability (`LIT-01`)** {h_comp}: {comp_summary}",
     ]
     if mismatches:
         mm_labels = ", ".join(
             MISMATCH_DIMENSION_LABELS.get(m, str(m).replace("_", " ")) for m in mismatches
         )
-        lines.append(f"- **Observed Scope / Metric Mismatches**: {mm_labels}")
+        h_mm = render_md_help_link(
+            "Noted differences in spatial extent, temporal span, metric definition, or sensor "
+            "methodology between external references and the candidate question.",
+            title="Scope / Metric Mismatches",
+        )
+        lines.append(f"- **Observed Scope / Metric Mismatches** {h_mm}: {mm_labels}")
     if question.strip():
         lines.append(f"- **Question**: {question.strip()}")
     if synthesis:
-        lines.extend(["", "## Executive Synthesis", "", synthesis])
+        h_syn = render_md_help_link(
+            "Scientific synthesis reconciling candidate EO outputs and internal validation "
+            "caveats with external published evidence.",
+            title="Executive Synthesis",
+        )
+        lines.extend(["", f"## Executive Synthesis {h_syn}", "", synthesis])
 
     if comparisons:
+        h_qcomp = render_md_help_link(
+            "Comparability-aware numerical comparison (LIT-03) of candidate <RESULT> metrics "
+            "against published external values or [min, max] ranges.",
+            title="Quantitative Comparison",
+        )
+        c_m = render_md_help_link("Candidate metric name.", title="Metric")
+        c_cand = render_md_help_link("Value reported by the candidate answer.", title="Candidate")
+        c_ext = render_md_help_link(
+            "Published value or [min, max] range in the external reference.",
+            title="External Reference",
+        )
+        c_u = render_md_help_link("Physical unit of measurement.", title="Unit")
+        c_conc = render_md_help_link(
+            "LIT-03 agreement tier (consistent, partially consistent, divergent, "
+            "contradictory, or uncomparable).",
+            title="Concordance",
+        )
+        c_sc = render_md_help_link(
+            "Comparability classification and any scope/methodology mismatch notes.",
+            title="Comparability & Scope",
+        )
+        c_src = render_md_help_link("External reference title.", title="Source")
         lines.extend(
             [
                 "",
-                "## Quantitative Comparison Against External Sources",
+                f"## Quantitative Comparison Against External Sources {h_qcomp}",
                 "",
-                "| Metric | Candidate | External Reference | Unit | Concordance | "
-                "Comparability & Scope Notes | Source |",
+                f"| Metric {c_m} | Candidate {c_cand} | External Reference {c_ext} | "
+                f"Unit {c_u} | Concordance {c_conc} | "
+                f"Comparability & Scope Notes {c_sc} | Source {c_src} |",
                 "| :--- | ---: | ---: | :--- | :--- | :--- | :--- |",
             ]
         )
@@ -1112,12 +1169,31 @@ def render_litwebreview_markdown(
             )
 
     if triangulation:
+        h_tri = render_md_help_link(
+            "Reconciles internal flags and caveats from Steps 1-7 against external scientific "
+            "and agency findings (LIT-05).",
+            title="Steps 1-7 Triangulation",
+        )
+        t_step = render_md_help_link("Prior GeoSTARS validation step.", title="Prior Step")
+        t_cid = render_md_help_link("Canonical XXX-NN check codes.", title="Check IDs")
+        t_int = render_md_help_link(
+            "Internal finding or caveat surfaced in Steps 1-7.", title="Internal Finding"
+        )
+        t_ext = render_md_help_link(
+            "Relevant external paper or agency context.", title="External Context"
+        )
+        t_al = render_md_help_link(
+            "Alignment outcome (confirms, explains caveat, qualifies, contextualizes, or "
+            "contradicts).",
+            title="Alignment",
+        )
         lines.extend(
             [
                 "",
-                "## Triangulation With Steps 1-7 Validation Outcomes",
+                f"## Triangulation With Steps 1-7 Validation Outcomes {h_tri}",
                 "",
-                "| Prior Step | Check IDs | Internal Finding | External Context | Alignment |",
+                f"| Prior Step {t_step} | Check IDs {t_cid} | Internal Finding {t_int} | "
+                f"External Context {t_ext} | Alignment {t_al} |",
                 "| :--- | :--- | :--- | :--- | :--- |",
             ]
         )
@@ -1130,7 +1206,12 @@ def render_litwebreview_markdown(
             )
 
     if sources:
-        lines.extend(["", "## External Sources & Citations", ""])
+        h_bib = render_md_help_link(
+            "Deduplicated bibliography of scholarly papers, preprints, official agency "
+            "bulletins, scientific community reports, and news consulted in Step 8.",
+            title="External Sources & Citations",
+        )
+        lines.extend(["", f"## External Sources & Citations {h_bib}", ""])
         for idx, src in enumerate(sources, start=1):
             st_key: SourceType = src.get("source_type", "other_web")
             st_lbl = SOURCE_TYPE_LABELS.get(st_key, st_key)
@@ -1165,7 +1246,12 @@ def render_litwebreview_markdown(
                 lines.append(f"   - *DOI*: `{src['doi']}`")
 
     if queries:
-        lines.extend(["", "## Search Queries Executed", ""])
+        h_qlist = render_md_help_link(
+            "Exact OpenAlex, arXiv, CrossRef, and live web search queries executed during "
+            "the review for reproducibility.",
+            title="Search Queries Executed",
+        )
+        lines.extend(["", f"## Search Queries Executed {h_qlist}", ""])
         for q in queries:
             lines.append(f"- `{q}`")
 

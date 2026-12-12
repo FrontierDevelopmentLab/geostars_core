@@ -48,13 +48,15 @@ def test_load_real_eoqa_dataset_and_stratifies() -> None:
     questions = load_eoqa_dataset(BENCHMARK_JSON)
     assert len(questions) == 4793
 
-    # Verify flat question/answer schema with no legacy final_qa/steps/original_question fields
-    for q in questions[:15]:
+    # Verify flat question/answer schema with explicit spatial/temporal references and no legacy fields
+    for q in questions:
         assert "steps" not in q.metadata
         assert "original_question" not in q.metadata
         assert "final_qa" not in q.metadata
         assert q.question
         assert q.reference_answer
+        assert isinstance(q.metadata.get("spatial_reference"), str) and q.metadata["spatial_reference"].strip()
+        assert isinstance(q.metadata.get("temporal_reference"), str) and q.metadata["temporal_reference"].strip()
 
     summary = inspect_dataset(questions)
     assert summary["total_questions"] == 4793

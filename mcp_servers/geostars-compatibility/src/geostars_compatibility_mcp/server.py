@@ -24,16 +24,18 @@ server = create_mcp_server(
 @server.tool()
 def prepare_compatibility(
     question: str,
-    graph_raw: str,
+    graph_raw: str = "",
     sanity_metadata: dict[str, Any] | None = None,
+    response_text: str | None = None,
 ) -> dict[str, Any]:
     """Return deterministic pre-check hints and the 4-criterion EO scientific coherence rubric
-    for the host coding agent to assess."""
+    for the host coding agent to assess (supports both Mermaid DAGs and non-code prose)."""
     try:
         return prepare_compatibility_review(
             question,
             graph_raw,
             sanity_metadata=sanity_metadata,
+            response_text=response_text,
         )
     except Exception as exc:
         return format_tool_error(exc, code="prepare_compatibility_failed")

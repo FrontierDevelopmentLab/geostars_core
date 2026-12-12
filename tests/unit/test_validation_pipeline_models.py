@@ -85,6 +85,7 @@ def test_status_rank_and_component_result_aggregation() -> None:
     assert set(as_dict.keys()) == {
         "question_id",
         "question",
+        "mode",
         "overall_status",
         "components",
         "corrections_applied",
@@ -93,6 +94,7 @@ def test_status_rank_and_component_result_aggregation() -> None:
         "summary",
         "metadata",
     }
+    assert as_dict["mode"] == "gee_pipeline"
     assert as_dict["graphs"]["corrected"] == "graph TD\nA-->B"
     assert "[WARN] q001:" in as_dict["summary"]
 

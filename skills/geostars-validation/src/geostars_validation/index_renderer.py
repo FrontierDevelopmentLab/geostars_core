@@ -15,6 +15,11 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
+from geostars_core.reporting import (
+    HELP_POPOVER_BUNDLE,
+    HELP_POPOVER_CSS,
+    render_help_link,
+)
 from geostars_core.validation import ValidationStatus
 from geostars_validation.question_models import QuestionBrief
 from geostars_validation.state import LiveValidationState, atomic_write_text
@@ -140,6 +145,16 @@ class AssetEntry(BaseModel):
 
 def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
+
+
+def _tip(explanation: str, *, title: str = "", as_span: bool = False) -> str:
+    return render_help_link(explanation, title=title, as_span=as_span)
+
+
+def _th(label_html: str, explanation: str, *, cls: str = "", title: str = "") -> str:
+    plain_title = title or html.unescape(label_html)
+    cls_attr = f' class="{cls}"' if cls else ""
+    return f"<th{cls_attr}>{label_html}{_tip(explanation, title=plain_title)}</th>"
 
 
 def _format_size(num_bytes: int) -> str:
@@ -709,6 +724,12 @@ def _render_featured_section(featured: list[AssetEntry]) -> str:
             accent = "ve-featured--sage"
         elif asset.featured_rank == 4:
             accent = "ve-featured--amber"
+        feat_tip = _tip(
+            f"{asset.role}: {asset.description} "
+            f"(Path: {asset.rel_path}, size: {asset.size_human}).",
+            title=asset.name,
+            as_span=True,
+        )
         cards.append(
             f'<a class="featured-card {accent}" href="{_esc(asset.href)}">'
             '<div class="featured-top">'
@@ -716,7 +737,7 @@ def _render_featured_section(featured: list[AssetEntry]) -> str:
             f"{_esc(asset.role)}</span>"
             f'<span class="ext-pill">{_esc(asset.extension)}</span>'
             "</div>"
-            f'<div class="featured-name">{_esc(asset.name)}</div>'
+            f'<div class="featured-name">{_esc(asset.name)}{feat_tip}</div>'
             f'<p class="featured-desc">{_esc(asset.description)}</p>'
             '<div class="featured-meta">'
             f"<code>{_esc(asset.rel_path)}</code>"
@@ -724,10 +745,16 @@ def _render_featured_section(featured: list[AssetEntry]) -> str:
             "</div>"
             "</a>"
         )
+    sec_tip = _tip(
+        "Highlighted primary deliverables in this output bundle: the reader-facing Question "
+        "Scientific Report, the diagnostic Validation Audit dashboard, interactive maps, and "
+        "canonical JSON results.",
+        title="Primary Reports & Deliverables",
+    )
     return (
         '<section id="featured" class="ve-section">'
         '<span class="section-eyebrow">Quick Launch</span>'
-        '<h2 class="section-heading">Primary Reports &amp; Deliverables</h2>'
+        f'<h2 class="section-heading">Primary Reports &amp; Deliverables{sec_tip}</h2>'
         '<p class="section-lead">'
         "Direct entry points into the scientific brief, 8-step validation dashboard, "
         "interactive maps, and canonical validation output."
@@ -795,13 +822,25 @@ def _render_category_sections(assets: list[AssetEntry]) -> tuple[str, list[tuple
             "retreat": "badge--retreat",
         }.get(tone, "badge--ice")
 
+        cat_head = (
+            _th("File", "Relative file link, parent subdirectory, and inline image preview.")
+            + _th("Type", "File extension or format badge.")
+            + _th("Role", "Inferred semantic role within the GeoSTARS EO workflow.")
+            + _th("Description", "Auto-sniffed or brief-provided summary of the file's contents.")
+            + _th("Size", "On-disk file size.", cls="num")
+            + _th("Modified", "Last-modified UTC timestamp.", cls="num")
+        )
+        cat_tip = _tip(
+            f"{desc} ({len(items)} indexed file{'s' if len(items) != 1 else ''}).",
+            title=label,
+        )
         sections_html.append(
             f'<section id="{sec_id}" class="ve-section asset-section" '
             f'data-category="{_esc(cat)}">'
             '<div class="cat-header">'
             "<div>"
             f'<span class="section-eyebrow">Asset Group</span>'
-            f'<h2 class="section-heading">{_esc(label)}</h2>'
+            f'<h2 class="section-heading">{_esc(label)}{cat_tip}</h2>'
             f'<p class="section-lead">{_esc(desc)}</p>'
             "</div>"
             f'<span class="badge {badge_cls}"><span class="badge__dot"></span>'
@@ -809,10 +848,7 @@ def _render_category_sections(assets: list[AssetEntry]) -> tuple[str, list[tuple
             "</div>"
             '<div class="table-wrapper">'
             "<table>"
-            "<thead><tr>"
-            "<th>File</th><th>Type</th><th>Role</th><th>Description</th>"
-            '<th class="num">Size</th><th class="num">Modified</th>'
-            "</tr></thead>"
+            f"<thead><tr>{cat_head}</tr></thead>"
             f"<tbody>{''.join(rows)}</tbody>"
             "</table>"
             "</div>"
@@ -827,15 +863,21 @@ def _render_external_artifacts(external: list[tuple[str, str, str]]) -> str:
         return ""
     cards = "".join(
         f'<a class="artifact-link" href="{_esc(href)}">'
-        f"<strong>{_esc(title)} &#x2197;</strong>"
+        f'<strong>{_esc(title)} &#x2197;{_tip(desc or href, title=title, as_span=True)}</strong>'
         f"<span>{_esc(desc or href)}</span>"
         "</a>"
         for title, href, desc in external
     )
+    ext_tip = _tip(
+        "Workspace or remote URLs declared in question_brief.json that live outside this "
+        "specific output directory.",
+        title="External References",
+    )
     return (
         '<section id="external-refs" class="ve-section">'
         '<span class="section-eyebrow">External References</span>'
-        '<h2 class="section-heading">Linked Workspace Artifacts Outside Output Folder</h2>'
+        '<h2 class="section-heading">'
+        f"Linked Workspace Artifacts Outside Output Folder{ext_tip}</h2>"
         '<p class="section-lead">'
         "Additional artifacts referenced in <code>question_brief.json</code> located outside "
         "this output directory."
@@ -1022,6 +1064,56 @@ def render_index_html(
     )
 
     generated_at = datetime.now(tz=UTC).replace(microsecond=0).isoformat()
+    kicker_tip = _tip(
+        "Top-level recursive catalog indexing every HTML report, JSON record, figure, script, "
+        "diagram, and geospatial dataset generated for this question.",
+        title="Output Asset Index",
+    )
+    bundle_tip = _tip(
+        "Current validation pipeline status (or ASSET DIRECTORY when standalone) and total "
+        "indexed file volume.",
+        title="Bundle Status",
+    )
+    verdict_tip = _tip(
+        "Overall validation status for this output bundle (PASS, WARN, FAIL, IN PROGRESS, or "
+        "ASSET DIRECTORY).",
+        title="Bundle Verdict",
+    )
+    kpi_total_tip = _tip(
+        "Total count of non-hidden files recursively discovered across this output folder and "
+        "its subdirectories.",
+        title="Total Assets Indexed",
+    )
+    kpi_size_tip = _tip(
+        "Combined on-disk byte size of all indexed artifacts in this output directory "
+        "(excluding index.html itself).",
+        title="Bundle Size",
+    )
+    kpi_groups_tip = _tip(
+        "Number of populated semantic asset categories (Reports, Validation Data, Media, "
+        "Diagrams/Docs, Code, Geospatial Data, Other).",
+        title="Asset Groups",
+    )
+    kpi_pipe_tip = _tip(
+        "Completed validation steps out of total active steps when linked to a GeoSTARS "
+        "validation run (or populated asset categories in standalone mode).",
+        title=pipeline_kpi_label,
+    )
+    filter_tip = _tip(
+        "Click any category pill or type in the search box to filter indexed files client-side "
+        "by filename, directory, role, or description.",
+        title="Category & Search Filter",
+    )
+    tree_h2_tip = _tip(
+        "ASCII directory hierarchy showing exact relative file paths, sizes, and inferred roles "
+        "for CLI scripting and archival.",
+        title="Complete Directory Tree",
+    )
+    tree_sum_tip = _tip(
+        "Expand or collapse the full folder hierarchy for this output directory.",
+        title="Directory Tree View",
+    )
+    file_suffix = "s" if len(assets) != 1 else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1035,13 +1127,14 @@ def render_index_html(
   <link href="{_FONTS_HREF}" rel="stylesheet" />
   <style>
 {_CSS}
+{HELP_POPOVER_CSS}
   </style>
 </head>
 <body>
   <nav class="ve-nav" id="ve-nav" aria-label="Asset Index Navigation">
     <div>
       <div class="ve-nav-brand">
-        <span class="ve-nav-kicker">{_esc(kicker)}</span>
+        <span class="ve-nav-kicker">{_esc(kicker)}{kicker_tip}</span>
         <div class="ve-nav-title">{_esc(page_title)}</div>
       </div>
       <ul class="ve-nav-list">
@@ -1049,8 +1142,8 @@ def render_index_html(
       </ul>
     </div>
     <div class="ve-nav-meta">
-      <strong>Bundle Status: {_esc(verdict_label)}</strong>
-      {len(assets)} file{"s" if len(assets) != 1 else ""} ({_esc(_format_size(total_bytes))})
+      <strong>Bundle Status: {_esc(verdict_label)}{bundle_tip}</strong>
+      {len(assets)} file{file_suffix} ({_esc(_format_size(total_bytes))})
       across {populated_cats} category group{"s" if populated_cats != 1 else ""}.
       <div class="ve-nav-actions">
         {"".join(sidebar_btns)}
@@ -1064,7 +1157,7 @@ def render_index_html(
         <div class="hero-meta-row">
           {pills_html}
           <span class="badge {verdict_cls}">
-            <span class="badge__dot"></span>{_esc(verdict_label)}
+            <span class="badge__dot"></span>{_esc(verdict_label)}{verdict_tip}
           </span>
         </div>
         <h1 class="hero-title">{_esc(page_title)}</h1>
@@ -1074,7 +1167,7 @@ def render_index_html(
 
       <div class="kpi-grid">
         <div class="ve-kpi ve-kpi--ice">
-          <div class="kpi-label">Total Assets Indexed</div>
+          <div class="kpi-label">Total Assets Indexed{kpi_total_tip}</div>
           <div class="kpi-value-row">
             <span class="kpi-value kpi-value--ice">{len(assets)}</span>
             <span class="kpi-unit">files</span>
@@ -1082,14 +1175,14 @@ def render_index_html(
           <div class="kpi-sub">{len(subdirs)} nested subdirectory(ies) scanned recursively</div>
         </div>
         <div class="ve-kpi ve-kpi--sage">
-          <div class="kpi-label">Bundle Size</div>
+          <div class="kpi-label">Bundle Size{kpi_size_tip}</div>
           <div class="kpi-value-row">
             <span class="kpi-value kpi-value--sage">{_esc(_format_size(total_bytes))}</span>
           </div>
           <div class="kpi-sub">Excluding this <code>index.html</code> catalog</div>
         </div>
         <div class="ve-kpi ve-kpi--amber">
-          <div class="kpi-label">Asset Groups</div>
+          <div class="kpi-label">Asset Groups{kpi_groups_tip}</div>
           <div class="kpi-value-row">
             <span class="kpi-value kpi-value--warm">{populated_cats}</span>
             <span class="kpi-unit">categories</span>
@@ -1097,7 +1190,7 @@ def render_index_html(
           <div class="kpi-sub">{len(featured)} primary report/deliverable highlight(s)</div>
         </div>
         <div class="ve-kpi {verdict_kpi}">
-          <div class="kpi-label">{_esc(pipeline_kpi_label)}</div>
+          <div class="kpi-label">{_esc(pipeline_kpi_label)}{kpi_pipe_tip}</div>
           <div class="kpi-value-row">
             <span class="kpi-value">{_esc(pipeline_kpi_val)}</span>
           </div>
@@ -1112,6 +1205,7 @@ def render_index_html(
       <div class="filter-toolbar">
         <div class="filter-pills" role="group" aria-label="Filter assets by category">
           {"".join(filter_pills)}
+          {filter_tip}
         </div>
         <div class="search-wrap">
           <input type="search" id="asset-search" class="search-input"
@@ -1128,12 +1222,14 @@ def render_index_html(
 
     <section id="directory-tree" class="ve-section">
       <span class="section-eyebrow">Folder Structure</span>
-      <h2 class="section-heading">Complete Directory Tree</h2>
+      <h2 class="section-heading">Complete Directory Tree{tree_h2_tip}</h2>
       <p class="section-lead">
         Exact relative paths inside <code>{_esc(root.name)}/</code> for scripting and archival.
       </p>
       <details class="ve-details" open>
-        <summary>Directory Tree ({len(assets)} file{"s" if len(assets) != 1 else ""})</summary>
+        <summary>
+          <span>Directory Tree ({len(assets)} file{file_suffix}){tree_sum_tip}</span>
+        </summary>
         <div class="details-body">
           <pre class="ve-code">{_esc(tree_text)}</pre>
         </div>
@@ -1144,6 +1240,7 @@ def render_index_html(
       Generated by <code>geostars-validation</code> &bull; Output Index &bull; {_esc(generated_at)}
     </footer>
   </main>
+  {HELP_POPOVER_BUNDLE}
 
   <script>
 {_CLIENT_JS}

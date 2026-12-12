@@ -28,7 +28,8 @@ optional `sensitivity_results.json`).
       "unit": "km2 (-26.69%)",
       "subtitle": "Contracted from 130.32 km2 (2021) to 95.53 km2 (2026).",
       "sensitivity_range": "Sensitivity range: 34.51 - 35.04 km2",
-      "accent": "alert"
+      "accent": "alert",
+      "explanation": "Net 5-year contraction in clean glacier snow and ice area across the Mont Blanc massif derived from 20 m Sentinel-2 NDSI composites."
     },
     {
       "label": "Bossons Terminus Retreat",
@@ -108,3 +109,4 @@ optional `sensitivity_results.json`).
 - `caveats[*].check_ids`: Any canonical GeoSTARS check codes (`INT-*`, `SAN-*`, `CMP-*`, `FRM-*`, `MTH-*`, `REP-*`, `FAC-*`, `SEN-*`) already addressed by the caveat; uncovered `WARNING` / `CRITICAL` findings from Steps 1–7 are automatically appended as caveat cards.
 - `artifacts[*].is_map`: Adds an **Open Interactive Map ↗** CTA button in the sticky sidebar.
 - `artifacts[*].is_sensitivity_plot`: Embeds the image inside a collapsible viewer in Section 04.
+- `explanation` (optional on `kpis[*]`, `charts[*]`, `breakdown_tables[*]`, `methodology_notes[*]`, `caveats[*]`, `artifacts[*]`): Plain-language domain explanation displayed when hovering/focusing/tapping the `(?)` badge on that card, chart, or table (falls back to a deterministic explanation when omitted).

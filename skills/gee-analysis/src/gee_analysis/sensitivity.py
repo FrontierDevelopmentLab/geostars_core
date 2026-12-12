@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from gee_analysis.executor import check_gee_script, execute_gee_python
+from geostars_core.reporting import render_md_help_link
 
 
 class SensibleVariableSpec(BaseModel):
@@ -373,27 +374,70 @@ def _render_markdown_summary(
     plot_filename: str,
     errors: list[dict[str, Any]],
 ) -> str:
-    lines: list[str] = ["# Sensitivity Analysis Report", ""]
+    h_report = render_md_help_link(
+        "Deterministic one-at-a-time parameter sweep quantifying how sensitive the GEE "
+        "script's <RESULT> outputs are to tunable thresholds, dates, or spatial parameters.",
+        title="Sensitivity Analysis Report",
+    )
+    lines: list[str] = [f"# Sensitivity Analysis Report {h_report}", ""]
     if question:
-        lines.extend(["## Question", "", question, ""])
+        h_q = render_md_help_link(
+            "Earth Observation question evaluated by the baseline and perturbed GEE runs.",
+            title="Question",
+        )
+        lines.extend([f"## Question {h_q}", "", question, ""])
 
-    lines.extend(["## Output Variables", ""])
+    h_out = render_md_help_link(
+        "Target <RESULT> XML metrics tracked across every perturbed parameter execution.",
+        title="Output Variables",
+    )
+    lines.extend([f"## Output Variables {h_out}", ""])
     for ov in output_vars:
         unit = output_units.get(ov, "")
         meaning = output_meanings.get(ov, "")
         unit_str = f" ({unit})" if unit else ""
         meaning_str = f": {meaning}" if meaning else ""
-        lines.append(f"- **{ov}**{unit_str}{meaning_str}")
+        ov_tip = render_md_help_link(
+            meaning or f"Tracked <RESULT> output variable '{ov}'{unit_str}.",
+            title=ov,
+        )
+        lines.append(f"- **{ov}**{unit_str}{meaning_str} {ov_tip}")
 
-    lines.extend(["", "## Perturbed Input Variables", ""])
+    h_in = render_md_help_link(
+        "Continuous or integer input parameters varied across their plausible domain ranges "
+        "around the baseline setting.",
+        title="Perturbed Input Variables",
+    )
+    lines.extend(["", f"## Perturbed Input Variables {h_in}", ""])
     for var in sampled_specs:
+        vname = str(var["name"])
+        h_var = render_md_help_link(
+            str(var.get("explanation") or f"Tunable GEE script input parameter '{vname}'."),
+            title=vname,
+        )
+        h_base = render_md_help_link(
+            "Default parameter value used in the primary baseline GEE execution.",
+            title="Baseline",
+        )
+        h_range = render_md_help_link(
+            "Minimum and maximum plausible bounds [min, max] explored during the sweep.",
+            title="Range",
+        )
+        h_samp = render_md_help_link(
+            "Deterministically spaced test values around the baseline executed in GEE.",
+            title="Sampled values",
+        )
+        h_imp = render_md_help_link(
+            "Prior expected sensitivity tier (LOW, MEDIUM, or HIGH) for this parameter.",
+            title="Estimated impact",
+        )
         lines.extend(
             [
-                f"### `{var['name']}`",
-                f"- **Baseline**: `{var['value']}` ({var['type']})",
-                f"- **Range**: `{var['value_range']}`",
-                f"- **Sampled values**: `{var['sample_values']}`",
-                f"- **Estimated impact**: `{var['estimated_impact']}`",
+                f"### `{vname}` {h_var}",
+                f"- **Baseline** {h_base}: `{var['value']}` ({var['type']})",
+                f"- **Range** {h_range}: `{var['value_range']}`",
+                f"- **Sampled values** {h_samp}: `{var['sample_values']}`",
+                f"- **Estimated impact** {h_imp}: `{var['estimated_impact']}`",
             ]
         )
         if var.get("explanation"):
@@ -402,16 +446,25 @@ def _render_markdown_summary(
             lines.append(f"- **Justification**: {var['estimated_impact_justification']}")
         lines.append("")
 
+    h_chart = render_md_help_link(
+        "Multi-panel grid plotting each output metric (rows) vs. each perturbed input "
+        "variable (columns), with red dots marking unperturbed baseline outputs.",
+        title="Sensitivity Chart",
+    )
     lines.extend(
         [
-            "## Sensitivity Chart",
+            f"## Sensitivity Chart {h_chart}",
             "",
             f"![Sensitivity Plot]({plot_filename})",
             "",
         ]
     )
     if errors:
-        lines.extend(["## Sample Execution Errors", ""])
+        h_err = render_md_help_link(
+            "Parameter sample values that raised runtime errors or failed GEE execution.",
+            title="Sample Execution Errors",
+        )
+        lines.extend([f"## Sample Execution Errors {h_err}", ""])
         for err in errors:
             lines.append(
                 f"- `{err['variable']}={err['value']}`: {err['error']}"

@@ -136,19 +136,26 @@ def _eval_ast_node(node: ast.AST) -> float:
 
 def check_formulas_and_maths(
     question: str,
-    graph_raw: str,
+    graph_raw: str = "",
     *,
     code: str | None = None,
     response_text: str | None = None,
     check_arithmetic: bool = True,
 ) -> ComponentResult:
     """Verify spectral index definitions, band usage, unit conversions, and inline arithmetic."""
-    graph = parse_validation_mermaid(graph_raw)
+    has_pipeline = bool(graph_raw.strip()) or bool(code and code.strip())
+    graph = parse_validation_mermaid(graph_raw) if graph_raw.strip() else None
     findings: list[ValidationFinding] = []
-    corpus = _build_corpus(question, graph.raw, [n.label for n in graph.nodes], code)
+    corpus = _build_corpus(
+        question,
+        graph.raw if graph is not None else "",
+        [n.label for n in graph.nodes] if graph is not None else [],
+        code,
+        response_text,
+    )
 
     detected_indices = _check_indices(corpus, code, findings)
-    checked_units = _check_units(question, corpus, findings)
+    checked_units = _check_units(question, corpus, findings, has_pipeline=has_pipeline)
 
     arithmetic_checked = 0
     if check_arithmetic and response_text is not None:
@@ -158,6 +165,7 @@ def check_formulas_and_maths(
         "detected_indices": detected_indices,
         "checked_unit_conversions": checked_units,
         "arithmetic_expressions_checked": arithmetic_checked,
+        "prose_only_mode": not has_pipeline,
     }
     return ComponentResult.from_findings("formulas", findings, metadata=metadata)
 
@@ -267,6 +275,8 @@ def _check_units(
     question: str,
     corpus: str,
     findings: list[ValidationFinding],
+    *,
+    has_pipeline: bool = True,
 ) -> list[str]:
     checked: list[str] = []
     for key, conv in UNIT_CONVERSIONS.items():
@@ -283,11 +293,11 @@ def _check_units(
                     check_name="unit_conversion",
                     status=ValidationStatus.PASS,
                     severity=Severity.INFO,
-                    message=f"Unit conversion '{key}' detected in pipeline.",
+                    message=f"Unit conversion '{key}' detected.",
                     details={"conversion": key, "description": conv["description"]},
                 )
             )
-        else:
+        elif has_pipeline:
             findings.append(
                 ValidationFinding(
                     component="formulas",
@@ -396,8 +406,11 @@ def _build_corpus(
     graph_raw: str,
     node_labels: list[str],
     code: str | None,
+    response_text: str | None = None,
 ) -> str:
     parts = [question, graph_raw, *node_labels]
     if code:
         parts.append(code)
+    if response_text:
+        parts.append(response_text)
     return "\n".join(parts)

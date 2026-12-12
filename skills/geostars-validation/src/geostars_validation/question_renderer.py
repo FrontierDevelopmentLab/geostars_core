@@ -16,7 +16,18 @@ from typing import Any
 
 from geostars_core.core.errors import PipelineError
 from geostars_core.pipelines.structured_output import StructuredResultItem, parse_result_xml
-from geostars_core.validation import Severity, ValidationStatus
+from geostars_core.reporting import (
+    HELP_POPOVER_BUNDLE,
+    HELP_POPOVER_CSS,
+    render_help_link,
+)
+from geostars_core.validation import (
+    CHECK_CATALOG,
+    VALIDATION_MODE_LABELS,
+    Severity,
+    ValidationMode,
+    ValidationStatus,
+)
 from geostars_validation.question_models import (
     ArtifactItem,
     BadgeTone,
@@ -130,6 +141,26 @@ def render_question_report_html(
         f'<span class="meta-pill{" meta-pill--accent" if idx == 0 else ""}">{_esc(p)}</span>'
         for idx, p in enumerate(pills)
     )
+    pills_tip = _tip(
+        "Context pills summarizing validation outcome, question ID, satellite datasets, and "
+        "observation timeframe.",
+        title="Study Metadata",
+    )
+    exec_tip = _tip(
+        "Headline scientific synthesis answering the Earth Observation question alongside "
+        "overall GeoSTARS validation status.",
+        title="Executive Summary",
+    )
+    sidebar_kicker_tip = _tip(
+        "Reader-facing scientific monograph synthesizing headline EO metrics, verification "
+        "charts, workflow DAG, parameter sensitivity, caveats, and reproducible artifacts.",
+        title="Scientific Question Report",
+    )
+    sidebar_sum_tip = _tip(
+        "Pass, warning, failure, and skip counts across all steps in the companion validation "
+        "audit.",
+        title="Validation Rollup",
+    )
     kpis_html = _render_kpi_grid(kpis)
     chart_json = _safe_json_for_script(chart_registry)
 
@@ -145,13 +176,14 @@ def render_question_report_html(
   <script src="{_CHARTJS_CDN}"></script>
   <style>
 {_CSS}
+{HELP_POPOVER_CSS}
   </style>
 </head>
 <body>
   <nav class="ve-nav" id="ve-nav" aria-label="Report Sections">
     <div>
       <div class="ve-nav-brand">
-        <span class="ve-nav-kicker">{_esc(kicker)}</span>
+        <span class="ve-nav-kicker">{_esc(kicker)}{sidebar_kicker_tip}</span>
         <div class="ve-nav-title">{_esc(title)}</div>
       </div>
       <ul class="ve-nav-list">
@@ -176,7 +208,7 @@ def render_question_report_html(
       </ul>
     </div>
     <div class="ve-nav-meta">
-      <strong>{_esc(sidebar_title)}</strong>
+      <strong>{_esc(sidebar_title)}{sidebar_sum_tip}</strong>
       {_esc(sidebar_body)}
       <div class="ve-nav-actions">
         {sidebar_map_btn}
@@ -190,11 +222,11 @@ def render_question_report_html(
     <section id="overview" class="ve-section">
       <div class="hero-banner">
         <div class="hero-meta-row">
-          {pills_html}
+          {pills_html}{pills_tip}
         </div>
         <h1 class="hero-title">{_esc(title)}</h1>
         <p class="hero-question"><strong>Question:</strong> {_esc(state.question)}</p>
-        <p class="hero-subtitle">{_esc(exec_summary)}</p>
+        <p class="hero-subtitle">{_esc(exec_summary)}{exec_tip}</p>
       </div>
       {kpis_html}
     </section>
@@ -210,6 +242,7 @@ def render_question_report_html(
       <code>{_esc(state.question_id)}</code> &bull; Updated {_esc(state.updated_at)}
     </footer>
   </main>
+  {HELP_POPOVER_BUNDLE}
 
   <script id="geostars-chart-data" type="application/json">{chart_json}</script>
   <script type="module">
@@ -284,9 +317,20 @@ def _render_kpi_grid(kpis: list[KPIItem]) -> str:
         )
         sub_html = f'<p class="kpi-sub">{_esc(kpi.subtitle)}</p>' if kpi.subtitle else ""
         unit_html = f'<span class="kpi-unit">{_esc(kpi.unit)}</span>' if kpi.unit else ""
+        kpi_expl = kpi.explanation.strip() or (
+            f"Headline quantitative Earth Observation output '{kpi.label}'"
+            + (f" measured in {kpi.unit}." if kpi.unit else ".")
+            + (f" {kpi.subtitle}" if kpi.subtitle else "")
+            + (
+                f" Observed parameter sensitivity span: {kpi.sensitivity_range}."
+                if kpi.sensitivity_range
+                else ""
+            )
+        )
+        kpi_tip = _tip(kpi_expl, title=kpi.label)
         cards.append(
             f'<article class="ve-kpi {accent_cls}">'
-            f'<span class="kpi-label">{_esc(kpi.label)}</span>'
+            f'<span class="kpi-label">{_esc(kpi.label)}{kpi_tip}</span>'
             f'<div class="kpi-value-row">'
             f'<span class="kpi-value {val_cls}">{_esc(kpi.value)}</span>'
             f"{unit_html}"
@@ -327,9 +371,14 @@ def _render_section_breakdown(
 
     raw_answer_details = ""
     if state.answer_text:
+        raw_tip = _tip(
+            "Complete unedited output text (including <RESULT> XML blocks or prose) emitted by "
+            "the candidate EO pipeline.",
+            title="Raw Candidate Answer",
+        )
         raw_answer_details = (
             '<details class="ve-details">'
-            "<summary>View Full Raw Candidate Answer Text</summary>"
+            f"<summary><span>View Full Raw Candidate Answer Text{raw_tip}</span></summary>"
             f'<div class="details-body"><pre class="ve-code">{_esc(state.answer_text)}</pre></div>'
             "</details>"
         )
@@ -341,10 +390,15 @@ def _render_section_breakdown(
             "breakdown tabulation.</div>"
         )
 
+    sec_tip = _tip(
+        "Compares reported quantitative EO metrics against independent Step 5 GEE replication "
+        "runs, ground-truth references, and parameter sensitivity spans.",
+        title="Quantitative Answer Breakdown",
+    )
     return f"""
     <section id="breakdown" class="ve-section">
       <span class="section-eyebrow">02 &middot; Quantitative Answer Breakdown</span>
-      <h2 class="section-heading">Extracted Answers &amp; Verification Comparisons</h2>
+      <h2 class="section-heading">Extracted Answers &amp; Verification Comparisons{sec_tip}</h2>
       <p class="section-lead">{_esc(lead)}</p>
       {body}
     </section>
@@ -357,6 +411,12 @@ def _render_section_dag(state: LiveValidationState, brief: QuestionBrief) -> str
         "(INT-01..08), dataset STAC availability (SAN-01..05), and scientific ordering."
     )
     graph_src = state.final_graph or state.original_graph
+    dag_ctrl_tip = _tip(
+        "Interactive Mermaid workflow diagram: drag to pan, scroll to zoom, click 1:1 to fit, "
+        "or click the fullscreen icon. Root nodes represent GEE datasets, intermediate nodes "
+        "represent spatial/spectral operations, and leaf nodes represent final outputs.",
+        title="Interactive EO Workflow DAG",
+    )
     if graph_src:
         dag_html = f"""
       <div class="diagram-shell" id="dag-shell">
@@ -366,6 +426,7 @@ def _render_section_dag(state: LiveValidationState, brief: QuestionBrief) -> str
             <button type="button" data-action="zoom-out" title="Zoom out">&minus;</button>
             <button type="button" data-action="reset" title="Fit to view">1:1</button>
             <button type="button" data-action="expand" title="Toggle fullscreen">&#x26F6;</button>
+            {dag_ctrl_tip}
           </div>
           <div class="mermaid-viewport" id="dag-viewport">
             <div class="mermaid-canvas" id="dag-canvas">
@@ -383,19 +444,29 @@ def _render_section_dag(state: LiveValidationState, brief: QuestionBrief) -> str
     notes = brief.methodology_notes or _derive_methodology_notes(state)
     notes_html = ""
     if notes:
-        cards = "".join(
-            '<div class="ve-card--recessed">'
-            f'<div class="card-title">{_esc(note.title)}</div>'
-            f'<p class="note-body">{_esc(note.body)}</p>'
-            "</div>"
-            for note in notes[:3]
-        )
-        notes_html = f'<div class="ve-grid-3">{cards}</div>'
+        cards = []
+        for note in notes[:3]:
+            note_expl = note.explanation.strip() or (
+                f"Methodological design rationale and validation summary for '{note.title}'."
+            )
+            cards.append(
+                '<div class="ve-card--recessed">'
+                f'<div class="card-title"><span>{_esc(note.title)}'
+                f"{_tip(note_expl, title=note.title)}</span></div>"
+                f'<p class="note-body">{_esc(note.body)}</p>'
+                "</div>"
+            )
+        notes_html = f'<div class="ve-grid-3">{"".join(cards)}</div>'
 
+    sec_tip = _tip(
+        "Visualizes the validated Earth Observation processing pipeline from raw satellite "
+        "collections through cloud masking, spectral indices, and spatial reductions.",
+        title="EO Computation Graph",
+    )
     return f"""
     <section id="pipeline-dag" class="ve-section">
       <span class="section-eyebrow">03 &middot; Validated Earth Observation Pipeline</span>
-      <h2 class="section-heading">Computation Graph &amp; Methodological Choices</h2>
+      <h2 class="section-heading">Computation Graph &amp; Methodological Choices{sec_tip}</h2>
       <p class="section-lead">{_esc(lead)}</p>
       {dag_html}
       {notes_html}
@@ -428,10 +499,16 @@ def _render_section_sensitivity(
             blocks.append(sweep_table)
         plot_ref = _find_sensitivity_plot_href(brief, sensitivity_sweep)
         if plot_ref:
+            plot_tip = _tip(
+                "Static Matplotlib grid figure generated inside the gee-analysis container "
+                "plotting each output metric (rows) against each perturbed input parameter "
+                "(columns), with red dots marking baseline values.",
+                title="Multi-Variable Sensitivity Grid",
+            )
             blocks.append(
                 '<details class="ve-details">'
-                "<summary>View Container-Generated Multi-Variable Sensitivity Plot "
-                f"(<code>{_esc(plot_ref)}</code>)</summary>"
+                "<summary><span>View Container-Generated Multi-Variable Sensitivity Plot "
+                f"(<code>{_esc(plot_ref)}</code>){plot_tip}</span></summary>"
                 '<div class="details-body">'
                 f'<img src="{_esc(plot_ref)}" alt="Sensitivity sweep grid plot" loading="lazy" />'
                 "</div></details>"
@@ -464,10 +541,15 @@ def _render_section_sensitivity(
             f"{_esc(skip_reason)}</div>"
         )
 
+    sec_tip = _tip(
+        "Quantifies numerical stability when varying tunable parameters (thresholds, cloud "
+        "cutoffs, buffers) or perturbing time windows, spatial bounds, and datasets.",
+        title="Sensitivity & Robustness Analysis",
+    )
     return f"""
     <section id="sensitivity-analysis" class="ve-section">
       <span class="section-eyebrow">04 &middot; Sensitivity &amp; Robustness Analysis</span>
-      <h2 class="section-heading">Response of Key Metrics Under Perturbations</h2>
+      <h2 class="section-heading">Response of Key Metrics Under Perturbations{sec_tip}</h2>
       <p class="section-lead">{_esc(lead)}</p>
       {"".join(blocks)}
     </section>
@@ -497,7 +579,7 @@ def _render_section_caveats(
             badge_cls = _badge_tone_class(cav.badge_tone)
             ids_html = (
                 '<div class="check-id-row">'
-                + "".join(f'<code class="check-code">{_esc(cid)}</code>' for cid in cav.check_ids)
+                + "".join(_check_code_html(cid) for cid in cav.check_ids)
                 + "</div>"
                 if cav.check_ids
                 else ""
@@ -509,10 +591,14 @@ def _render_section_caveats(
                 if cav.interpretation
                 else ""
             )
+            cav_expl = cav.explanation.strip() or (
+                f"Scientific caveat or automated validation flag ({cav.badge}) affecting how "
+                "the reported EO measurements should be interpreted."
+            )
             cards.append(
                 '<div class="ve-card">'
                 '<div class="card-title">'
-                f"<span>{idx}. {_esc(cav.title)}</span>"
+                f"<span>{idx}. {_esc(cav.title)}{_tip(cav_expl, title=cav.title)}</span>"
                 f'<span class="badge {badge_cls}"><span class="badge__dot"></span>'
                 f"{_esc(cav.badge)}</span>"
                 "</div>"
@@ -534,17 +620,31 @@ def _render_section_caveats(
     for st in steps:
         st_label = st.status.value.upper() if st.status else st.run_state.upper()
         tone = _status_to_badge_tone(st.status)
+        st_tip = _tip(
+            f"{st.description} Executed via {st.server} (status: {st_label}).",
+            title=f"Step {st.order}: {st.title}",
+        )
         scorecard_items.append(
             '<div class="scorecard-item">'
-            f'<span class="scorecard-step">Step {st.order} &middot; {_esc(st.title)}</span>'
+            f'<span class="scorecard-step">Step {st.order} &middot; {_esc(st.title)}{st_tip}</span>'
             f'<span class="badge {_badge_tone_class(tone)}">'
             f'<span class="badge__dot"></span>{_esc(st_label)}</span>'
             "</div>"
         )
+    mode_tag = (
+        f" &middot; {_esc(VALIDATION_MODE_LABELS.get(state.mode, state.mode.value))}"
+        if state.mode != ValidationMode.GEE_PIPELINE
+        else ""
+    )
+    sc_tip = _tip(
+        "Step-by-step pass/warn/fail/skip scorecard across the GeoSTARS validation workflow. "
+        "Click 'Inspect Full Audit Report' to view every underlying check code and table.",
+        title="Validation Scorecard",
+    )
     scorecard_html = (
         '<div class="ve-card scorecard-card">'
         '<div class="card-title">'
-        f"<span>{len(steps)}-Step GeoSTARS Validation Scorecard</span>"
+        f"<span>{len(steps)}-Step GeoSTARS Validation Scorecard{mode_tag}{sc_tip}</span>"
         f'<a class="inline-link" href="{_esc(validation_report_href)}">'
         "Inspect Full Audit Report &#x2197;</a>"
         "</div>"
@@ -552,10 +652,15 @@ def _render_section_caveats(
         "</div>"
     )
 
+    sec_tip = _tip(
+        "Consolidates domain caveats, uncovered WARNING/CRITICAL validation findings, Step 8 "
+        "external literature/web triangulation, and the full validation scorecard.",
+        title="Caveats & Validation Audit",
+    )
     return f"""
     <section id="caveats-audit" class="ve-section">
       <span class="section-eyebrow">05 &middot; Scientific Caveats &amp; Validation Audit</span>
-      <h2 class="section-heading">Assumptions, Caveats &amp; Quality Summary</h2>
+      <h2 class="section-heading">Assumptions, Caveats &amp; Quality Summary{sec_tip}</h2>
       <p class="section-lead">{_esc(lead)}</p>
       {caveats_html}
       {lit_card_html}
@@ -580,9 +685,15 @@ def _render_litwebreview_summary_card(steps: list[StepExecutionState]) -> str:
         if verdict in {"strongly_supported", "broadly_consistent"}
         else ("alert" if verdict == "contradicted" else "moderate")
     )
+    verdict_tip = _tip(
+        "LIT-04 qualitative consensus verdict bounded by LIT-01 source comparability "
+        "(Strongly Supported, Broadly Consistent, Partially Consistent, Inconclusive, "
+        "Divergent, or Contradicted).",
+        title="Consensus Verdict",
+    )
     badge_html = (
         f'<span class="badge {_badge_tone_class(tone)}"><span class="badge__dot"></span>'
-        f"{_esc(verdict.replace('_', ' ').title())}</span>"
+        f"{_esc(verdict.replace('_', ' ').title())}{verdict_tip}</span>"
     )
     synth_html = f'<p class="caveat-body">{_esc(synthesis)}</p>' if synthesis else ""
 
@@ -609,16 +720,22 @@ def _render_litwebreview_summary_card(steps: list[StepExecutionState]) -> str:
         )
         finding = str(src.get("key_finding", "")).strip()
         sub = f"{meta_txt} - {finding}" if finding else meta_txt
+        src_expl = (
+            f"External {stype} reference ({comp_txt or 'Unclassified comparability'}). "
+            f"{finding or 'Used for Step 8 literature & web triangulation.'}"
+        )
         if url.startswith(("http://", "https://")):
+            src_tip = _tip(src_expl, title=title, as_span=True)
             source_items.append(
                 f'<a class="artifact-link" href="{_esc(url)}" target="_blank" rel="noopener">'
-                f"<strong>{_esc(title)} &#x2197;</strong>"
+                f"<strong>{_esc(title)} &#x2197;{src_tip}</strong>"
                 f"<span>{_esc(sub)}</span></a>"
             )
         else:
+            src_tip = _tip(src_expl, title=title)
             source_items.append(
                 '<div class="artifact-link">'
-                f"<strong>{_esc(title)}</strong>"
+                f"<strong>{_esc(title)}{src_tip}</strong>"
                 f"<span>{_esc(sub)}</span></div>"
             )
     sources_grid = (
@@ -626,10 +743,16 @@ def _render_litwebreview_summary_card(steps: list[StepExecutionState]) -> str:
         if source_items
         else ""
     )
+    card_tip = _tip(
+        "Summary of Step 8 (geostars-litwebreview) cross-checking candidate answers and Steps "
+        "1-7 caveats against peer-reviewed journals, arXiv preprints, space/government "
+        "agencies, scientific networks, and news.",
+        title="External Literature & Web Evidence",
+    )
     return (
         '<div class="ve-card scorecard-card">'
         '<div class="card-title">'
-        "<span>External Literature &amp; Web Evidence (Step 8)</span>"
+        f"<span>External Literature &amp; Web Evidence (Step 8){card_tip}</span>"
         f"{badge_html}"
         "</div>"
         f"{synth_html}"
@@ -675,27 +798,44 @@ def _render_section_artifacts(
 
     map_artifact = next((a for a in artifacts if a.is_map), None)
 
-    cards_html = "".join(
-        f'<a class="artifact-link" href="{_esc(art.href)}" target="_blank" rel="noopener">'
-        f"<strong>{_esc(art.title)} &#x2197;</strong>"
-        f"<span>{_esc(art.description)}</span>"
-        "</a>"
-        for art in artifacts
-    )
+    card_items: list[str] = []
+    for art in artifacts:
+        art_expl = art.explanation.strip() or (
+            art.description.strip()
+            or f"Persisted workspace deliverable '{art.title}' linked for reproducibility."
+        )
+        art_tip = _tip(art_expl, title=art.title, as_span=True)
+        card_items.append(
+            f'<a class="artifact-link" href="{_esc(art.href)}" target="_blank" rel="noopener">'
+            f"<strong>{_esc(art.title)} &#x2197;{art_tip}</strong>"
+            f"<span>{_esc(art.description)}</span>"
+            "</a>"
+        )
+    cards_html = "".join(card_items)
 
     code_details = ""
     if state.code:
+        code_tip = _tip(
+            "Exact Google Earth Engine Python script (`gee_main()`) audited during validation.",
+            title="Validated GEE Code",
+        )
         code_details = (
             '<details class="ve-details">'
-            "<summary>Inspect Validated Earth Engine Analysis Code</summary>"
+            f"<summary><span>Inspect Validated Earth Engine Analysis Code"
+            f"{code_tip}</span></summary>"
             f'<div class="details-body"><pre class="ve-code">{_esc(state.code)}</pre></div>'
             "</details>"
         )
 
+    sec_tip = _tip(
+        "Links to companion reports, interactive maps, JSON validation outputs, and executable "
+        "Earth Engine code generated in this workspace.",
+        title="Reproducibility & Persisted Artifacts",
+    )
     section_html = f"""
     <section id="artifacts" class="ve-section">
       <span class="section-eyebrow">06 &middot; Reproducibility &amp; Persisted Artifacts</span>
-      <h2 class="section-heading">Code &amp; Linked Workspace Files</h2>
+      <h2 class="section-heading">Code &amp; Linked Workspace Files{sec_tip}</h2>
       <p class="section-lead">{_esc(lead)}</p>
       <div class="artifact-list">{cards_html}</div>
       {code_details}
@@ -933,6 +1073,11 @@ def _build_auto_replication_chart(state: LiveValidationState) -> ChartSpec | Non
                 ),
             ],
             y_axis_label="Value",
+            explanation=(
+                "Grouped bar chart comparing Expected Ground Truth (green), Independent Step 5 "
+                "GEE Replication (blue), and Candidate Answer (rose) across evaluated metrics. "
+                "Matching bar heights confirm reproducible accuracy (REP-02)."
+            ),
         )
 
     direct = meta.get("direct_comparisons") or []
@@ -958,6 +1103,10 @@ def _build_auto_replication_chart(state: LiveValidationState) -> ChartSpec | Non
                 ),
             ],
             y_axis_label="Value",
+            explanation=(
+                "Reference-free replication comparison (REP-10) showing reported candidate "
+                "numbers alongside independent GEE re-execution from the abstract DAG."
+            ),
         )
     return None
 
@@ -1029,6 +1178,12 @@ def _build_sweep_charts(sweep: dict[str, Any]) -> list[ChartSpec]:
                 y_axis_label=f"{_pretty_var_name(ov_name)} ({ov_units})"
                 if ov_units
                 else _pretty_var_name(ov_name),
+                explanation=(
+                    f"Response curves showing how '{ov_name}' changes as each input parameter is "
+                    "varied across its plausible range around the baseline. Flat curves (<=5% "
+                    "span) indicate high parameter robustness; steep curves (>15% span) indicate "
+                    "strong sensitivity to parameter choices."
+                ),
             )
         )
     return charts
@@ -1069,6 +1224,11 @@ def _build_step7_perturbation_charts(
                 ChartDataset(label="Perturbed (Worst)", data=perturbed, color="#be123c"),
             ],
             y_axis_label="Metric Value",
+            explanation=(
+                "Compares the unperturbed baseline output (blue) against the most divergent "
+                "perturbed output (rose) across temporal shift, spatial shift, threshold "
+                "variation, and dataset substitution axes."
+            ),
         ),
         ChartSpec(
             title="Relative Output Drift vs. Tolerance Band",
@@ -1088,6 +1248,11 @@ def _build_step7_perturbation_charts(
             ],
             y_axis_label="Relative Drift (%)",
             y_min=0.0,
+            explanation=(
+                f"Percentage drift |perturbed - baseline| / |baseline| on each perturbation axis "
+                f"compared against the Step 7 tolerance threshold ({tolerance:.0%}, SEN-06). "
+                f"Drifts above {2 * tolerance:.0%} trigger critical sensitivity flags."
+            ),
         ),
     ]
 
@@ -1136,9 +1301,17 @@ def _render_chart_cards(
             else ""
         )
         sub_html = f'<p class="card-subtitle">{_esc(spec.subtitle)}</p>' if spec.subtitle else ""
+        series_names = ", ".join(ds.label for ds in spec.datasets[:4])
+        chart_expl = spec.explanation.strip() or (
+            f"Interactive {spec.chart_type} chart '{spec.title}'"
+            + (f" ({spec.subtitle})." if spec.subtitle else ".")
+            + (f" Series plotted: {series_names}." if series_names else "")
+            + " Hover over data points or bars to inspect exact values."
+        )
         cards.append(
             '<div class="ve-card">'
-            f'<div class="card-title"><span>{_esc(spec.title)}</span>{badge_html}</div>'
+            f'<div class="card-title"><span>{_esc(spec.title)}'
+            f"{_tip(chart_expl, title=spec.title)}</span>{badge_html}</div>"
             f"{sub_html}"
             f'<div class="{box_cls}"><canvas id="{cid}"></canvas></div>'
             "</div>"
@@ -1152,7 +1325,12 @@ def _render_custom_table(table: BreakdownTable) -> str:
         return ""
     num_set = set(table.numeric_columns)
     ths = "".join(
-        f'<th class="{"num" if i in num_set else ""}">{_esc(col)}</th>'
+        _th(
+            _esc(col),
+            f"Column '{col}' in breakdown table '{table.title or 'Quantitative Breakdown'}'.",
+            cls="num" if i in num_set else "",
+            title=col,
+        )
         for i, col in enumerate(table.columns)
     )
     trs = []
@@ -1170,7 +1348,19 @@ def _render_custom_table(table: BreakdownTable) -> str:
             f"<span>{_esc(table.footer_right)}</span>"
             "</div>"
         )
-    heading = f'<h3 class="sub-heading">{_esc(table.title)}</h3>' if table.title else ""
+    tbl_expl = table.explanation.strip() or (
+        f"Structured quantitative breakdown table '{table.title or 'Answer Breakdown'}' "
+        "detailing Earth Observation sub-metrics and comparisons."
+    )
+    if table.title:
+        heading = (
+            f'<h3 class="sub-heading">{_esc(table.title)}'
+            f"{_tip(tbl_expl, title=table.title)}</h3>"
+        )
+    else:
+        heading = (
+            f'<h3 class="sub-heading">Breakdown Table{_tip(tbl_expl, title="Breakdown Table")}</h3>'
+        )
     return (
         f"{heading}"
         '<div class="table-wrapper">'
@@ -1221,13 +1411,32 @@ def _render_auto_answers_table(
             f"<td>{badge}</td>"
             "</tr>"
         )
+    head = (
+        _th("Output Metric", "Human-readable name and <VARIABLE_NAME> code from <RESULT> XML.")
+        + _th(
+            "Reported Value",
+            "Primary numerical value reported by the candidate Earth Engine analysis.",
+            cls="num",
+        )
+        + _th("Units", "Physical Earth Observation measurement unit.")
+        + _th(
+            "Replicated GEE",
+            "Independent Step 5 GEE re-execution output (or '—' when not run).",
+            cls="num",
+        )
+        + _th(
+            "Sensitivity Span",
+            "Min-to-max output range observed across deterministic parameter sweeps.",
+            cls="num",
+        )
+        + _th(
+            "Verification",
+            "Replicated (within Step 5 tolerance), Diverged (outside tolerance), or Reported.",
+        )
+    )
     return (
         '<div class="table-wrapper">'
-        "<table><thead><tr>"
-        '<th>Output Metric</th><th class="num">Reported Value</th><th>Units</th>'
-        '<th class="num">Replicated GEE</th><th class="num">Sensitivity Span</th>'
-        "<th>Verification</th>"
-        f"</tr></thead><tbody>{''.join(rows_html)}</tbody></table>"
+        f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(rows_html)}</tbody></table>"
         "</div>"
     )
 
@@ -1253,9 +1462,29 @@ def _render_sweep_table(sweep: dict[str, Any]) -> str:
                 col_specs.append((in_name, s.get("input"), lbl))
 
     ths = (
-        '<th>Output Variable</th><th class="num">Baseline</th>'
-        + "".join(f'<th class="num">{_esc(lbl)}</th>' for _, _, lbl in col_specs)
-        + '<th class="num">Min &ndash; Max Span</th><th>Stability</th>'
+        _th("Output Variable", "Target <RESULT> metric measured across the parameter sweep.")
+        + _th("Baseline", "Output value at the default baseline parameter setting.", cls="num")
+        + "".join(
+            _th(
+                _esc(lbl),
+                f"Output value when input parameter '{in_n}' is perturbed to "
+                f"{_format_number(val)}.",
+                cls="num",
+                title=lbl,
+            )
+            for in_n, val, lbl in col_specs
+        )
+        + _th(
+            "Min &ndash; Max Span",
+            "Total range (max - min) and percentage span relative to baseline across all samples.",
+            cls="num",
+            title="Min - Max Span",
+        )
+        + _th(
+            "Stability",
+            "Qualitative stability tier: Invariant (<=0.1%), Highly Robust (<=2%), Stable "
+            "(<=5%), Moderate (<=15%), or Sensitive (>15%).",
+        )
     )
 
     trs: list[str] = []
@@ -1343,13 +1572,33 @@ def _render_step7_perturbation_table(pert_map: dict[str, Any], tolerance: float)
             f"{badge_lbl}</span></td>"
             "</tr>"
         )
+    head = (
+        _th(
+            "Perturbation Axis",
+            "Step 7 DAG perturbation axis (temporal_shift, spatial_shift, threshold_variation, "
+            "or dataset_substitution).",
+        )
+        + _th("Baseline", "Unperturbed baseline metric value (SEN-01).", cls="num")
+        + _th("Perturbed", "Worst-case output value observed on this axis.", cls="num")
+        + _th(
+            "Relative Drift",
+            "Percentage deviation |perturbed - baseline| / |baseline|.",
+            cls="num",
+        )
+        + _th(
+            "CV",
+            "Coefficient of variation (standard deviation / |mean|) measuring spread (SEN-07).",
+            cls="num",
+        )
+        + _th(
+            "Bounds (SEN-06)",
+            f"Whether relative drift stays within +/-{tolerance:.0%} tolerance "
+            f"(critical above +/-{2 * tolerance:.0%}).",
+        )
+    )
     return (
         '<div class="table-wrapper">'
-        "<table><thead><tr>"
-        '<th>Perturbation Axis</th><th class="num">Baseline</th>'
-        '<th class="num">Perturbed</th><th class="num">Relative Drift</th>'
-        '<th class="num">CV</th><th>Bounds (SEN-06)</th>'
-        f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
         '<div class="table-footer">'
         f"<span>Tolerance band: &plusmn;{tolerance:.0%} "
         f"(critical above &plusmn;{2 * tolerance:.0%})</span>"
@@ -1365,6 +1614,34 @@ def _render_step7_perturbation_table(pert_map: dict[str, Any], tolerance: float)
 
 def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
+
+
+def _tip(explanation: str, *, title: str = "", as_span: bool = False) -> str:
+    return render_help_link(explanation, title=title, as_span=as_span)
+
+
+def _th(label_html: str, explanation: str, *, cls: str = "", title: str = "") -> str:
+    plain_title = title or html.unescape(label_html)
+    cls_attr = f' class="{cls}"' if cls else ""
+    return f"<th{cls_attr}>{label_html}{_tip(explanation, title=plain_title)}</th>"
+
+
+def _check_code_html(check_id: str) -> str:
+    clean = (check_id or "").strip()
+    spec = CHECK_CATALOG.get(clean.upper())
+    if spec is not None:
+        tip = _tip(
+            f"{spec.description} (Component: {spec.component}, check: {spec.check_name}).",
+            title=f"{spec.check_id} · {spec.check_name}",
+        )
+    elif clean:
+        tip = _tip(
+            "Canonical GeoSTARS validation check code identifying the rule evaluated.",
+            title=clean,
+        )
+    else:
+        tip = ""
+    return f'<code class="check-code">{_esc(clean)}</code>{tip}'
 
 
 def _safe_json_for_script(payload: Any) -> str:

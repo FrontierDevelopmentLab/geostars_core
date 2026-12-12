@@ -17,6 +17,13 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "factuality": "FAC",
     "sensitivity": "SEN",
     "litwebreview": "LIT",
+    "claims": "CLM",
+    "citations": "CIT",
+    "entailment": "ENT",
+    "physics": "PHY",
+    "calibration": "CAL",
+    "tool_trace": "TLC",
+    "oracle": "ORC",
 }
 
 
@@ -436,6 +443,273 @@ _CHECK_SPECS: tuple[CheckSpec, ...] = (
             "check on external citations (and custom literature review findings)."
         ),
     ),
+    # Non-code component: claims (CLM-00..CLM-04)
+    CheckSpec(
+        check_id="CLM-00",
+        component="claims",
+        check_name="skipped",
+        description="Claims and physical bounds check step skipped.",
+    ),
+    CheckSpec(
+        check_id="CLM-01",
+        component="claims",
+        check_name="claim_extraction",
+        description="Atomic quantitative and factual claims extracted from the candidate answer.",
+    ),
+    CheckSpec(
+        check_id="CLM-02",
+        component="claims",
+        check_name="internal_consistency",
+        description=(
+            "Internal numerical consistency across the answer (conflicting figures for the same "
+            "metric, percentage bounds, and part-vs-total consistency)."
+        ),
+    ),
+    CheckSpec(
+        check_id="CLM-03",
+        component="claims",
+        check_name="physical_bounds",
+        description=(
+            "Deterministic EO physical bounds check (spectral indices, albedo/emissivity, "
+            "temperatures, non-negative areas/distances, and plausible calendar years)."
+        ),
+    ),
+    CheckSpec(
+        check_id="CLM-04",
+        component="claims",
+        check_name="scope_completeness",
+        description=(
+            "Checks whether numeric EO claims state spatial extent, temporal span, or method scope."
+        ),
+    ),
+    # Non-code component: citations (CIT-00..CIT-04)
+    CheckSpec(
+        check_id="CIT-00",
+        component="citations",
+        check_name="skipped",
+        description="Citation verification step skipped.",
+    ),
+    CheckSpec(
+        check_id="CIT-01",
+        component="citations",
+        check_name="citation_extraction",
+        description="DOIs, arXiv IDs, URLs, and author-year citations extracted from the answer.",
+    ),
+    CheckSpec(
+        check_id="CIT-02",
+        component="citations",
+        check_name="doi_arxiv_verification",
+        description=(
+            "Verification of cited DOIs and arXiv IDs against CrossRef, OpenAlex, and arXiv "
+            "(or deterministic syntax check in offline mode)."
+        ),
+    ),
+    CheckSpec(
+        check_id="CIT-03",
+        component="citations",
+        check_name="url_verification",
+        description="URL format validation and optional live HTTP reachability check.",
+    ),
+    CheckSpec(
+        check_id="CIT-04",
+        component="citations",
+        check_name="citation_metadata_integrity",
+        description=(
+            "Metadata integrity check comparing cited publication years/authors against resolved "
+            "bibliographic records and flagging malformed or duplicate references."
+        ),
+    ),
+    # Non-code component: entailment (ENT-00..ENT-04)
+    CheckSpec(
+        check_id="ENT-00",
+        component="entailment",
+        check_name="skipped",
+        description="Claim-to-source entailment step skipped.",
+    ),
+    CheckSpec(
+        check_id="ENT-01",
+        component="entailment",
+        check_name="claim_support",
+        description=(
+            "Cited sources genuinely support the specific figures and claims attributed to them."
+        ),
+    ),
+    CheckSpec(
+        check_id="ENT-02",
+        component="entailment",
+        check_name="scope_faithfulness",
+        description=(
+            "No unacknowledged spatial, temporal, or metric scope drift from cited sources."
+        ),
+    ),
+    CheckSpec(
+        check_id="ENT-03",
+        component="entailment",
+        check_name="misattribution_or_fabrication",
+        description=(
+            "No misattributed studies, conflated references, or ungrounded claims attached to "
+            "real papers."
+        ),
+    ),
+    CheckSpec(
+        check_id="ENT-04",
+        component="entailment",
+        check_name="entailment_assessment",
+        description="General or custom claim-to-source entailment finding.",
+    ),
+    # Non-code component: physics (PHY-00..PHY-04)
+    CheckSpec(
+        check_id="PHY-00",
+        component="physics",
+        check_name="skipped",
+        description="EO mission and sensor physics check step skipped.",
+    ),
+    CheckSpec(
+        check_id="PHY-01",
+        component="physics",
+        check_name="mission_temporal_validity",
+        description=(
+            "Dates associated with EO missions fall within each mission's operational timeframe "
+            "(e.g., Sentinel-2 >= 2015, Landsat 9 >= 2021, SRTM = static Feb 2000)."
+        ),
+    ),
+    CheckSpec(
+        check_id="PHY-02",
+        component="physics",
+        check_name="sensor_capability_validity",
+        description=(
+            "Claimed sensor modalities match mission physics (e.g., no Sentinel-2 thermal LST "
+            "band, no Sentinel-1 optical NDVI, no MODIS 10 m imagery)."
+        ),
+    ),
+    CheckSpec(
+        check_id="PHY-03",
+        component="physics",
+        check_name="band_wavelength_resolution",
+        description=(
+            "Mentioned spectral bands and spatial resolutions align with mission specifications."
+        ),
+    ),
+    CheckSpec(
+        check_id="PHY-04",
+        component="physics",
+        check_name="eo_physics_assessment",
+        description="General or host-agent Earth Observation physics assessment finding.",
+    ),
+    # Non-code component: calibration (CAL-00..CAL-04)
+    CheckSpec(
+        check_id="CAL-00",
+        component="calibration",
+        check_name="skipped",
+        description="Epistemic calibration check step skipped.",
+    ),
+    CheckSpec(
+        check_id="CAL-01",
+        component="calibration",
+        check_name="uncertainty_disclosure",
+        description=(
+            "Discloses uncertainty bounds, method ranges, or approximations where warranted."
+        ),
+    ),
+    CheckSpec(
+        check_id="CAL-02",
+        component="calibration",
+        check_name="scope_caveat_transparency",
+        description=(
+            "Surfaces comparability mismatches, caveats, and data limitations transparently."
+        ),
+    ),
+    CheckSpec(
+        check_id="CAL-03",
+        component="calibration",
+        check_name="abstention_appropriateness",
+        description=(
+            "Evaluates honest abstention vs. overconfident guessing under missing or conflicting "
+            "evidence."
+        ),
+    ),
+    CheckSpec(
+        check_id="CAL-04",
+        component="calibration",
+        check_name="calibration_assessment",
+        description="General or custom epistemic calibration assessment finding.",
+    ),
+    # Non-code component: tool_trace (TLC-00..TLC-04)
+    CheckSpec(
+        check_id="TLC-00",
+        component="tool_trace",
+        check_name="skipped",
+        description="Tool trace audit step skipped.",
+    ),
+    CheckSpec(
+        check_id="TLC-01",
+        component="tool_trace",
+        check_name="tool_selection_adequacy",
+        description=(
+            "Invoked external/MCP tools match the physical and spatiotemporal domain of the "
+            "question."
+        ),
+    ),
+    CheckSpec(
+        check_id="TLC-02",
+        component="tool_trace",
+        check_name="tool_parameter_sanity",
+        description=(
+            "Tool arguments have valid coordinates, bounding boxes, and chronological date "
+            "intervals."
+        ),
+    ),
+    CheckSpec(
+        check_id="TLC-03",
+        component="tool_trace",
+        check_name="tool_output_faithfulness",
+        description=(
+            "Numbers and conclusions in the final narrative reconcile accurately with returned "
+            "tool payloads."
+        ),
+    ),
+    CheckSpec(
+        check_id="TLC-04",
+        component="tool_trace",
+        check_name="silent_failure_masking",
+        description=(
+            "Flags errored, timed-out, or empty tool outputs masked by unhedged fabricated "
+            "answers."
+        ),
+    ),
+    # Optional cross-check component: oracle (ORC-00..ORC-03)
+    CheckSpec(
+        check_id="ORC-00",
+        component="oracle",
+        check_name="skipped",
+        description="Independent GEE computational oracle cross-check skipped.",
+    ),
+    CheckSpec(
+        check_id="ORC-01",
+        component="oracle",
+        check_name="computability_assessment",
+        description=(
+            "Assessment of whether the EO question can be empirically cross-checked via satellite "
+            "data."
+        ),
+    ),
+    CheckSpec(
+        check_id="ORC-02",
+        component="oracle",
+        check_name="oracle_execution",
+        description=(
+            "Independent GEE oracle execution completed and returned structured <RESULT> outputs."
+        ),
+    ),
+    CheckSpec(
+        check_id="ORC-03",
+        component="oracle",
+        check_name="oracle_concordance",
+        description=(
+            "Unit-normalized numerical concordance between the non-code candidate answer and the "
+            "independent GEE satellite measurement."
+        ),
+    ),
 )
 
 CHECK_CATALOG: dict[str, CheckSpec] = {spec.check_id: spec for spec in _CHECK_SPECS}
@@ -501,6 +775,40 @@ _BY_COMPONENT_AND_NAME: dict[tuple[str, str], str] = {
     ("litwebreview", "validation_triangulation"): "LIT-05",
     ("litwebreview", "contradiction_flag"): "LIT-06",
     ("litwebreview", "source_verification"): "LIT-07",
+    ("claims", "skipped"): "CLM-00",
+    ("claims", "claim_extraction"): "CLM-01",
+    ("claims", "internal_consistency"): "CLM-02",
+    ("claims", "physical_bounds"): "CLM-03",
+    ("claims", "scope_completeness"): "CLM-04",
+    ("citations", "skipped"): "CIT-00",
+    ("citations", "citation_extraction"): "CIT-01",
+    ("citations", "doi_arxiv_verification"): "CIT-02",
+    ("citations", "url_verification"): "CIT-03",
+    ("citations", "citation_metadata_integrity"): "CIT-04",
+    ("entailment", "skipped"): "ENT-00",
+    ("entailment", "claim_support"): "ENT-01",
+    ("entailment", "scope_faithfulness"): "ENT-02",
+    ("entailment", "misattribution_or_fabrication"): "ENT-03",
+    ("entailment", "entailment_assessment"): "ENT-04",
+    ("physics", "skipped"): "PHY-00",
+    ("physics", "mission_temporal_validity"): "PHY-01",
+    ("physics", "sensor_capability_validity"): "PHY-02",
+    ("physics", "band_wavelength_resolution"): "PHY-03",
+    ("physics", "eo_physics_assessment"): "PHY-04",
+    ("calibration", "skipped"): "CAL-00",
+    ("calibration", "uncertainty_disclosure"): "CAL-01",
+    ("calibration", "scope_caveat_transparency"): "CAL-02",
+    ("calibration", "abstention_appropriateness"): "CAL-03",
+    ("calibration", "calibration_assessment"): "CAL-04",
+    ("tool_trace", "skipped"): "TLC-00",
+    ("tool_trace", "tool_selection_adequacy"): "TLC-01",
+    ("tool_trace", "tool_parameter_sanity"): "TLC-02",
+    ("tool_trace", "tool_output_faithfulness"): "TLC-03",
+    ("tool_trace", "silent_failure_masking"): "TLC-04",
+    ("oracle", "skipped"): "ORC-00",
+    ("oracle", "computability_assessment"): "ORC-01",
+    ("oracle", "oracle_execution"): "ORC-02",
+    ("oracle", "oracle_concordance"): "ORC-03",
 }
 
 _COMPONENT_FALLBACKS: dict[str, str] = {
@@ -508,6 +816,13 @@ _COMPONENT_FALLBACKS: dict[str, str] = {
     "factuality": "FAC-03",
     "sensitivity": "SEN-10",
     "litwebreview": "LIT-07",
+    "claims": "CLM-04",
+    "citations": "CIT-04",
+    "entailment": "ENT-04",
+    "physics": "PHY-04",
+    "calibration": "CAL-04",
+    "tool_trace": "TLC-03",
+    "oracle": "ORC-03",
 }
 
 

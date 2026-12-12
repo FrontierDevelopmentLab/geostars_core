@@ -23,6 +23,7 @@ class KPIItem(BaseModel):
     subtitle: str = ""
     sensitivity_range: str = ""
     accent: KPIAccent = "primary"
+    explanation: str = ""
 
 
 class ChartDataset(BaseModel):
@@ -56,6 +57,7 @@ class ChartSpec(BaseModel):
     y_right_label: str = ""
     y_right_min: float | None = None
     y_right_max: float | None = None
+    explanation: str = ""
 
 
 class BreakdownTable(BaseModel):
@@ -69,6 +71,7 @@ class BreakdownTable(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     footer_left: str = ""
     footer_right: str = ""
+    explanation: str = ""
 
 
 class MethodologyNote(BaseModel):
@@ -78,6 +81,7 @@ class MethodologyNote(BaseModel):
 
     title: str = Field(..., min_length=1)
     body: str = Field(..., min_length=1)
+    explanation: str = ""
 
 
 class CaveatItem(BaseModel):
@@ -91,6 +95,7 @@ class CaveatItem(BaseModel):
     body: str = Field(..., min_length=1)
     interpretation: str = ""
     check_ids: list[str] = Field(default_factory=list)
+    explanation: str = ""
 
 
 class ArtifactItem(BaseModel):
@@ -103,6 +108,7 @@ class ArtifactItem(BaseModel):
     description: str = ""
     is_map: bool = False
     is_sensitivity_plot: bool = False
+    explanation: str = ""
 
 
 class QuestionBrief(BaseModel):

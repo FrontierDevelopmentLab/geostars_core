@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from gee_analysis.auth import initialize_gee
 from geostars_core.core.errors import PipelineError
 from geostars_core.pipelines import StructuredResultItem, parse_result_xml
+from geostars_core.reporting import inject_html_help_overlay
 
 
 class ScriptCheckResult(BaseModel):
@@ -177,6 +178,22 @@ def execute_gee_python(
             elif hasattr(map_obj, "to_html"):
                 save_map_path.parent.mkdir(parents=True, exist_ok=True)
                 map_obj.to_html(str(save_map_path))
+                if save_map_path.is_file():
+                    res_bits = ", ".join(
+                        f"{it.variable_name}={it.value} {it.units}".strip()
+                        for it in parsed_results[:4]
+                    )
+                    map_expl = (
+                        "Interactive Earth Observation map exported from Google Earth Engine "
+                        "via geemap. Pan and zoom to inspect spatial extent, and use the layer "
+                        "control in the top-right corner to toggle satellite imagery and masks."
+                        + (f" Reported <RESULT> outputs: {res_bits}." if res_bits else "")
+                    )
+                    raw_map = save_map_path.read_text(encoding="utf-8", errors="ignore")
+                    save_map_path.write_text(
+                        inject_html_help_overlay(raw_map, explanation=map_expl),
+                        encoding="utf-8",
+                    )
                 saved_map_path = str(save_map_path)
             else:
                 warnings.append(

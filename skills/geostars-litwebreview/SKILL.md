@@ -133,6 +133,8 @@ If web/network access is completely unavailable in the host environment, skip cl
   --output ./validation_out/step8_litwebreview.json
 ```
 
+> **Interpretability (`(?)` Hover Explanations)**: `./scripts/litreview evaluate --markdown-output ...` automatically attaches `[(?)](# "...")` hover explanations to every section, KPI bullet, and table column in `litwebreview_report.md` (and `geostars-validation` renders interactive `(?)` hover popovers across all Step 8 HTML panels). Include `(?)` hover explanations on every section, chart, and table if you author any custom standalone summary.
+
 ## Canonical Check IDs (`LIT-00..LIT-07`)
 
 | Code | Check Name | Meaning |

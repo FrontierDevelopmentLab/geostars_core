@@ -26,13 +26,13 @@ server = create_mcp_server(
 @server.tool()
 def check_formulas(
     question: str,
-    graph_raw: str,
+    graph_raw: str = "",
     code: str | None = None,
     response_text: str | None = None,
     check_arithmetic: bool = True,
 ) -> dict[str, Any]:
-    """Verify spectral indices, code band usage, unit conversions, and optional Step 8
-    inline arithmetic and mean-vs-outlier appropriateness."""
+    """Verify spectral indices, code band usage, unit conversions, and inline arithmetic
+    (works for both GEE pipelines and non-code prose answers when graph_raw is empty)."""
     try:
         return check_formulas_and_maths(
             question,

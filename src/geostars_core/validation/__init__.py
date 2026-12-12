@@ -16,6 +16,14 @@ from geostars_core.validation.check_catalog import (
     list_checks,
     resolve_check_id,
 )
+from geostars_core.validation.eo_missions import (
+    EO_MISSION_BY_ID,
+    EO_MISSION_CATALOG,
+    EO_PHYSICAL_BOUNDS,
+    EOMissionSpec,
+    PhysicalBoundSpec,
+    list_eo_missions,
+)
 from geostars_core.validation.extraction import (
     ExtractedNumber,
     extract_numeric_results,
@@ -37,6 +45,9 @@ from geostars_core.validation.models import (
     ValidationStatus,
 )
 from geostars_core.validation.pipeline_models import (
+    ALL_VALIDATION_STEPS,
+    VALIDATION_MODE_LABELS,
+    VALIDATION_MODE_STEPS,
     VALIDATION_STEP_ORDER,
     ComponentResult,
     CorrectionEvent,
@@ -44,8 +55,11 @@ from geostars_core.validation.pipeline_models import (
     GroundTruthStep,
     Severity,
     ValidationFinding,
+    ValidationMode,
     ValidationPipelineResult,
     aggregate_component_status,
+    infer_validation_mode,
+    resolve_mode_steps,
 )
 from geostars_core.validation.runner import (
     CompositeValidationRunner,
@@ -54,9 +68,15 @@ from geostars_core.validation.runner import (
 )
 
 __all__ = [
+    "ALL_VALIDATION_STEPS",
     "CHECK_CATALOG",
     "CHECK_ID_PATTERN",
     "COMPONENT_PREFIXES",
+    "EO_MISSION_BY_ID",
+    "EO_MISSION_CATALOG",
+    "EO_PHYSICAL_BOUNDS",
+    "VALIDATION_MODE_LABELS",
+    "VALIDATION_MODE_STEPS",
     "VALIDATION_STEP_ORDER",
     "AnswerValidator",
     "CandidateAnswer",
@@ -65,10 +85,12 @@ __all__ = [
     "CompositeValidationRunner",
     "CorrectionEvent",
     "DefaultReportAggregator",
+    "EOMissionSpec",
     "ExtractedNumber",
     "GroundTruth",
     "GroundTruthStep",
     "NodeType",
+    "PhysicalBoundSpec",
     "QuestionSpec",
     "ReportAggregator",
     "Severity",
@@ -77,6 +99,7 @@ __all__ = [
     "ValidationMermaidEdge",
     "ValidationMermaidGraph",
     "ValidationMermaidNode",
+    "ValidationMode",
     "ValidationPipelineResult",
     "ValidationReport",
     "ValidationRunner",
@@ -86,8 +109,11 @@ __all__ = [
     "extract_mermaid_block",
     "extract_numeric_results",
     "get_check_spec",
+    "infer_validation_mode",
     "list_checks",
+    "list_eo_missions",
     "parse_validation_mermaid",
     "relative_within_tolerance",
     "resolve_check_id",
+    "resolve_mode_steps",
 ]

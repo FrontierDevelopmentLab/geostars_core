@@ -16,10 +16,13 @@ from geostars_core.validation import (
     VALIDATION_STEP_ORDER,
     ComponentResult,
     CorrectionEvent,
+    ValidationMode,
     ValidationPipelineResult,
     ValidationStatus,
     aggregate_component_status,
     extract_mermaid_block,
+    infer_validation_mode,
+    resolve_mode_steps,
 )
 
 StepRunState = Literal["pending", "running", "completed"]
@@ -80,7 +83,63 @@ STEP_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "server": "geostars-litwebreview",
         "summary": (
             "External cross-check against journals, arXiv, agencies, scientific communities, "
-            "news, and Steps 1-7 validation outcomes."
+            "news, and prior validation outcomes."
+        ),
+    },
+    "claims": {
+        "title": "Claims & Physical Bounds",
+        "server": "geostars-claims",
+        "summary": (
+            "Atomic numeric/unit claim extraction, internal consistency, EO physical bounds, "
+            "and spatiotemporal scope completeness (CLM-01..04)."
+        ),
+    },
+    "citations": {
+        "title": "Citation Verification",
+        "server": "geostars-citations",
+        "summary": (
+            "DOI, arXiv ID, and URL extraction plus CrossRef/OpenAlex/arXiv/HTTP existence "
+            "and metadata integrity verification (CIT-01..04)."
+        ),
+    },
+    "entailment": {
+        "title": "Claim-to-Source Entailment",
+        "server": "geostars-citations",
+        "summary": (
+            "Audits whether cited sources actually support attributed claims without scope "
+            "drift or misattribution (ENT-01..04)."
+        ),
+    },
+    "physics": {
+        "title": "EO Mission & Sensor Physics",
+        "server": "geostars-claims",
+        "summary": (
+            "Verifies EO satellite operational timeframes, sensor modalities, spectral bands, "
+            "and native spatial resolutions against EO_MISSION_CATALOG (PHY-01..04)."
+        ),
+    },
+    "calibration": {
+        "title": "Epistemic Calibration",
+        "server": "geostars-claims",
+        "summary": (
+            "Evaluates uncertainty disclosure, caveat transparency, and abstention "
+            "appropriateness against prior step outcomes (CAL-01..04)."
+        ),
+    },
+    "tool_trace": {
+        "title": "Tool-Trace Grounding",
+        "server": "geostars-grounding",
+        "summary": (
+            "Audits tool selection, coordinate/date parameter sanity, payload-to-prose "
+            "faithfulness, and silent tool-failure masking (TLC-01..04)."
+        ),
+    },
+    "oracle": {
+        "title": "Independent GEE Oracle Cross-Check",
+        "server": "geostars-grounding",
+        "summary": (
+            "Optional independent satellite measurement via gee-analysis to empirically "
+            "triangulate a non-code EO claim (ORC-01..03)."
         ),
     },
 }
@@ -164,6 +223,10 @@ class LiveValidationState(BaseModel):
 
     question_id: str = Field(..., min_length=1)
     question: str
+    mode: ValidationMode = ValidationMode.GEE_PIPELINE
+    mode_reason: str = ""
+    include_oracle: bool = False
+    step_order: list[str] = Field(default_factory=lambda: list(VALIDATION_STEP_ORDER))
     run_status: PipelineRunStatus = "running"
     refresh_seconds: int = Field(default=3, ge=0, le=300)
     created_at: str = Field(default_factory=utc_now_iso)
@@ -174,6 +237,8 @@ class LiveValidationState(BaseModel):
     code: str | None = None
     answer_text: str | None = None
     ground_truth: dict[str, Any] | None = None
+    tool_trace: list[dict[str, Any]] | None = None
+    sources_input: list[dict[str, Any]] | None = None
     steps: dict[str, StepExecutionState] = Field(default_factory=dict)
     corrections_applied: list[str] = Field(default_factory=list)
     correction_timeline: list[CorrectionEvent] = Field(default_factory=list)
@@ -190,20 +255,46 @@ class LiveValidationState(BaseModel):
         *,
         question_id: str,
         question: str,
+        mode: ValidationMode | str = ValidationMode.GEE_PIPELINE,
+        include_oracle: bool = False,
         graph_raw: str | None = None,
         code: str | None = None,
         answer_text: str | None = None,
         ground_truth: dict[str, Any] | None = None,
+        tool_trace: list[dict[str, Any]] | None = None,
+        sources_input: list[dict[str, Any]] | None = None,
         refresh_seconds: int = 3,
         metadata: dict[str, Any] | None = None,
     ) -> LiveValidationState:
-        """Create a fresh live validation state with all 7 steps initialized as pending."""
+        """Create a fresh live validation state with mode-appropriate steps initialized pending."""
         cleaned_graph = graph_raw.strip() if graph_raw and graph_raw.strip() else None
         if cleaned_graph is None and answer_text:
             cleaned_graph = extract_mermaid_block(answer_text)
+        cleaned_code = code.strip() if code and code.strip() else None
+        cleaned_answer = answer_text.strip() if answer_text and answer_text.strip() else None
 
+        mode_str = str(mode.value if isinstance(mode, ValidationMode) else mode).strip().lower()
+        if mode_str == "auto":
+            resolved_mode, mode_reason = infer_validation_mode(
+                has_code=bool(cleaned_code),
+                has_graph=bool(cleaned_graph),
+                has_tool_trace=bool(tool_trace),
+                has_sources=bool(sources_input),
+                answer_text=cleaned_answer,
+            )
+        else:
+            resolved_mode = ValidationMode(mode_str)
+            mode_reason = f"Explicitly selected validation mode '{resolved_mode.value}'."
+
+        active_steps = list(
+            resolve_mode_steps(
+                resolved_mode,
+                has_graph=bool(cleaned_graph),
+                include_oracle=include_oracle,
+            )
+        )
         steps: dict[str, StepExecutionState] = {}
-        for idx, step_name in enumerate(VALIDATION_STEP_ORDER, start=1):
+        for idx, step_name in enumerate(active_steps, start=1):
             info = STEP_DESCRIPTIONS[step_name]
             steps[step_name] = StepExecutionState(
                 step=step_name,
@@ -216,18 +307,26 @@ class LiveValidationState(BaseModel):
         return cls(
             question_id=question_id,
             question=question.strip(),
+            mode=resolved_mode,
+            mode_reason=mode_reason,
+            include_oracle=bool(include_oracle),
+            step_order=active_steps,
             refresh_seconds=refresh_seconds,
             original_graph=cleaned_graph,
             final_graph=cleaned_graph,
-            code=code.strip() if code and code.strip() else None,
-            answer_text=answer_text.strip() if answer_text and answer_text.strip() else None,
+            code=cleaned_code,
+            answer_text=cleaned_answer,
             ground_truth=ground_truth,
+            tool_trace=tool_trace,
+            sources_input=sources_input,
             steps=steps,
             metadata=dict(metadata) if metadata else {},
         )
 
     def ordered_steps(self) -> list[StepExecutionState]:
-        """Return step states in strict 1..7 execution order."""
+        """Return active step states in strict profile execution order."""
+        if self.step_order:
+            return [self.steps[name] for name in self.step_order if name in self.steps]
         return [self.steps[name] for name in VALIDATION_STEP_ORDER if name in self.steps]
 
     def current_overall_status(self) -> ValidationStatus:
@@ -342,6 +441,7 @@ class LiveValidationState(BaseModel):
         return ValidationPipelineResult(
             question_id=self.question_id,
             question=self.question,
+            mode=self.mode.value,
             overall_status=overall,
             components=components,
             corrections_applied=list(self.corrections_applied),
@@ -351,6 +451,10 @@ class LiveValidationState(BaseModel):
             summary=self.summary,
             metadata={
                 **self.metadata,
+                "mode": self.mode.value,
+                "mode_reason": self.mode_reason,
+                "include_oracle": self.include_oracle,
+                "step_order": list(self.step_order),
                 "created_at": self.created_at,
                 "updated_at": self.updated_at,
                 "completed_at": self.completed_at,
@@ -372,8 +476,11 @@ class LiveValidationState(BaseModel):
 
     def _require_step(self, step: str) -> StepExecutionState:
         if step not in self.steps:
-            valid = ", ".join(VALIDATION_STEP_ORDER)
-            raise ValueError(f"Unknown validation step {step!r}. Expected one of: {valid}.")
+            valid = ", ".join(self.step_order or list(VALIDATION_STEP_ORDER))
+            raise ValueError(
+                f"Step {step!r} is not active in mode '{self.mode.value}'. "
+                f"Expected one of: {valid}."
+            )
         return self.steps[step]
 
 

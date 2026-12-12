@@ -89,6 +89,9 @@ execution, verification, and artifact persistence.
    - Save question, DAG, code, parsed `<RESULT>` values, fix history, and audit outputs
      with `./scripts/gee record init` and `./scripts/gee record update` so downstream
      validation and analysis pipelines can consume a uniform JSON record.
+   - Exported `geemap` HTML maps (`--save-map`) and `sensitivity_report.md` automatically
+     include `(?)` hover explanations; if you author any standalone HTML or Markdown report,
+     attach `(?)` hover explanations to every section, chart, table, and KPI element.
 
 ## Reference Guides (Load Only When Needed)
 
