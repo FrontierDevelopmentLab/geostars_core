@@ -1,11 +1,3 @@
----
-layout: default
-title: Technical Specification
-kicker: Architecture & Changelog
-nav_id: spec
-math: true
----
-
 # `geostars_core` Technical Specification
 
 ## 1. Overview & Design Principles

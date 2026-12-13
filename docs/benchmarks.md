@@ -1,11 +1,3 @@
----
-layout: default
-title: EOQA Benchmarking Reference
-kicker: Benchmarking Skill
-nav_id: benchmarks
-math: true
----
-
 # GeoSTARS EOQA Benchmarking Skill (`geostars-benchmark`) — Detailed Reference
 
 This document explains the architecture, data contracts, execution workflow, **available arms and illustrative comparisons**, and the **unified 7-rubric decision scorecard (`R1`–`R7`)** implemented by the `geostars-benchmark` skill (`./scripts/eobench`) and its shared core library (`geostars_core.benchmark`).
@@ -866,15 +858,15 @@ For every user-specified pair `(arm_a, arm_b)` evaluated over the set of common 
    - Uses an **exact two-sided binomial test** when discordant pairs $b + c \le 25$, and continuity-corrected $\chi^2$ with 1 df (`erfc(sqrt(chi2 / 2))`) when $b + c > 25$.
 4. **Per-Question Win/Tie/Loss & Bradley-Terry Elo** (`bradley_terry_elo`):
    - Derived deterministically per question from the rubric composite score $C = 0.5\,R_1 + 0.25\,R_2 + 0.25\,R_4$ with a tie dead-band of `0.25` ($|C_A - C_B| < 0.25 \Rightarrow \text{tie}$).
-   - Runs 80 MM iterations with a Laplace prior (`+0.25` pseudo-wins, `+0.5` denominator) to prevent divergence on undefeated arms, scaled to Elo centered at mean `1500.0`: $$\text{Elo}_k = 1500 + 400 \log_{10}(s_k)$$ re-centered to mean `1500.0`.
+   - Runs 80 MM iterations with a Laplace prior (`+0.25` pseudo-wins, `+0.5` denominator) to prevent divergence on undefeated arms, scaled to Elo centered at mean `1500.0`: $\text{Elo}_k = 1500 + 400 \log_{10}(s_k)$ re-centered to mean `1500.0`.
    - For each unordered arm pair $\{A, B\}$, paired bootstrap resampling runs once and the reverse direction $(B, A)$ is computed via `invert_arm_comparison()` (negating deltas, swapping 95% CI bounds, swapping wins/losses and Elo, flipping stratified deltas, and re-running `classify_r7_verdict()`).
 
 #### Exact Deterministic `R7` Classification Rules (`classify_r7_verdict`)
 
 Let:
 - $\overline{\Delta}_{\text{core}} = \text{mean}(\Delta R_1, \Delta R_2, \Delta R_3, \Delta R_4)$ (over present core deltas),
-- `r1_ci_pos` $$\iff \text{CI95}_{\text{low}}(R_1) > 0$$, `r4_ci_pos` $$\iff \text{CI95}_{\text{low}}(R_4) > 0$$,
-- `r1_ci_neg` $$\iff \text{CI95}_{\text{high}}(R_1) < 0$$, `r4_ci_neg` $$\iff \text{CI95}_{\text{high}}(R_4) < 0$$,
+- `r1_ci_pos` $\iff \text{CI95}_{\text{low}}(R_1) > 0$, `r4_ci_pos` $\iff \text{CI95}_{\text{low}}(R_4) > 0$,
+- `r1_ci_neg` $\iff \text{CI95}_{\text{high}}(R_1) < 0$, `r4_ci_neg` $\iff \text{CI95}_{\text{high}}(R_4) < 0$,
 - **Niche win stratum**: any stratum with `n_paired >= 2`, $\Delta R_1 \ge +0.25$, and $\Delta R_4 \ge 0.0$,
 - **Niche loss stratum**: any stratum with `n_paired >= 2` and $\Delta R_1 \le -0.25$.
 

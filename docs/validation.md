@@ -1,11 +1,3 @@
----
-layout: default
-title: Multi-Mode Validation Reference
-kicker: Validation Framework
-nav_id: validation
-math: true
----
-
 # GeoSTARS Multi-Mode Validation Framework (`geostars-validation`) — Detailed Reference
 
 This document provides a comprehensive technical and scientific reference for the GeoSTARS Earth Observation (EO) validation framework. It covers the system architecture, shared data contracts, **all four validation modes and every ordered step within each mode**, and the **complete catalog of all 96 canonical validation checks (`CHECK_CATALOG`)** across 15 validation components — explaining for every check **what is validated** and **how it is implemented** across `geostars_core.validation`, the ten local `geostars-*` Model Context Protocol (MCP) servers, and the containerized `geostars-validation`, `geostars-litwebreview`, and `geostars-gee-analysis` skills.
