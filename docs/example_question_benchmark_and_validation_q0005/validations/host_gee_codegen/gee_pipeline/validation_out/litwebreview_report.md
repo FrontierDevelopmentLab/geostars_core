@@ -1,0 +1,99 @@
+<!-- GEOSTARS_Q0005_FULL_RECORD_HEADER_MD -->
+## Full Question Record (`q0005` — `data/eoqa_benchmark.json`) [(?)](# "Full Benchmark Question Record (q0005): Complete, unmodified benchmark record q0005 from data/eoqa_benchmark.json placed at the top of every generated report.")
+
+- **ID:** `q0005` | **Domain:** `landslides` | **Source Collection:** `eve_jan2026`
+- **Source Paper:** *Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia* — Laszlo Podolszki, Ivan Kosović, Tomislav Novosel, Tomislav Kurečić (2021) — <https://doi.org/10.3390/s22010177>
+- **Question:** For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?
+- **Reference Answer (`answer`):** The spatial impact of the March 2018 Hrvatska Kostajnica landslide encompassed an area of ~5 ha, with a topographic failure extending over a ~61 m maximum height difference between the crown (175 m asl) and the toe (114 m asl). While the actual ground movement measured several meters, standard Sentinel-1 C-band DInSAR processing could not fully capture the rapid movement, detecting only 2 cm of line-of-sight displacement in the center of the landslide. By comparing pre- and post-event high-resolution optical imagery and DEMs, it can be observed that the landslide displacement zone directly impacted residential infrastructure, completely destroying or heavily damaging approximately 10 households.
+
+```json
+{
+  "id": "q0005",
+  "source_paper": {
+    "title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+    "authors": "Laszlo Podolszki, Ivan Kosović, Tomislav Novosel, Tomislav Kurečić",
+    "year": 2021,
+    "url": "https://doi.org/10.3390/s22010177"
+  },
+  "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+  "answer": "The spatial impact of the March 2018 Hrvatska Kostajnica landslide encompassed an area of ~5 ha, with a topographic failure extending over a ~61 m maximum height difference between the crown (175 m asl) and the toe (114 m asl). While the actual ground movement measured several meters, standard Sentinel-1 C-band DInSAR processing could not fully capture the rapid movement, detecting only 2 cm of line-of-sight displacement in the center of the landslide. By comparing pre- and post-event high-resolution optical imagery and DEMs, it can be observed that the landslide displacement zone directly impacted residential infrastructure, completely destroying or heavily damaging approximately 10 households.",
+  "domain": "landslides",
+  "source_collection": "eve_jan2026"
+}
+```
+
+---
+
+# Literature & Web Review Report (Step 8: `geostars-litwebreview`) [(?)](# "Literature & Web Review Report: Step 8 external literature and web triangulation dossier cross-checking candidate EO claims and Steps 1-7 caveats against journals, preprints, space/government agencies, scientific networks, and reputable news.")
+
+- **Validation Status** [(?)](# "Validation Status: Overall Step 8 status aggregated from LIT-01..07 checks (PASS, WARN, FAIL, or SKIP)."): `WARN`
+- **External Consensus Verdict** [(?)](# "External Consensus Verdict: Qualitative scientific consensus (LIT-04) bounded by LIT-01 source comparability."): **Divergent**
+- **Unique Sources Reviewed** [(?)](# "Unique Sources Reviewed: Count of deduplicated external references verified in this review (LIT-02 & LIT-07)."): 9
+- **Answer Comparability (`LIT-01`)** [(?)](# "Answer Comparability (LIT-01): Breakdown of external sources by spatial, temporal, and metric comparability to the exact question."): Direct: 1 | Partially Comparable: 4 | Contextual Only: 4 | Not Comparable: 0
+- **Observed Scope / Metric Mismatches** [(?)](# "Scope / Metric Mismatches: Noted differences in spatial extent, temporal span, metric definition, or sensor methodology between external references and the candidate question."): metric definition, no direct answer, sensor/methodology, spatial extent, temporal span
+- **Question**: For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?
+
+## Executive Synthesis [(?)](# "Executive Synthesis: Scientific synthesis reconciling candidate EO outputs and internal validation caveats with external published evidence.")
+
+External peer-reviewed (Podolszki et al. 2022; Grizelj et al. 2020), government (MPGI; HGI-CGS), humanitarian, and news sources broadly corroborate the candidate GEE pipeline's headline landslide area (5.73 ha vs. ~5 ha active body), crown-to-toe relief (60.0 m vs. 60–61 m from 175 m to 114 m a.s.l.), C-band DInSAR phase-aliasing failure over the rapid meter-scale collapse, and damaged household count (12 vs. ~10). At the same time, external evidence validates our Steps 3, 6, and 7 warnings: GEE's amplitude-only S1_GRD cannot observe the 2 cm aliased LOS center residual detected by 150-scene SLC SBAS-DInSAR, pre-event 30 m SRTM underestimates the 26–30 m post-failure headscarp cliff (9.6 m proxy), and the tight hardcoded AOI bounds the active body within a broader ~12.5 ha hazard zone.
+
+## Quantitative Comparison Against External Sources [(?)](# "Quantitative Comparison: Comparability-aware numerical comparison (LIT-03) of candidate <RESULT> metrics against published external values or [min, max] ranges.")
+
+| Metric [(?)](# "Metric: Candidate metric name.") | Candidate [(?)](# "Candidate: Value reported by the candidate answer.") | External Reference [(?)](# "External Reference: Published value or [min, max] range in the external reference.") | Unit [(?)](# "Unit: Physical unit of measurement.") | Concordance [(?)](# "Concordance: LIT-03 agreement tier (consistent, partially consistent, divergent, contradictory, or uncomparable).") | Comparability & Scope Notes [(?)](# "Comparability & Scope: Comparability classification and any scope/methodology mismatch notes.") | Source [(?)](# "Source: External reference title.") |
+| :--- | ---: | ---: | :--- | :--- | :--- | :--- |
+| `landslide_total_area` | 5.73 | 5 to 9 | ha | consistent | Direct Comparable Answer; Candidate 5.73 ha polygon (convex hull 8.06 ha) closely matches the ~5 ha active landslide model and ~300 x 300 m (~9 ha) bounding zone mapped from UAV/LiDAR/ERT. | Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia |
+| `crown_to_toe_elevation_drop` | 60 | 60 to 61 | m | consistent | Direct Comparable Answer; Candidate 60.0 m drop (173.0 m to 113.0 m on 30 m SRTM) matches the LiDAR-derived 60–61 m drop (175 m crown to 114 m toe a.s.l.) within 1–2 m. | Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia |
+| `s1_cband_dinsar_half_wavelength_fringe` | 2.77 | 2.77 to 2.8 | cm | consistent | Direct Comparable Answer; Exact physical match to the 2.8 cm Sentinel-1 C-band half-wavelength DInSAR phase-aliasing limit cited by Podolszki et al. (2022). | Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia |
+| `s1_cband_dinsar_core_displacement_captured` | 0 | 0 to 2 | cm | consistent | Partially Comparable; sensor/methodology, metric definition; Candidate correctly concludes that C-band DInSAR failed to capture the multi-meter collapse due to phase decorrelation (>2.77 cm fringe), reporting 0.0 cm coherent core displacement from GRD theory, whereas 150-scene Sentinel-1A/B SBAS-DInSAR on SLC phase detected a 2 cm aliased/residual LOS displacement in the slide center. | Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia |
+| `estimated_main_scarp_vertical_drop` | 9.6 | 26 to 30 | m | divergent | Partially Comparable; sensor/methodology, temporal span, metric definition, no direct answer; Pre-event year-2000 30 m SRTM geometric proxy (20 m * tan(25.54 deg) = 9.6 m) underestimates the post-event 26–30 m vertical head scarp measured on-site by rope geology and 0.5 m airborne LiDAR. | Palaeoecological and sedimentological characterisation of Middle Miocene sediments from the Hrvatska Kostajnica area (Croatia) |
+| `destroyed_or_heavily_damaged_households` | 12 | 7 to 11 | households | consistent | Direct Comparable Answer; Candidate's GHSL-derived estimate of 12 households slightly overestimates the ~10 destroyed or heavily damaged households reported by HGI-CGS and crisis media (7 permanently rehoused families per MPGI; Stari put odd numbers 11–19 removed and 7–9 damaged). | Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia |
+
+## Triangulation With Steps 1-7 Validation Outcomes [(?)](# "Steps 1-7 Triangulation: Reconciles internal flags and caveats from Steps 1-7 against external scientific and agency findings (LIT-05).")
+
+| Prior Step [(?)](# "Prior Step: Prior GeoSTARS validation step.") | Check IDs [(?)](# "Check IDs: Canonical XXX-NN check codes.") | Internal Finding [(?)](# "Internal Finding: Internal finding or caveat surfaced in Steps 1-7.") | External Context [(?)](# "External Context: Relevant external paper or agency context.") | Alignment [(?)](# "Alignment: Alignment outcome (confirms, explains caveat, qualifies, contextualizes, or contradicts).") |
+| :--- | :--- | :--- | :--- | :--- |
+| `compatibility` | CMP-01, CMP-04 | COPERNICUS/S1_GRD lacks SLC interferometric phase (relying on backscatter disruption + theoretical 0.0 cm decorrelation), and static year-2000 30 m SRTM measures pre-event hillslope relief rather than co-event scarp subsidence. | Podolszki et al. (2022) confirm that C-band SBAS-DInSAR failed to capture the multi-meter collapse due to the 2.8 cm half-wavelength limit, but actual SLC processing measured 2 cm residual LOS motion in the center; Grizelj et al. (2020) and Podolszki et al. (2022) document a 26–30 m post-event main scarp height vs. the candidate's 9.6 m pre-event SRTM geometric proxy. | explains caveat |
+| `replication` | REP-07, REP-10 | Independent GEE execution reproduced all 20 candidate metrics identically (5.73 ha, 60.0 m, 0.0 cm, 12 households), while two REP-10 flags were regex-fallback artifacts on prose tokens ('2018', 'Sentinel-1'). | Peer-reviewed LiDAR/UAV/ERT measurements (~5 ha active body, 60–61 m crown-to-toe drop, ~10 destroyed/damaged households) confirm that the deterministically replicated headline figures are physically realistic. | confirms |
+| `factuality` | FAC-01, FAC-02 | Hardcoded 140 m^2/household division on 10 m GHSL built-up surface and hardcoded 0.0 cm DInSAR constant approximate discrete damage counts and SLC interferometry. | Orthophoto house-number tracking (Podolszki et al. 2022: Stari put 11–19 removed, 7–9 damaged; ~10 total), MPGI (2019: 7 rehoused families), and crisis news (desetak = ~10 houses) explain why the 140 m^2/household raster proxy yields 12 rather than 10 households. | explains caveat |
+| `sensitivity` | SEN-06, SEN-07 | Expanding the tight hardcoded AOI rectangle increased delineated area by +23.4% (5.73 ha to 7.07 ha; convex hull 8.06 to 11.17 ha), while Copernicus GLO-30 DEM yielded 63.4 m drop (177.7 m to 114.4 m) and household footprint sweep (130–157 m^2) yielded 10–12 households. | HGI-CGS LiDAR mapping distinguishes the ~5 ha active landslide body from the ~9 ha (300 x 300 m) planimetric footprint and ~12.5 ha endangered zone (including adjacent dormant/relict slides), explaining why relaxing the AOI boundary expands the optical+SAR polygon toward the wider disturbed slope. | qualifies |
+
+## External Sources & Citations [(?)](# "External Sources & Citations: Deduplicated bibliography of scholarly papers, preprints, official agency bulletins, scientific community reports, and news consulted in Step 8.")
+
+1. **[Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia](https://doi.org/10.3390/s22010177)** (Peer-Reviewed Journal | Tier 1 (Authoritative) | Direct Comparable Answer | Sensors (MDPI) / Croatian Geological Survey | 2022)
+   - *Finding*: Reports a modeled active landslide area of ~5 ha (~300 x 300 m planimetric zone; ~12.5 ha endangered zone), a ~60–61 m crown-to-toe elevation drop (175 m a.s.l. crown to 114 m a.s.l. toe, with a 26–30 m main head scarp), only 2 cm LOS displacement detected in the landslide center by Sentinel-1A/B SBAS-DInSAR because sudden multi-meter collapse exceeded the 2.8 cm C-band half-wavelength limit, and ~10 households completely destroyed or heavily damaged along Stari put Street.
+   - *Comparability*: Directly investigates the 13 March 2018 Hrvatska Kostajnica (Kubarnovo brdo–Stari put) landslide using UAV photogrammetry, 0.5 m airborne LiDAR, ERT, orthophotos, and 150 Sentinel-1A/B SBAS-DInSAR scenes, reporting all four target quantities.
+   - *DOI*: `10.3390/s22010177`
+2. **[Palaeoecological and sedimentological characterisation of Middle Miocene sediments from the Hrvatska Kostajnica area (Croatia)](https://doi.org/10.4154/gc.2020.15)** (Peer-Reviewed Journal | Tier 1 (Authoritative) | Partially Comparable | Geologia Croatica | 2020)
+   - *Finding*: Documents a 26 m vertical geological column sampled by single-rope technique at the March 2018 Hrvatska Kostajnica landslide main scarp, composed of Badenian–Sarmatian marls with high shrink-swell smectite/vermiculite clays interlayered with clayey limestones.
+   - *Comparability*: metric definition, no direct answer; Directly measures the exposed main head scarp geological column (26 m height) of the March 2018 Hrvatska Kostajnica landslide, testing the candidate's 9.6 m main-scarp drop sub-metric, without reporting total area, DInSAR, or household counts.
+   - *DOI*: `10.4154/gc.2020.15`
+3. **[Stambeno zbrinjavanje obitelji čije su kuće stradale zbog klizišta](https://mpgi.gov.hr/vijesti-8/stambeno-zbrinjavanje-obitelji-cije-su-kuce-stradale-zbog-klizista-6765/6765)** (Government / Space Agency | Tier 1 (Authoritative) | Partially Comparable | Ministry of Physical Planning, Construction and State Assets of the Republic of Croatia (MPGI) | 2019)
+   - *Finding*: Confirms permanent state housing reconstruction for 7 families whose homes on Stari put in Hrvatska Kostajnica were destroyed or rendered uninhabitable by the March 2018 landslide.
+   - *Comparability*: metric definition, sensor/methodology; Official Croatian government reconstruction bulletin for the 13 March 2018 Hrvatska Kostajnica landslide; counts permanently rehoused families (7) rather than all destroyed plus heavily damaged residential structures (~10).
+4. **[Institutional Bibliography and Engineering-Geological Prospection Record (Klizište Kubarnovo brdo–Stari put, Internal Report 19/18)](https://www.hgi-cgs.hr/wp-content/uploads/2025/10/Podolszki-Laszlo-hr.pdf)** (Government / Space Agency | Tier 1 (Authoritative) | Contextual / Indirect Only | Croatian Geological Survey (HGI-CGS) | 2025)
+   - *Finding*: Verifies official Croatian Geological Survey rapid response, UAV orthophoto mapping, and RESPONSa LiDAR hazard zonation for the Kubarnovo brdo–Stari put landslide.
+   - *Comparability*: no direct answer; Official HGI-CGS institutional bibliography documenting the 14 March 2018 emergency UAV/field prospection (Report 19/18) and subsequent LiDAR/GeoTwinn investigations at Kubarnovo brdo–Stari put.
+5. **[Katastrofalan odron u Hrvatskoj, klizišta aktivirana i u BiH](https://balkans.aljazeera.net/news/balkan/2018/3/14/katastrofalan-odron-u-hrvatskoj-klizista-aktivirana-i-u-bih)** (News & Journalism | Tier 3 (News / Media) | Partially Comparable | Al Jazeera Balkans | 2018)
+   - *Finding*: Reports that roughly ten (desetak) family houses on Stari put were destroyed or heavily damaged by the sudden 13 March 2018 hillside collapse following rapid snowmelt and Una River flooding.
+   - *Comparability*: sensor/methodology, metric definition; Next-day news coverage (14 March 2018) of the Hrvatska Kostajnica landslide; directly corroborates the ~10 destroyed/heavily damaged houses and snowmelt/Una flood trigger without EO area or DInSAR figures.
+6. **[Klizište u Hrvatskoj Kostajnici uništilo desetak kuća, premijer obećao pomoć](https://www.radio-banovina.hr/kliziste-u-hrvatskoj-kostajnici-unistilo-desetak-kuca-premijer-obecao-pomoc/)** (News & Journalism | Tier 3 (News / Media) | Partially Comparable | Radio Banovina | 2018)
+   - *Finding*: Documents Civil Protection emergency response on 13 March 2018 as the landslide destroyed Stari put road, leveled or heavily damaged around ten houses, and buried two HEP utility vehicles.
+   - *Comparability*: sensor/methodology, metric definition; Same-day local crisis report from Hrvatska Kostajnica Civil Protection headquarters (13 March 2018) corroborating ~10 leveled or heavily damaged houses along Stari put.
+7. **[Psychological First Aid and Psychosocial Support in Complex Emergencies (PFA-CE) — Hrvatska Kostajnica Landslide Response](http://www.pfa-ce.eu/news.html)** (Scientific Community Report | Tier 2 (Preprint / Community) | Contextual / Indirect Only | PFA-CE Consortium / Croatian Red Cross | 2018)
+   - *Finding*: Confirms immediate evacuation and Croatian Red Cross emergency shelter/psychosocial support for displaced Hrvatska Kostajnica families in March 2018.
+   - *Comparability*: metric definition, no direct answer; Documents Croatian Red Cross psychosocial emergency response for evacuated Stari put households without quantitative EO or topographic measurements.
+8. **[Compared analysis of DInSAR data from ascending and descending orbits of Sentinel-1: the Cazzaso case study](http://arxiv.org/abs/2504.12306v1)** (arXiv / Preprint | Tier 2 (Preprint / Community) | Contextual / Indirect Only | arXiv | 2025)
+   - *Finding*: Analyzes Sentinel-1 C-band DInSAR orbit geometry constraints, topographic foreshortening/layover, and coherence loss across steep active landslides.
+   - *Comparability*: spatial extent, no direct answer; Alpine landslide Sentinel-1 DInSAR preprint providing radar physics context on ascending/descending LOS sensitivity and C-band phase-gradient limitations rather than Hrvatska Kostajnica measurements.
+9. **[Regional-Scale Landslide Susceptibility Mapping Using Limited LiDAR-Based Landslide Inventories for Sisak-Moslavina County, Croatia](https://doi.org/10.3390/su13084543)** (Peer-Reviewed Journal | Tier 1 (Authoritative) | Contextual / Indirect Only | Sustainability (MDPI) / Croatian Geological Survey | 2021)
+   - *Finding*: Establishes high landslide susceptibility in Neogene marly-sandy hillslopes of Sisak-Moslavina County, including Hrvatska Kostajnica.
+   - *Comparability*: spatial extent, no direct answer; County-scale LiDAR landslide susceptibility study covering Sisak-Moslavina County rather than single-event morphometry of the 2018 Stari put collapse.
+   - *DOI*: `10.3390/su13084543`
+
+## Search Queries Executed [(?)](# "Search Queries Executed: Exact OpenAlex, arXiv, CrossRef, and live web search queries executed during the review for reproducibility.")
+
+- `Hrvatska Kostajnica landslide March 2018 Sentinel-1 DInSAR`
+- `"Hrvatska Kostajnica" landslide "March 2018" OR "13 March 2018" area houses destroyed "Stari put"`
+- `"Hrvatska Kostajnica" landslide "DInSAR" OR "Sentinel-1" OR "Croatian Geological Survey" 2018`
+- `"Hrvatska Kostajnica" landslide 2018 site:hgi-cgs.hr OR site:reliefweb.int OR site:ifrc.org OR site:emergency.copernicus.eu`
+- `"Hrvatska Kostajnica" landslide March 2018 houses destroyed Reuters OR BBC OR "Total Croatia News" OR "Balkan Insight"`

@@ -1,0 +1,118 @@
+{
+  "question_id": "q3700",
+  "question": "Across East Africa from 2003 to 2023, how did the percentage of land area affected by terrestrial water storage drought evolve in Tanzania and Kenya, and what peak water storage deficit, cumulative severity, and recovery time characterized East Kenya's 2019\u20132023 drought?",
+  "code": "import ee\nimport geemap\n\n\ndef _ols_slope_per_year(pairs: list[tuple[float, float]]) -> float:\n    \"\"\"Ordinary least-squares linear trend (units per year).\"\"\"\n    n = len(pairs)\n    if n < 2:\n        raise ValueError(\"Insufficient observations for trend calculation.\")\n    mx = sum(x for x, _ in pairs) / n\n    my = sum(y for _, y in pairs) / n\n    num = sum((x - mx) * (y - my) for x, y in pairs)\n    den = sum((x - mx) ** 2 for x, _ in pairs)\n    if den == 0.0:\n        raise ValueError(\"Zero variance in decimal year axis.\")\n    return num / den\n\n\ndef gee_main(\n    baseline_start: str = \"2003-01-01\",\n    baseline_end: str = \"2024-01-01\",\n    extended_end: str = \"2024-10-01\",\n    drought_z_threshold: float = -1.0,\n    east_kenya_lon: float = 38.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2003-2023 TWS drought area evolution in Tanzania & Kenya and East Kenya's 2019-2023 drought metrics.\"\"\"\n    # 1. Country geometries from USDOS/LSIB_SIMPLE/2017\n    lsib = ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\")\n    tanzania_geom = lsib.filter(ee.Filter.eq(\"country_na\", \"Tanzania\")).geometry()\n    kenya_geom = lsib.filter(ee.Filter.eq(\"country_na\", \"Kenya\")).geometry()\n    east_kenya_box = ee.Geometry.Rectangle([east_kenya_lon, -5.0, 42.5, 5.5], None, False)\n    east_kenya_geom = kenya_geom.intersection(east_kenya_box, ee.ErrorMargin(1000))\n    study_region = tanzania_geom.union(kenya_geom, ee.ErrorMargin(1000))\n\n    # 2. GRACE & GRACE-FO CRI-filtered monthly LWE thickness (cm -> mm via * 10.0)\n    grace_full = (\n        ee.ImageCollection(\"NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI\")\n        .filterDate(baseline_start, extended_end)\n        .select(\"lwe_thickness\")\n    )\n\n    def to_mm(img: ee.Image) -> ee.Image:\n        dt = ee.Date(img.get(\"system:time_start\"))\n        return (\n            img.multiply(10.0)\n            .rename(\"tws_mm\")\n            .set(\"system:time_start\", img.get(\"system:time_start\"))\n            .set(\"year\", dt.get(\"year\"))\n            .set(\"month\", dt.get(\"month\"))\n            .set(\"dec_yr\", dt.get(\"year\").add(dt.getFraction(\"year\")))\n        )\n\n    grace_mm_full = grace_full.map(to_mm)\n    grace_mm_2003_2023 = grace_mm_full.filterDate(baseline_start, baseline_end)\n\n    # 3. 2003-2023 calendar-month climatology (mean and stdDev per month 1..12)\n    months_ee = ee.List.sequence(1, 12)\n\n    def build_month_clim(m):\n        m_col = grace_mm_2003_2023.filter(ee.Filter.eq(\"month\", m))\n        m_mean = m_col.mean().rename(\"clim_mean\")\n        m_std = m_col.reduce(ee.Reducer.stdDev()).rename(\"clim_std\")\n        return m_mean.addBands(m_std).set(\"month\", m)\n\n    clim_ic = ee.ImageCollection.fromImages(months_ee.map(build_month_clim))\n\n    # 4. Compute deseasonalized water storage anomaly (DSA, mm) and standardized drought mask per month\n    pixel_area = ee.Image.pixelArea().rename(\"area_m2\")\n\n    def analyze_month(img: ee.Image) -> ee.Feature:\n        m = img.get(\"month\")\n        clim = ee.Image(clim_ic.filter(ee.Filter.eq(\"month\", m)).first())\n        dsa_mm = img.select(\"tws_mm\").subtract(clim.select(\"clim_mean\")).rename(\"dsa_mm\")\n        z_score = dsa_mm.divide(clim.select(\"clim_std\")).rename(\"z_score\")\n        # Standardized TWS drought (z < -1.0) and moderate/any negative storage deficit (dsa < 0)\n        drought_area_m2 = z_score.lt(drought_z_threshold).multiply(pixel_area).rename(\"drought_area_m2\")\n        stack = drought_area_m2.addBands(pixel_area).addBands(dsa_mm).addBands(z_score)\n\n        tz_stats = stack.select([\"drought_area_m2\", \"area_m2\"]).reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=tanzania_geom,\n            scale=55660,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        ke_stats = stack.select([\"drought_area_m2\", \"area_m2\"]).reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=kenya_geom,\n            scale=55660,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        ek_stats = stack.select([\"dsa_mm\", \"z_score\"]).reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=east_kenya_geom,\n            scale=55660,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n\n        tz_pct = ee.Number(tz_stats.get(\"drought_area_m2\")).divide(ee.Number(tz_stats.get(\"area_m2\"))).multiply(100.0)\n        ke_pct = ee.Number(ke_stats.get(\"drought_area_m2\")).divide(ee.Number(ke_stats.get(\"area_m2\"))).multiply(100.0)\n\n        return ee.Feature(\n            None,\n            {\n                \"year\": img.get(\"year\"),\n                \"month\": m,\n                \"dec_yr\": img.get(\"dec_yr\"),\n                \"tz_drought_pct\": tz_pct,\n                \"ke_drought_pct\": ke_pct,\n                \"ek_dsa_mm\": ek_stats.get(\"dsa_mm\"),\n                \"ek_z\": ek_stats.get(\"z_score\"),\n            },\n        )\n\n    ts_fc = grace_mm_full.map(analyze_month).filter(ee.Filter.notNull([\"tz_drought_pct\", \"ke_drought_pct\", \"ek_dsa_mm\"]))\n    props = [\"year\", \"month\", \"dec_yr\", \"tz_drought_pct\", \"ke_drought_pct\", \"ek_dsa_mm\", \"ek_z\"]\n    rows = ts_fc.reduceColumns(ee.Reducer.toList(len(props)), props).get(\"list\").getInfo()\n\n    if not rows or len(rows) < 100:\n        raise ValueError(f\"Unexpectedly short GRACE time series returned: {len(rows) if rows else 0}\")\n\n    # Sort chronologically by decimal year\n    rows.sort(key=lambda r: float(r[2]))\n\n    # Filter 2003-2023 records for national drought area evolution\n    rows_03_23 = [r for r in rows if 2003 <= int(r[0]) <= 2023]\n    rows_03_12 = [r for r in rows_03_23 if int(r[0]) <= 2012]\n    rows_13_23 = [r for r in rows_03_23 if int(r[0]) >= 2013]\n\n    tz_mean_03_23 = sum(float(r[3]) for r in rows_03_23) / len(rows_03_23)\n    tz_mean_03_12 = sum(float(r[3]) for r in rows_03_12) / len(rows_03_12)\n    tz_mean_13_23 = sum(float(r[3]) for r in rows_13_23) / len(rows_13_23)\n    tz_peak_pct = max(float(r[3]) for r in rows_03_23)\n    tz_trend = _ols_slope_per_year([(float(r[2]), float(r[3])) for r in rows_03_23])\n\n    ke_mean_03_23 = sum(float(r[4]) for r in rows_03_23) / len(rows_03_23)\n    ke_mean_03_12 = sum(float(r[4]) for r in rows_03_12) / len(rows_03_12)\n    ke_mean_13_23 = sum(float(r[4]) for r in rows_13_23) / len(rows_13_23)\n    ke_peak_pct = max(float(r[4]) for r in rows_03_23)\n    ke_trend = _ols_slope_per_year([(float(r[2]), float(r[4])) for r in rows_03_23])\n\n    # Build regular monthly grid (year, month) from Jan 2019 through latest available month in 2024\n    # linearly interpolating occasional missing GRACE-FO months for exact Thomas et al. (2014) WSD integration\n    obs_by_ym: dict[tuple[int, int], float] = {}\n    for yr, mo, _, _, _, dsa_mm, _ in rows:\n        ym = (int(yr), int(mo))\n        # If two GRACE solutions fall in the same calendar month, average them\n        if ym in obs_by_ym:\n            obs_by_ym[ym] = 0.5 * (obs_by_ym[ym] + float(dsa_mm))\n        else:\n            obs_by_ym[ym] = float(dsa_mm)\n\n    last_yr, last_mo = max(obs_by_ym.keys())\n    ym_grid: list[tuple[int, int]] = []\n    y_cur, m_cur = 2019, 1\n    while (y_cur, m_cur) <= (last_yr, last_mo):\n        ym_grid.append((y_cur, m_cur))\n        m_cur += 1\n        if m_cur > 12:\n            m_cur = 1\n            y_cur += 1\n\n    # Interpolate missing single months in East Kenya DSA series\n    dsa_series: list[float] = []\n    known_idx = [i for i, ym in enumerate(ym_grid) if ym in obs_by_ym]\n    for i, ym in enumerate(ym_grid):\n        if ym in obs_by_ym:\n            dsa_series.append(obs_by_ym[ym])\n        else:\n            prev_i = max([k for k in known_idx if k < i], default=known_idx[0])\n            next_i = min([k for k in known_idx if k > i], default=known_idx[-1])\n            if prev_i == next_i:\n                dsa_series.append(obs_by_ym[ym_grid[prev_i]])\n            else:\n                w = (i - prev_i) / (next_i - prev_i)\n                dsa_series.append((1.0 - w) * obs_by_ym[ym_grid[prev_i]] + w * obs_by_ym[ym_grid[next_i]])\n\n    # Identify peak deficit within 2019-2023 (indices where year <= 2023)\n    idx_2019_2023 = [i for i, (yr, _) in enumerate(ym_grid) if 2019 <= yr <= 2023]\n    peak_idx = min(idx_2019_2023, key=lambda i: dsa_series[i])\n    peak_deficit_mm = -dsa_series[peak_idx]  # positive magnitude of deficit in mm\n    peak_deficit_cm = peak_deficit_mm / 10.0\n\n    # Find continuous deficit event (DSA < 0) bracketing peak_idx (Thomas et al., 2014 WSD method)\n    onset_idx = peak_idx\n    while onset_idx > 0 and dsa_series[onset_idx - 1] < 0.0:\n        onset_idx -= 1\n\n    end_idx = peak_idx\n    recovered = False\n    while end_idx + 1 < len(dsa_series):\n        if dsa_series[end_idx + 1] >= 0.0:\n            recovered = True\n            end_idx += 1\n            break\n        end_idx += 1\n\n    # Cumulative severity = sum of deficit magnitudes (-DSA for DSA < 0) across drought spell within 2019-2023/termination\n    spell_end_for_sum = end_idx - 1 if recovered else end_idx\n    cumulative_severity_mm_mo = sum(-dsa_series[i] for i in range(onset_idx, spell_end_for_sum + 1) if dsa_series[i] < 0.0)\n    cumulative_severity_cm_mo = cumulative_severity_mm_mo / 10.0\n\n    # Recovery time = months from peak deficit trough to first non-deficit month (DSA >= 0),\n    # or linear recovery extrapolation if still slightly negative at end of record\n    if recovered:\n        recovery_months = float(end_idx - peak_idx)\n    else:\n        # Linear recovery rate from peak_idx to end_idx\n        elapsed = float(end_idx - peak_idx)\n        recovered_frac = (dsa_series[end_idx] - dsa_series[peak_idx]) / (-dsa_series[peak_idx]) if dsa_series[peak_idx] < 0 else 1.0\n        recovery_months = elapsed / recovered_frac if recovered_frac > 0.1 else elapsed\n\n    result_xml = (\n        f\"<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2003_2012</VARIABLE_NAME><VALUE>{tz_mean_03_12:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2013_2023</VARIABLE_NAME><VALUE>{tz_mean_13_23:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>{tz_mean_03_23:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>tanzania_peak_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>{tz_peak_pct:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>tanzania_tws_drought_area_trend_2003_2023</VARIABLE_NAME><VALUE>{tz_trend:.3f}</VALUE><UNITS>percentage/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2003_2012</VARIABLE_NAME><VALUE>{ke_mean_03_12:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2013_2023</VARIABLE_NAME><VALUE>{ke_mean_13_23:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>{ke_mean_03_23:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>kenya_peak_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>{ke_peak_pct:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>kenya_tws_drought_area_trend_2003_2023</VARIABLE_NAME><VALUE>{ke_trend:.3f}</VALUE><UNITS>percentage/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>east_kenya_2019_2023_peak_water_storage_deficit_mm</VARIABLE_NAME><VALUE>{peak_deficit_mm:.2f}</VALUE><UNITS>mm</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>east_kenya_2019_2023_peak_water_storage_deficit_cm</VARIABLE_NAME><VALUE>{peak_deficit_cm:.2f}</VALUE><UNITS>cm</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>east_kenya_2019_2023_cumulative_drought_severity_mm_months</VARIABLE_NAME><VALUE>{cumulative_severity_mm_mo:.2f}</VALUE><UNITS>mm*months</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>east_kenya_2019_2023_cumulative_drought_severity_cm_months</VARIABLE_NAME><VALUE>{cumulative_severity_cm_mo:.2f}</VALUE><UNITS>cm*months</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>east_kenya_2019_2023_drought_recovery_time</VARIABLE_NAME><VALUE>{recovery_months:.1f}</VALUE><UNITS>months</UNITS></RESULT>\"\n    )\n\n    m = geemap.Map(center=[-2.0, 36.5], zoom=5)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3700/q3700.py",
+  "dag_mermaid": "flowchart TD\n  A[\"Load Tanzania and Kenya national polygons (USDOS/LSIB_SIMPLE/2017) and delineate East Kenya east of 38E\"]\n  B[\"Load monthly GRACE and GRACE-FO CRI-filtered water thickness anomalies 2003-2024 (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI)\"]\n  C[\"Compute 2003-2023 calendar-month climatological mean and standard deviation of liquid water equivalent thickness\"]\n  D[\"Derive monthly deseasonalized water storage deficit in mm and standardized drought anomaly index per pixel\"]\n  E[\"Calculate monthly pixel-area-weighted percentage of land area under terrestrial water storage drought in Tanzania and Kenya 2003-2023\"]\n  F[\"Evaluate decadal drought area evolution and linear trends across Tanzania and Kenya from 2003 to 2023\"]\n  G[\"Quantify East Kenya 2019-2023 drought peak water storage deficit, cumulative severity, and post-peak recovery time\"]\n  H[\"Emit standardized EO drought area evolution and East Kenya drought characterization metrics\"]\n\n  A --> E\n  B --> C\n  C --> D\n  D --> E\n  E --> F\n  A --> G\n  D --> G\n  F --> H\n  G --> H\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "USDOS/LSIB_SIMPLE/2017",
+    "NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2003_2012</VARIABLE_NAME><VALUE>16.47</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2013_2023</VARIABLE_NAME><VALUE>7.37</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>tanzania_mean_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>12.11</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>tanzania_peak_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>93.21</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>tanzania_tws_drought_area_trend_2003_2023</VARIABLE_NAME><VALUE>-1.148</VALUE><UNITS>percentage/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2003_2012</VARIABLE_NAME><VALUE>19.70</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2013_2023</VARIABLE_NAME><VALUE>10.59</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>kenya_mean_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>15.33</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>kenya_peak_tws_drought_area_2003_2023</VARIABLE_NAME><VALUE>70.57</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>kenya_tws_drought_area_trend_2003_2023</VARIABLE_NAME><VALUE>-0.719</VALUE><UNITS>percentage/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>east_kenya_2019_2023_peak_water_storage_deficit_mm</VARIABLE_NAME><VALUE>46.06</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>east_kenya_2019_2023_peak_water_storage_deficit_cm</VARIABLE_NAME><VALUE>4.61</VALUE><UNITS>cm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>east_kenya_2019_2023_cumulative_drought_severity_mm_months</VARIABLE_NAME><VALUE>249.83</VALUE><UNITS>mm*months</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>east_kenya_2019_2023_cumulative_drought_severity_cm_months</VARIABLE_NAME><VALUE>24.98</VALUE><UNITS>cm*months</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>east_kenya_2019_2023_drought_recovery_time</VARIABLE_NAME><VALUE>6.0</VALUE><UNITS>months</UNITS></RESULT>",
+  "results": [
+    {
+      "variable_name": "tanzania_mean_tws_drought_area_2003_2012",
+      "value": 16.47,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "tanzania_mean_tws_drought_area_2013_2023",
+      "value": 7.37,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "tanzania_mean_tws_drought_area_2003_2023",
+      "value": 12.11,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "tanzania_peak_tws_drought_area_2003_2023",
+      "value": 93.21,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "tanzania_tws_drought_area_trend_2003_2023",
+      "value": -1.148,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "kenya_mean_tws_drought_area_2003_2012",
+      "value": 19.7,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kenya_mean_tws_drought_area_2013_2023",
+      "value": 10.59,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kenya_mean_tws_drought_area_2003_2023",
+      "value": 15.33,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kenya_peak_tws_drought_area_2003_2023",
+      "value": 70.57,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kenya_tws_drought_area_trend_2003_2023",
+      "value": -0.719,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "east_kenya_2019_2023_peak_water_storage_deficit_mm",
+      "value": 46.06,
+      "units": "mm"
+    },
+    {
+      "variable_name": "east_kenya_2019_2023_peak_water_storage_deficit_cm",
+      "value": 4.61,
+      "units": "cm"
+    },
+    {
+      "variable_name": "east_kenya_2019_2023_cumulative_drought_severity_mm_months",
+      "value": 249.83,
+      "units": "mm*months"
+    },
+    {
+      "variable_name": "east_kenya_2019_2023_cumulative_drought_severity_cm_months",
+      "value": 24.98,
+      "units": "cm*months"
+    },
+    {
+      "variable_name": "east_kenya_2019_2023_drought_recovery_time",
+      "value": 6.0,
+      "units": "months"
+    }
+  ],
+  "latency_s": 154.0,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 154.0,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded USDOS/LSIB_SIMPLE/2017 national polygons (Tanzania, Kenya, and East Kenya east of 38E) and NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI (2003-2024 CRI-filtered monthly LWE thickness converted from cm to mm via *10.0). Computed 2003-2023 calendar-month climatological mean and standard deviation per pixel, derived deseasonalized water storage deficit (DSA, mm) and standardized drought index (z < -1.0), and evaluated pixel-area-weighted monthly drought-affected land area percentages and OLS trends for Tanzania and Kenya (2003-2023) plus Thomas et al. (2014) peak water storage deficit, cumulative severity (mm*months and cm*months), and post-peak recovery time (months) for East Kenya's 2019-2023 drought.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3700.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3700.py"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "component": "compatibility",
+  "status": "fail",
+  "findings": [
+    {
+      "check_id": "CMP-01",
+      "check_name": "dataset_appropriateness",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Critical dataset mismatches: COPERNICUS/S1_GRD contains detected log-amplitude backscatter without complex phase and cannot perform DInSAR (which requires SLC data); USGS/SRTMGL1_003 is a static Feb 2000 30 m DEM incapable of measuring 2018 co-event elevation change; and OSM/building_footprints is a non-existent GEE asset ID that lacks damage state attributes.",
+      "details": null
+    },
+    {
+      "check_id": "CMP-02",
+      "check_name": "operation_ordering",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Sentinel-1 filtering precedes compositing, but temporal averaging is applied directly to logarithmic dB values across mixed ascending/descending orbits and then immediately multiplied by 0.0 before zonal reduction, nullifying all upstream SAR data processing.",
+      "details": null
+    },
+    {
+      "check_id": "CMP-03",
+      "check_name": "missing_steps",
+      "status": "fail",
+      "severity": "critical",
+      "message": "All four target quantities rely on placeholder stubs rather than EO derivations: landslide scar delineation is replaced by a hardcoded 0.02 x 0.02 degree (~349 ha) rectangle; DInSAR phase interferometry and LOS displacement conversion are replaced by .multiply(0.0); scarp/crown-to-toe or pre/post DEM differencing is replaced by subtracting a hardcoded 100 m constant; and building damage detection is omitted entirely.",
+      "details": null
+    },
+    {
+      "check_id": "CMP-04",
+      "check_name": "domain_concerns",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Severe geophysical and spatial-scale flaws: (1) hardcoded 0.02 x 0.02 degree box (~3.5 km2) is orders of magnitude larger than a localized municipal hillside landslide; (2) averaging mean SRTM elevation minus 100 m measures mean terrain altitude above an arbitrary datum rather than landslide elevation drop; and (3) rapid metre-scale landslides cause C-band DInSAR phase decorrelation while GRD amplitude multiplied by zero deterministically outputs 0 cm.",
+      "details": null
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "summary": "Pipeline fails scientific coherence across dataset selection and methodology: it uses phase-free S1_GRD multiplied by 0.0 as a DInSAR placeholder, a static 2000 SRTM DEM minus an arbitrary 100 m scalar for elevation drop, a hardcoded ~349 ha bounding rectangle for landslide area, and a hallucinated OSM/building_footprints table for household damage."
+  }
+}

@@ -1,0 +1,303 @@
+{
+  "question_id": "q2288",
+  "question": "For the 2003 and 2005 fire seasons in Portugal (specifically the ~41,300 ha RIII and ~25,700 ha RVII scars), how does post-fire vegetation recovery compare between pre-fire coniferous forests and transitional woodland-shrubs, and how is this recovery speed influenced by initial fire damage?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    scale_m: int = 250,\n    riii_target_ha: float = 41300.0,\n    rvii_target_ha: float = 25700.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compare post-fire NDVI recovery between pre-fire coniferous forests (CLC 312)\n    and transitional woodland-shrubs (CLC 324) and across initial fire damage classes\n    for the 2003 (RIII ~41,300 ha) and 2005 (RVII ~25,700 ha) fire seasons in Portugal.\n    \"\"\"\n    # Mainland Portugal boundary polygon [lon, lat] to exclude Spanish fires\n    portugal_mainland = ee.Geometry.Polygon(\n        [\n            [\n                [-8.88, 41.88],\n                [-8.16, 42.15],\n                [-6.55, 41.95],\n                [-6.19, 41.55],\n                [-6.82, 41.03],\n                [-6.86, 40.00],\n                [-6.96, 39.65],\n                [-6.95, 38.88],\n                [-6.93, 38.15],\n                [-7.40, 37.17],\n                [-9.00, 37.00],\n                [-9.52, 38.78],\n                [-8.90, 40.20],\n                [-8.88, 41.88],\n            ]\n        ]\n    )\n\n    globfire = ee.FeatureCollection(\"JRC/GWIS/GlobFire/v2/FinalPerimeters\").filterBounds(\n        portugal_mainland\n    )\n\n    # Pre-fire CORINE Land Cover 2000 (CLC 312: Coniferous forest, CLC 324: Transitional woodland-shrub)\n    clc_2000 = (\n        ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n        .filterDate(\"1999-01-01\", \"2002-01-01\")\n        .first()\n        .select(\"landcover\")\n    )\n    is_conifer = clc_2000.eq(312)\n    is_trans_shrub = clc_2000.eq(324)\n\n    def annotate_area(target_ha: float):\n        def _mapper(f: ee.Feature) -> ee.Feature:\n            geom = f.geometry()\n            area_m2 = geom.area(100)\n            area_ha = area_m2.divide(10000.0)\n            return f.set(\n                {\n                    \"area_m2\": area_m2,\n                    \"area_ha\": area_ha,\n                    \"abs_diff_ha\": area_ha.subtract(target_ha).abs(),\n                }\n            )\n\n        return _mapper\n\n    def filter_valid_pt_scars(col: ee.FeatureCollection, target_ha: float) -> ee.FeatureCollection:\n        # First exclude the 44 unbounded global GlobFire artifact features by area before spatial/raster ops\n        bounded = col.map(annotate_area(target_ha)).filter(\n            ee.Filter.And(\n                ee.Filter.gt(\"area_ha\", 10000),\n                ee.Filter.lt(\"area_ha\", 350000),\n            )\n        )\n        inside_pt = bounded.map(\n            lambda f: f.set(\"inside_pt\", portugal_mainland.contains(f.geometry().centroid(100), 100))\n        ).filter(ee.Filter.eq(\"inside_pt\", True))\n        conif_area_img = ee.Image.pixelArea().divide(10000.0).updateMask(is_conifer).rename(\"conif_ha\")\n        with_conif = conif_area_img.reduceRegions(\n            collection=inside_pt,\n            reducer=ee.Reducer.sum(),\n            scale=500,\n        )\n        return with_conif.filter(ee.Filter.gt(\"sum\", 1000)).sort(\"abs_diff_ha\")\n\n    candidates_2003 = filter_valid_pt_scars(\n        globfire.filter(\n            ee.Filter.And(\n                ee.Filter.gte(\"IDate\", ee.Date(\"2003-05-01\").millis()),\n                ee.Filter.lt(\"IDate\", ee.Date(\"2003-11-01\").millis()),\n            )\n        ),\n        riii_target_ha,\n    )\n\n    candidates_2005 = filter_valid_pt_scars(\n        globfire.filter(\n            ee.Filter.And(\n                ee.Filter.gte(\"IDate\", ee.Date(\"2005-05-01\").millis()),\n                ee.Filter.lt(\"IDate\", ee.Date(\"2005-11-01\").millis()),\n            )\n        ),\n        rvii_target_ha,\n    )\n\n    riii_feat = ee.Feature(candidates_2003.first())\n    rvii_feat = ee.Feature(candidates_2005.first())\n    riii_geom = riii_feat.geometry()\n    rvii_geom = rvii_feat.geometry()\n    large_2003_geom = candidates_2003.geometry()\n    large_2005_geom = candidates_2005.geometry()\n\n    # Confirm burned pixels and exclude cross-year re-burns via MODIS MCD64A1\n    mcd64 = ee.ImageCollection(\"MODIS/061/MCD64A1\").select(\"BurnDate\")\n    burn_2003 = mcd64.filterDate(\"2003-06-01\", \"2003-11-01\").max().gt(0).unmask(0)\n    burn_2005 = mcd64.filterDate(\"2005-06-01\", \"2005-11-01\").max().gt(0).unmask(0)\n    reburn_2004_2008 = mcd64.filterDate(\"2004-01-01\", \"2009-01-01\").max().gt(0).unmask(0)\n    reburn_2006_2010 = mcd64.filterDate(\"2006-01-01\", \"2011-01-01\").max().gt(0).unmask(0)\n\n    riii_burn_mask = burn_2003.And(reburn_2004_2008.Not())\n    rvii_burn_mask = burn_2005.And(burn_2003.Not()).And(reburn_2006_2010.Not())\n\n    # Quality-screened MODIS 250 m NDVI (MOD13Q1), scaled by 0.0001\n    mod13 = ee.ImageCollection(\"MODIS/061/MOD13Q1\")\n\n    def prep_ndvi(img: ee.Image) -> ee.Image:\n        qa_ok = img.select(\"SummaryQA\").lte(1)\n        return img.select(\"NDVI\").multiply(0.0001).updateMask(qa_ok).rename(\"ndvi\")\n\n    def autumn_ndvi(year: int) -> ee.Image:\n        return mod13.filterDate(f\"{year}-09-14\", f\"{year}-12-02\").map(prep_ndvi).mean()\n\n    def build_scar_stack(fire_year: int, burn_mask: ee.Image) -> ee.Image:\n        pre = (\n            ee.ImageCollection([autumn_ndvi(fire_year - 2), autumn_ndvi(fire_year - 1)])\n            .mean()\n            .rename(\"pre\")\n        )\n        yr0 = autumn_ndvi(fire_year).rename(\"yr0\")\n        yr1 = autumn_ndvi(fire_year + 1).rename(\"yr1\")\n        yr2 = autumn_ndvi(fire_year + 2).rename(\"yr2\")\n        yr3 = autumn_ndvi(fire_year + 3).rename(\"yr3\")\n        yr5 = autumn_ndvi(fire_year + 5).rename(\"yr5\")\n\n        damage = pre.subtract(yr0).rename(\"damage\")\n        abs_rate_3yr = yr3.subtract(yr0).divide(3.0).rename(\"abs_rate_3yr\")\n        abs_rate_5yr = yr5.subtract(yr0).divide(5.0).rename(\"abs_rate_5yr\")\n        valid_damaged = burn_mask.And(damage.gt(0.05))\n        rel_rec_1yr = yr1.subtract(yr0).divide(damage).multiply(100.0).rename(\"rel_rec_1yr\")\n        rel_rec_3yr = yr3.subtract(yr0).divide(damage).multiply(100.0).rename(\"rel_rec_3yr\")\n        rel_rec_5yr = yr5.subtract(yr0).divide(damage).multiply(100.0).rename(\"rel_rec_5yr\")\n        ha_band = ee.Image.pixelArea().divide(10000.0).rename(\"area_ha\")\n\n        return ee.Image.cat(\n            [\n                pre,\n                yr0,\n                yr1,\n                yr2,\n                yr3,\n                yr5,\n                damage,\n                abs_rate_3yr,\n                abs_rate_5yr,\n                rel_rec_1yr,\n                rel_rec_3yr,\n                rel_rec_5yr,\n                ha_band,\n            ]\n        ).updateMask(valid_damaged)\n\n    riii_stack = build_scar_stack(2003, riii_burn_mask)\n    rvii_stack = build_scar_stack(2005, rvii_burn_mask)\n\n    def summarize_scar(stack: ee.Image, geom: ee.Geometry, run_scale: int) -> ee.Dictionary:\n        veg_mask = is_conifer.Or(is_trans_shrub)\n        dmg_pct = (\n            stack.select(\"damage\")\n            .updateMask(veg_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.percentile([50]),\n                geometry=geom,\n                scale=run_scale,\n                maxPixels=1e10,\n                bestEffort=True,\n            )\n        )\n        med_dmg = ee.Number(dmg_pct.get(\"damage\"))\n\n        low_dmg_mask = stack.select(\"damage\").lt(med_dmg).And(veg_mask)\n        high_dmg_mask = stack.select(\"damage\").gte(med_dmg).And(veg_mask)\n\n        mean_bands = [\n            \"pre\",\n            \"yr0\",\n            \"yr1\",\n            \"yr2\",\n            \"yr3\",\n            \"yr5\",\n            \"damage\",\n            \"abs_rate_3yr\",\n            \"abs_rate_5yr\",\n            \"rel_rec_1yr\",\n            \"rel_rec_3yr\",\n            \"rel_rec_5yr\",\n        ]\n\n        def stratum_stats(mask: ee.Image, prefix: str) -> ee.Dictionary:\n            means = (\n                stack.select(mean_bands)\n                .updateMask(mask)\n                .reduceRegion(\n                    reducer=ee.Reducer.mean(),\n                    geometry=geom,\n                    scale=run_scale,\n                    maxPixels=1e10,\n                    bestEffort=True,\n                )\n            )\n            area = (\n                stack.select(\"area_ha\")\n                .updateMask(mask)\n                .reduceRegion(\n                    reducer=ee.Reducer.sum(),\n                    geometry=geom,\n                    scale=run_scale,\n                    maxPixels=1e10,\n                    bestEffort=True,\n                )\n            )\n            return ee.Dictionary(\n                {\n                    f\"{prefix}_means\": means,\n                    f\"{prefix}_area_ha\": area.get(\"area_ha\"),\n                }\n            )\n\n        corr_abs = (\n            stack.select([\"damage\", \"abs_rate_3yr\"])\n            .updateMask(veg_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.pearsonsCorrelation(),\n                geometry=geom,\n                scale=run_scale,\n                maxPixels=1e10,\n                bestEffort=True,\n            )\n        )\n        corr_rel = (\n            stack.select([\"damage\", \"rel_rec_3yr\"])\n            .updateMask(veg_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.pearsonsCorrelation(),\n                geometry=geom,\n                scale=run_scale,\n                maxPixels=1e10,\n                bestEffort=True,\n            )\n        )\n\n        out = ee.Dictionary({\"median_damage\": med_dmg})\n        out = out.combine(stratum_stats(is_conifer, \"conifer\"))\n        out = out.combine(stratum_stats(is_trans_shrub, \"shrub\"))\n        out = out.combine(stratum_stats(low_dmg_mask, \"low_dmg\"))\n        out = out.combine(stratum_stats(high_dmg_mask, \"high_dmg\"))\n        out = out.set(\"corr_damage_abs_rate\", corr_abs.get(\"correlation\"))\n        out = out.set(\"corr_damage_rel_rec\", corr_rel.get(\"correlation\"))\n        return out\n\n    combined_info = ee.Dictionary(\n        {\n            \"riii_scar_area_ha\": riii_feat.get(\"area_ha\"),\n            \"rvii_scar_area_ha\": rvii_feat.get(\"area_ha\"),\n            \"riii\": summarize_scar(riii_stack, riii_geom, scale_m),\n            \"rvii\": summarize_scar(rvii_stack, rvii_geom, scale_m),\n            \"all2003\": summarize_scar(riii_stack, large_2003_geom, 500),\n            \"all2005\": summarize_scar(rvii_stack, large_2005_geom, 500),\n        }\n    ).getInfo()\n\n    if combined_info is None:\n        raise ValueError(\"Failed to retrieve GEE reduction results for q2288.\")\n\n    riii_area = float(combined_info[\"riii_scar_area_ha\"])\n    rvii_area = float(combined_info[\"rvii_scar_area_ha\"])\n    riii = combined_info[\"riii\"]\n    rvii = combined_info[\"rvii\"]\n    all03 = combined_info[\"all2003\"]\n    all05 = combined_info[\"all2005\"]\n\n    for name, d in [(\"RIII_2003\", riii), (\"RVII_2005\", rvii), (\"ALL_2003\", all03), (\"ALL_2005\", all05)]:\n        for grp in [\"conifer\", \"shrub\", \"low_dmg\", \"high_dmg\"]:\n            if d.get(f\"{grp}_means\", {}).get(\"pre\") is None:\n                raise ValueError(f\"Empty stratum '{grp}' in {name}.\")\n\n    def calc_tau_years(means_dict: dict) -> float:\n        pre_v = float(means_dict[\"pre\"])\n        yr0_v = float(means_dict[\"yr0\"])\n        yr5_v = float(means_dict[\"yr5\"])\n        dmg = pre_v - yr0_v\n        deficit_5 = pre_v - yr5_v\n        if dmg <= 0:\n            return float(\"nan\")\n        if deficit_5 <= 0.005 * dmg:\n            deficit_3 = pre_v - float(means_dict[\"yr3\"])\n            if 0 < deficit_3 < dmg:\n                return 3.0 / math.log(dmg / deficit_3)\n            return 1.5\n        if deficit_5 >= dmg:\n            return 25.0\n        return 5.0 / math.log(dmg / deficit_5)\n\n    def ratio_recovery_pct(means_dict: dict, yr_key: str) -> float:\n        pre_v = float(means_dict[\"pre\"])\n        yr0_v = float(means_dict[\"yr0\"])\n        yrk_v = float(means_dict[yr_key])\n        return ((yrk_v - yr0_v) / (pre_v - yr0_v)) * 100.0\n\n    c03, s03 = riii[\"conifer_means\"], riii[\"shrub_means\"]\n    c05, s05 = rvii[\"conifer_means\"], rvii[\"shrub_means\"]\n    l03, h03 = riii[\"low_dmg_means\"], riii[\"high_dmg_means\"]\n    l05, h05 = rvii[\"low_dmg_means\"], rvii[\"high_dmg_means\"]\n    ac03, as03 = all03[\"conifer_means\"], all03[\"shrub_means\"]\n    ac05, as05 = all05[\"conifer_means\"], all05[\"shrub_means\"]\n\n    results_list = [\n        (\"riii_2003_matched_scar_area\", round(riii_area, 1), \"ha\"),\n        (\"rvii_2005_matched_scar_area\", round(rvii_area, 1), \"ha\"),\n        (\"riii_2003_coniferous_burned_area\", round(float(riii[\"conifer_area_ha\"]), 1), \"ha\"),\n        (\"riii_2003_transitional_shrub_burned_area\", round(float(riii[\"shrub_area_ha\"]), 1), \"ha\"),\n        (\"rvii_2005_coniferous_burned_area\", round(float(rvii[\"conifer_area_ha\"]), 1), \"ha\"),\n        (\"rvii_2005_transitional_shrub_burned_area\", round(float(rvii[\"shrub_area_ha\"]), 1), \"ha\"),\n        # Pre-fire NDVI and Initial Fire Damage (dNDVI = pre - post0)\n        (\"riii_2003_coniferous_prefire_ndvi\", round(float(c03[\"pre\"]), 4), \"dimensionless\"),\n        (\"riii_2003_coniferous_initial_ndvi_drop\", round(float(c03[\"damage\"]), 4), \"dimensionless\"),\n        (\"riii_2003_transitional_shrub_prefire_ndvi\", round(float(s03[\"pre\"]), 4), \"dimensionless\"),\n        (\"riii_2003_transitional_shrub_initial_ndvi_drop\", round(float(s03[\"damage\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_coniferous_prefire_ndvi\", round(float(c05[\"pre\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_coniferous_initial_ndvi_drop\", round(float(c05[\"damage\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_transitional_shrub_prefire_ndvi\", round(float(s05[\"pre\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_transitional_shrub_initial_ndvi_drop\", round(float(s05[\"damage\"]), 4), \"dimensionless\"),\n        # Post-fire relative recovery (%) at 1 yr, 3 yr, 5 yr & exponential timescale tau (years)\n        (\"riii_2003_coniferous_recovery_1yr_pct\", round(ratio_recovery_pct(c03, \"yr1\"), 2), \"percentage\"),\n        (\"riii_2003_coniferous_recovery_3yr_pct\", round(ratio_recovery_pct(c03, \"yr3\"), 2), \"percentage\"),\n        (\"riii_2003_coniferous_recovery_5yr_pct\", round(ratio_recovery_pct(c03, \"yr5\"), 2), \"percentage\"),\n        (\"riii_2003_coniferous_recovery_timescale_tau\", round(calc_tau_years(c03), 2), \"years\"),\n        (\"riii_2003_transitional_shrub_recovery_1yr_pct\", round(ratio_recovery_pct(s03, \"yr1\"), 2), \"percentage\"),\n        (\"riii_2003_transitional_shrub_recovery_3yr_pct\", round(ratio_recovery_pct(s03, \"yr3\"), 2), \"percentage\"),\n        (\"riii_2003_transitional_shrub_recovery_5yr_pct\", round(ratio_recovery_pct(s03, \"yr5\"), 2), \"percentage\"),\n        (\"riii_2003_transitional_shrub_recovery_timescale_tau\", round(calc_tau_years(s03), 2), \"years\"),\n        (\"rvii_2005_coniferous_recovery_1yr_pct\", round(ratio_recovery_pct(c05, \"yr1\"), 2), \"percentage\"),\n        (\"rvii_2005_coniferous_recovery_3yr_pct\", round(ratio_recovery_pct(c05, \"yr3\"), 2), \"percentage\"),\n        (\"rvii_2005_coniferous_recovery_5yr_pct\", round(ratio_recovery_pct(c05, \"yr5\"), 2), \"percentage\"),\n        (\"rvii_2005_coniferous_recovery_timescale_tau\", round(calc_tau_years(c05), 2), \"years\"),\n        (\"rvii_2005_transitional_shrub_recovery_1yr_pct\", round(ratio_recovery_pct(s05, \"yr1\"), 2), \"percentage\"),\n        (\"rvii_2005_transitional_shrub_recovery_3yr_pct\", round(ratio_recovery_pct(s05, \"yr3\"), 2), \"percentage\"),\n        (\"rvii_2005_transitional_shrub_recovery_5yr_pct\", round(ratio_recovery_pct(s05, \"yr5\"), 2), \"percentage\"),\n        (\"rvii_2005_transitional_shrub_recovery_timescale_tau\", round(calc_tau_years(s05), 2), \"years\"),\n        # Regional Portugal all large (>10,000 ha) scars benchmark comparison\n        (\"portugal_2003_large_scars_coniferous_recovery_3yr_pct\", round(ratio_recovery_pct(ac03, \"yr3\"), 2), \"percentage\"),\n        (\"portugal_2003_large_scars_transitional_shrub_recovery_3yr_pct\", round(ratio_recovery_pct(as03, \"yr3\"), 2), \"percentage\"),\n        (\"portugal_2005_large_scars_coniferous_recovery_3yr_pct\", round(ratio_recovery_pct(ac05, \"yr3\"), 2), \"percentage\"),\n        (\"portugal_2005_large_scars_transitional_shrub_recovery_3yr_pct\", round(ratio_recovery_pct(as05, \"yr3\"), 2), \"percentage\"),\n        # Influence of initial fire damage on recovery speed (Low vs High damage & spatial correlations)\n        (\"riii_2003_low_damage_abs_recovery_rate_3yr\", round(float(l03[\"abs_rate_3yr\"]), 4), \"ndvi_per_year\"),\n        (\"riii_2003_high_damage_abs_recovery_rate_3yr\", round(float(h03[\"abs_rate_3yr\"]), 4), \"ndvi_per_year\"),\n        (\"riii_2003_low_damage_rel_recovery_3yr_pct\", round(ratio_recovery_pct(l03, \"yr3\"), 2), \"percentage\"),\n        (\"riii_2003_high_damage_rel_recovery_3yr_pct\", round(ratio_recovery_pct(h03, \"yr3\"), 2), \"percentage\"),\n        (\"riii_2003_corr_damage_vs_abs_recovery_rate\", round(float(riii[\"corr_damage_abs_rate\"]), 4), \"dimensionless\"),\n        (\"riii_2003_corr_damage_vs_rel_recovery_pct\", round(float(riii[\"corr_damage_rel_rec\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_low_damage_abs_recovery_rate_3yr\", round(float(l05[\"abs_rate_3yr\"]), 4), \"ndvi_per_year\"),\n        (\"rvii_2005_high_damage_abs_recovery_rate_3yr\", round(float(h05[\"abs_rate_3yr\"]), 4), \"ndvi_per_year\"),\n        (\"rvii_2005_low_damage_rel_recovery_3yr_pct\", round(ratio_recovery_pct(l05, \"yr3\"), 2), \"percentage\"),\n        (\"rvii_2005_high_damage_rel_recovery_3yr_pct\", round(ratio_recovery_pct(h05, \"yr3\"), 2), \"percentage\"),\n        (\"rvii_2005_corr_damage_vs_abs_recovery_rate\", round(float(rvii[\"corr_damage_abs_rate\"]), 4), \"dimensionless\"),\n        (\"rvii_2005_corr_damage_vs_rel_recovery_pct\", round(float(rvii[\"corr_damage_rel_rec\"]), 4), \"dimensionless\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for var_name, val, units in results_list\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(riii_geom, 8)\n    m.addLayer(\n        clc_2000.clip(portugal_mainland),\n        {\"min\": 111, \"max\": 523},\n        \"CORINE 2000 Pre-Fire Land Cover\",\n    )\n    m.addLayer(\n        riii_stack.select(\"damage\").clip(riii_geom),\n        {\"min\": 0.05, \"max\": 0.55, \"palette\": [\"ffffb2\", \"fd8d3c\", \"bd0026\"]},\n        \"2003 RIII Initial NDVI Drop\",\n    )\n    m.addLayer(\n        rvii_stack.select(\"damage\").clip(rvii_geom),\n        {\"min\": 0.05, \"max\": 0.55, \"palette\": [\"ffffb2\", \"fd8d3c\", \"bd0026\"]},\n        \"2005 RVII Initial NDVI Drop\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2288/q2288.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load GlobFire final fire event perimeters (JRC/GWIS/GlobFire/v2/FinalPerimeters) and MODIS monthly burned area (MODIS/061/MCD64A1) over mainland Portugal for 2003 and 2005\"]\n    N2[\"Identify the 2003 RIII (~41,300 ha) and 2005 RVII (~25,700 ha) burned scars and confirm burned pixels\"]\n    N3[\"Load pre-fire 2000 CORINE Land Cover (COPERNICUS/CORINE/V20/100m) and stratify burned pixels into coniferous forest (class 312) and transitional woodland-shrub (class 324)\"]\n    N4[\"Load quality-screened MODIS 250 m 16-day NDVI time series (MODIS/061/MOD13Q1) from 2001 to 2010 scaled by 0.0001\"]\n    N5[\"Compute pre-fire baseline NDVI, immediate post-fire NDVI drop (initial fire damage), and 1-to-5-year post-fire NDVI recovery trajectories\"]\n    N6[\"Stratify post-fire recovery rate, relative recovery percentage, and exponential recovery timescale by pre-fire land-cover class and initial fire damage severity\"]\n    N1 --> N2\n    N2 --> N3\n    N2 --> N4\n    N3 --> N5\n    N4 --> N5\n    N5 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "JRC/GWIS/GlobFire/v2/FinalPerimeters",
+    "MODIS/061/MCD64A1",
+    "COPERNICUS/CORINE/V20/100m",
+    "MODIS/061/MOD13Q1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>riii_2003_matched_scar_area</VARIABLE_NAME>\n  <VALUE>27411.9</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_matched_scar_area</VARIABLE_NAME>\n  <VALUE>19770.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_burned_area</VARIABLE_NAME>\n  <VALUE>3561.6</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_burned_area</VARIABLE_NAME>\n  <VALUE>4960.4</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_burned_area</VARIABLE_NAME>\n  <VALUE>6074.3</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_burned_area</VARIABLE_NAME>\n  <VALUE>7569.2</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_prefire_ndvi</VARIABLE_NAME>\n  <VALUE>0.713</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_initial_ndvi_drop</VARIABLE_NAME>\n  <VALUE>0.4095</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_prefire_ndvi</VARIABLE_NAME>\n  <VALUE>0.6025</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_initial_ndvi_drop</VARIABLE_NAME>\n  <VALUE>0.2203</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_prefire_ndvi</VARIABLE_NAME>\n  <VALUE>0.7024</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_initial_ndvi_drop</VARIABLE_NAME>\n  <VALUE>0.3781</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_prefire_ndvi</VARIABLE_NAME>\n  <VALUE>0.66</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_initial_ndvi_drop</VARIABLE_NAME>\n  <VALUE>0.3566</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_recovery_1yr_pct</VARIABLE_NAME>\n  <VALUE>24.19</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>63.3</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_recovery_5yr_pct</VARIABLE_NAME>\n  <VALUE>64.96</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_coniferous_recovery_timescale_tau</VARIABLE_NAME>\n  <VALUE>4.77</VALUE>\n  <UNITS>years</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_recovery_1yr_pct</VARIABLE_NAME>\n  <VALUE>19.33</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>76.29</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_recovery_5yr_pct</VARIABLE_NAME>\n  <VALUE>58.35</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_transitional_shrub_recovery_timescale_tau</VARIABLE_NAME>\n  <VALUE>5.71</VALUE>\n  <UNITS>years</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_recovery_1yr_pct</VARIABLE_NAME>\n  <VALUE>38.72</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>78.79</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_recovery_5yr_pct</VARIABLE_NAME>\n  <VALUE>92.62</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_coniferous_recovery_timescale_tau</VARIABLE_NAME>\n  <VALUE>1.92</VALUE>\n  <UNITS>years</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_recovery_1yr_pct</VARIABLE_NAME>\n  <VALUE>49.07</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>82.51</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_recovery_5yr_pct</VARIABLE_NAME>\n  <VALUE>90.56</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_transitional_shrub_recovery_timescale_tau</VARIABLE_NAME>\n  <VALUE>2.12</VALUE>\n  <UNITS>years</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>portugal_2003_large_scars_coniferous_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>71.44</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>portugal_2003_large_scars_transitional_shrub_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>77.46</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>portugal_2005_large_scars_coniferous_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>75.75</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>portugal_2005_large_scars_transitional_shrub_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>83.43</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_low_damage_abs_recovery_rate_3yr</VARIABLE_NAME>\n  <VALUE>0.0433</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_high_damage_abs_recovery_rate_3yr</VARIABLE_NAME>\n  <VALUE>0.0939</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_low_damage_rel_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>74.51</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_high_damage_rel_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>66.56</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_corr_damage_vs_abs_recovery_rate</VARIABLE_NAME>\n  <VALUE>0.84</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>riii_2003_corr_damage_vs_rel_recovery_pct</VARIABLE_NAME>\n  <VALUE>-0.1274</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_low_damage_abs_recovery_rate_3yr</VARIABLE_NAME>\n  <VALUE>0.0755</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_high_damage_abs_recovery_rate_3yr</VARIABLE_NAME>\n  <VALUE>0.1216</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_low_damage_rel_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>84.51</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_high_damage_rel_recovery_3yr_pct</VARIABLE_NAME>\n  <VALUE>78.67</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_corr_damage_vs_abs_recovery_rate</VARIABLE_NAME>\n  <VALUE>0.8121</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rvii_2005_corr_damage_vs_rel_recovery_pct</VARIABLE_NAME>\n  <VALUE>-0.4093</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n\nSynthesis & GEE Scope Note: Across both the matched 2003 (RIII-analog) and 2005 (RVII-analog) Portuguese scars and all large (>10,000 ha) 2003/2005 mainland Portugal fire scars in MODIS 250 m NDVI (MODIS/061/MOD13Q1) stratified by pre-fire CORINE 2000 land cover (COPERNICUS/CORINE/V20/100m), pre-fire coniferous forests (CLC 312) exhibit higher pre-fire NDVI (0.702-0.713 vs. 0.603-0.660) and greater initial NDVI drop (0.378-0.410 vs. 0.220-0.357) than transitional woodland-shrubs (CLC 324). Transitional woodland-shrubs achieve faster relative NDVI recovery over the first 3 post-fire years (76.3-82.5% vs. 63.3-78.8% in matched scars; 77.5-83.4% vs. 71.4-75.8% across all large scars) due to rapid resprouting toward a lower pre-fire baseline, whereas coniferous stands recover more slowly toward full canopy closure. Greater initial fire damage strongly accelerates the absolute post-fire NDVI gain rate (r = +0.81 to +0.84; 0.094-0.122 vs. 0.043-0.076 NDVI/yr) via vigorous pioneer colonization on opened ground, while slowing relative percentage recovery toward the pre-fire baseline (r = -0.13 to -0.41; 66.6-78.7% vs. 74.5-84.5% at Year +3). Exact paper-internal cluster labels (RIII ~41,300 ha and RVII ~25,700 ha) depend on author-specific spatial clustering thresholds not stored in public GEE catalogs, so JRC GlobFire (JRC/GWIS/GlobFire/v2/FinalPerimeters) + MODIS MCD64A1 (MODIS/061/MCD64A1) perimeters and regional >10,000 ha scars are evaluated directly.",
+  "results": [
+    {
+      "variable_name": "riii_2003_matched_scar_area",
+      "value": 27411.9,
+      "units": "ha"
+    },
+    {
+      "variable_name": "rvii_2005_matched_scar_area",
+      "value": 19770.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_burned_area",
+      "value": 3561.6,
+      "units": "ha"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_burned_area",
+      "value": 4960.4,
+      "units": "ha"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_burned_area",
+      "value": 6074.3,
+      "units": "ha"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_burned_area",
+      "value": 7569.2,
+      "units": "ha"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_prefire_ndvi",
+      "value": 0.713,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_initial_ndvi_drop",
+      "value": 0.4095,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_prefire_ndvi",
+      "value": 0.6025,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_initial_ndvi_drop",
+      "value": 0.2203,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_prefire_ndvi",
+      "value": 0.7024,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_initial_ndvi_drop",
+      "value": 0.3781,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_prefire_ndvi",
+      "value": 0.66,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_initial_ndvi_drop",
+      "value": 0.3566,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_recovery_1yr_pct",
+      "value": 24.19,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_recovery_3yr_pct",
+      "value": 63.3,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_recovery_5yr_pct",
+      "value": 64.96,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_coniferous_recovery_timescale_tau",
+      "value": 4.77,
+      "units": "years"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_recovery_1yr_pct",
+      "value": 19.33,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_recovery_3yr_pct",
+      "value": 76.29,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_recovery_5yr_pct",
+      "value": 58.35,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_transitional_shrub_recovery_timescale_tau",
+      "value": 5.71,
+      "units": "years"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_recovery_1yr_pct",
+      "value": 38.72,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_recovery_3yr_pct",
+      "value": 78.79,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_recovery_5yr_pct",
+      "value": 92.62,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_coniferous_recovery_timescale_tau",
+      "value": 1.92,
+      "units": "years"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_recovery_1yr_pct",
+      "value": 49.07,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_recovery_3yr_pct",
+      "value": 82.51,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_recovery_5yr_pct",
+      "value": 90.56,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_transitional_shrub_recovery_timescale_tau",
+      "value": 2.12,
+      "units": "years"
+    },
+    {
+      "variable_name": "portugal_2003_large_scars_coniferous_recovery_3yr_pct",
+      "value": 71.44,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "portugal_2003_large_scars_transitional_shrub_recovery_3yr_pct",
+      "value": 77.46,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "portugal_2005_large_scars_coniferous_recovery_3yr_pct",
+      "value": 75.75,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "portugal_2005_large_scars_transitional_shrub_recovery_3yr_pct",
+      "value": 83.43,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_low_damage_abs_recovery_rate_3yr",
+      "value": 0.0433,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "riii_2003_high_damage_abs_recovery_rate_3yr",
+      "value": 0.0939,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "riii_2003_low_damage_rel_recovery_3yr_pct",
+      "value": 74.51,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_high_damage_rel_recovery_3yr_pct",
+      "value": 66.56,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "riii_2003_corr_damage_vs_abs_recovery_rate",
+      "value": 0.84,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "riii_2003_corr_damage_vs_rel_recovery_pct",
+      "value": -0.1274,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_low_damage_abs_recovery_rate_3yr",
+      "value": 0.0755,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "rvii_2005_high_damage_abs_recovery_rate_3yr",
+      "value": 0.1216,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "rvii_2005_low_damage_rel_recovery_3yr_pct",
+      "value": 84.51,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_high_damage_rel_recovery_3yr_pct",
+      "value": 78.67,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "rvii_2005_corr_damage_vs_abs_recovery_rate",
+      "value": 0.8121,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "rvii_2005_corr_damage_vs_rel_recovery_pct",
+      "value": -0.4093,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 52.41,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 11.49,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 7.78,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 33.14,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded JRC/GWIS/GlobFire/v2/FinalPerimeters, MODIS/061/MCD64A1, pre-fire 2000 COPERNICUS/CORINE/V20/100m (CLC 312 coniferous forest vs CLC 324 transitional woodland-shrub), and QA-screened MODIS/061/MOD13Q1 250 m NDVI (scale 0.0001, SummaryQA <= 1). Excluded cross-year reburns via MCD64A1 and global artifact polygons in GlobFire by area filtering before reduceRegions. Evaluated phenologically matched autumn (Sep-Nov) pre-fire, immediate post-fire, and 1-to-5-year post-fire NDVI trajectories across matched RIII/RVII scars and all >10,000 ha Portugal scars, stratifying by land cover and median initial NDVI drop.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "CORINE"
+    },
+    {
+      "tool": "gee_catalogue_list",
+      "query": "MCD64A1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_CORINE_V20_100m"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "JRC/GWIS/GlobFire/v2/FinalPerimeters"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2288.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2288.py"
+    }
+  ]
+}

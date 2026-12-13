@@ -24,7 +24,7 @@ Custom arms for future EVE versions (e.g., `custom_model_id`, new `agent`, or cu
 | :--- | :--- | :--- | :--- |
 | `host_llm` | `parametric_llm` | `host_agent` | `--from-jsonl` |
 | `geostars_litwebreview` | `litwebreview` | `geostars_litwebreview` | `--from-litwebreview-dir` (`--include-eve` OFF) |
-| `gee_analysis` | `gee_execution` | `gee_analysis` | `--from-gee-dir` |
+| `geostars_gee_analysis` | `gee_execution` | `geostars_gee_analysis` | `--from-gee-dir` |
 | `host_gee_codegen` | `gee_codegen` | `host_agent` | `--from-gee-dir` (or `--from-jsonl`) |
 
 ## Illustrative Benchmarking Experiments
@@ -40,13 +40,13 @@ Users choose which arms to evaluate via `--arms` (on `run-eve`, `judge-prepare`,
 | 5 | `eve_rag_instruct` | `eve_llm_instruct` | Internal ablation: marginal value of EVE's vector RAG over parametric `eve_jsc` |
 | 6 | `eve_rag_instruct` | `eve_rag_jsc_large` | Fine-tuning × RAG interaction: `eve_jsc` + RAG vs. Mistral Large 4 + RAG |
 | 7 | `eve_rag_jsc_large` | `geostars_litwebreview` | Best large model on EVE RAG vs. open scholarly + web search |
-| 8 | `eve_agentic` | `gee_analysis` | EVE hosted EO MCPs vs. live GEE computation |
+| 8 | `eve_agentic` | `geostars_gee_analysis` | EVE hosted EO MCPs vs. live GEE computation |
 | 9 | `eve_agentic` | `eve_rag_instruct` | Internal ablation: marginal value of 9 hosted EO MCP servers over `eve_retrieval` alone |
 | 10 | `eve_gee_codegen_instruct` | `host_gee_codegen` | Parametric EVE-Instruct GEE codegen vs. host coding agent (final script) |
 | 11 | `eve_gee_codegen_rag` | `host_gee_codegen` | RAG-augmented EVE-Instruct GEE codegen vs. host coding agent (final script) |
 | 12 | `eve_gee_codegen_jsc_large` | `host_gee_codegen` | Mistral Large 4 GEE codegen vs. host coding agent (final script) |
 
-Any combination of built-in, custom, or cross-snapshot arms can be compared identically (for example, passing `--arms gee_analysis,geostars_litwebreview,eve_rag_instruct`, or comparing two snapshots of `eve_rag_instruct` via `eobench compare`).
+Any combination of built-in, custom, or cross-snapshot arms can be compared identically (for example, passing `--arms geostars_gee_analysis,geostars_litwebreview,eve_rag_instruct`, or comparing two snapshots of `eve_rag_instruct` via `eobench compare`).
 
 ## GEE Codegen Contract (Final Script Only)
 
@@ -54,7 +54,7 @@ Both EVE (`eve_gee_codegen_*`) and the host coding agent (`host_gee_codegen`) re
 - Implement `def gee_main() -> dict:` using `import ee` (do **not** call `ee.Initialize()`; the runner initializes GEE).
 - Print quantitative outputs using `<RESULT>variable_name: value units</RESULT>` XML lines.
 - Return a concise summary dict.
-- Execute the **final returned script** inside `gee-analysis`:
+- Execute the **final returned script** inside `geostars-gee-analysis`:
   ```bash
   ./scripts/gee exec --script ./bench_out/runs/eve_current/codegen/eve_gee_codegen_rag/q0005.py \
     --question-id q0005 \

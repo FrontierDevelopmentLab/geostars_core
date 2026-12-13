@@ -1,0 +1,299 @@
+{
+  "question_id": "q2292",
+  "question": "For the August 2008 Mersin-Gulnar wildfire in Mersin Province, southern Turkey, what was the total area that sustained moderate to high burn severity, how did pre-fire and immediate post-fire vegetation condition change within this severely burned extent, and which slope aspects experienced the highest rates of vegetation regeneration over the six-year post-fire period (2008\u20132014)?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    scale_m: int = 30,\n    mod_dnbr_threshold: float = 0.27,\n    high_dnbr_threshold: float = 0.66,\n    scar_buffer_m: float = 3000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify moderate-to-high burn severity area, immediate pre- vs post-fire\n    vegetation condition change, and 6-year (2008-2014) post-fire vegetation\n    regeneration across 8 slope aspects for the 2008 Mersin-Gulnar wildfire.\n    \"\"\"\n    # Search box covering Gulnar, Buyukeceli, Aydincik, and Silifke in Mersin Province\n    gulnar_bbox = ee.Geometry.Rectangle([33.10, 36.08, 33.85, 36.52])\n\n    # Detect exact 2008 fire burn dates and burned footprint via MODIS MCD64A1 + GlobFire\n    mcd64_2008 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterDate(\"2008-05-01\", \"2008-11-01\")\n        .select(\"BurnDate\")\n    )\n    burn_doy_min = mcd64_2008.map(lambda img: img.updateMask(img.gt(0))).min()\n    burn_doy_max = mcd64_2008.max()\n    burned_mask_500m = burn_doy_max.gt(0)\n\n    doy_stats = ee.Image.cat(\n        [burn_doy_min.rename(\"doy_min\"), burn_doy_max.updateMask(burned_mask_500m).rename(\"doy_max\")]\n    ).reduceRegion(\n        reducer=ee.Reducer.minMax(),\n        geometry=gulnar_bbox,\n        scale=500,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n\n    # Also check GlobFire across May-Oct 2008 over Gulnar\n    globfire_2008 = (\n        ee.FeatureCollection(\"JRC/GWIS/GlobFire/v2/FinalPerimeters\")\n        .filterBounds(gulnar_bbox)\n        .filter(\n            ee.Filter.And(\n                ee.Filter.gte(\"IDate\", ee.Date(\"2008-05-01\").millis()),\n                ee.Filter.lte(\"IDate\", ee.Date(\"2008-11-01\").millis()),\n            )\n        )\n        .map(lambda f: f.set(\"area_ha\", f.geometry().area(100).divide(10000.0)))\n        .filter(ee.Filter.And(ee.Filter.gt(\"area_ha\", 100), ee.Filter.lt(\"area_ha\", 200000)))\n    )\n\n    burned_vectors = (\n        burned_mask_500m.selfMask()\n        .reduceToVectors(\n            geometry=gulnar_bbox,\n            scale=500,\n            geometryType=\"polygon\",\n            eightConnected=True,\n            maxPixels=1e8,\n        )\n    )\n\n    has_mcd = burned_vectors.size().gt(0)\n    has_gf = globfire_2008.size().gt(0)\n    raw_scar_geom = ee.Geometry(\n        ee.Algorithms.If(\n            has_gf,\n            globfire_2008.geometry(),\n            ee.Algorithms.If(has_mcd, burned_vectors.geometry(), gulnar_bbox),\n        )\n    )\n    scar_aoi = raw_scar_geom.buffer(scar_buffer_m, 100).intersection(gulnar_bbox, 100)\n\n    # Determine exact pre-fire and immediate post-fire windows from detected burn DOY (defaulting to Aug 1-7 = DOY 214-220)\n    start_doy = ee.Number(ee.Algorithms.If(doy_stats.get(\"doy_min_min\"), doy_stats.get(\"doy_min_min\"), 214))\n    end_doy = ee.Number(ee.Algorithms.If(doy_stats.get(\"doy_max_max\"), doy_stats.get(\"doy_max_max\"), 222))\n\n    jan1_2008 = ee.Date(\"2008-01-01\")\n    pre_start = jan1_2008.advance(start_doy.subtract(65), \"day\")\n    pre_end = jan1_2008.advance(start_doy.subtract(3), \"day\")\n    post_start = jan1_2008.advance(end_doy.add(2), \"day\")\n    post_end = jan1_2008.advance(end_doy.add(55), \"day\")\n\n    jan1_2014 = ee.Date(\"2014-01-01\")\n    post2014_start = jan1_2014.advance(end_doy.subtract(10), \"day\")\n    post2014_end = jan1_2014.advance(end_doy.add(55), \"day\")\n\n    def prep_lt05(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n            .And(qa.bitwiseAnd(1 << 7).eq(0))\n        )\n        sr = img.select([\"SR_B3\", \"SR_B4\", \"SR_B7\"]).multiply(0.0000275).add(-0.2)\n        valid_sr = (\n            sr.select(\"SR_B3\").gt(0)\n            .And(sr.select(\"SR_B4\").gt(0))\n            .And(sr.select(\"SR_B7\").gt(0))\n            .And(sr.select(\"SR_B4\").lt(1.0))\n        )\n        ndvi = sr.normalizedDifference([\"SR_B4\", \"SR_B3\"]).rename(\"ndvi\")\n        nbr = sr.normalizedDifference([\"SR_B4\", \"SR_B7\"]).rename(\"nbr\")\n        return ee.Image.cat([ndvi, nbr]).updateMask(clear.And(valid_sr))\n\n    def prep_lc08(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 2).eq(0))\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n            .And(qa.bitwiseAnd(1 << 7).eq(0))\n        )\n        sr = img.select([\"SR_B4\", \"SR_B5\", \"SR_B7\"]).multiply(0.0000275).add(-0.2)\n        valid_sr = (\n            sr.select(\"SR_B4\").gt(0)\n            .And(sr.select(\"SR_B5\").gt(0))\n            .And(sr.select(\"SR_B7\").gt(0))\n            .And(sr.select(\"SR_B5\").lt(1.0))\n        )\n        ndvi = sr.normalizedDifference([\"SR_B5\", \"SR_B4\"]).rename(\"ndvi\")\n        nbr = sr.normalizedDifference([\"SR_B5\", \"SR_B7\"]).rename(\"nbr\")\n        return ee.Image.cat([ndvi, nbr]).updateMask(clear.And(valid_sr))\n\n    lt05 = ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\").filterBounds(scar_aoi)\n    lc08 = ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\").filterBounds(scar_aoi)\n\n    pre_2008 = lt05.filterDate(pre_start, pre_end).map(prep_lt05).median()\n    post_2008 = lt05.filterDate(post_start, post_end).map(prep_lt05).median()\n    post_2014 = lc08.filterDate(post2014_start, post2014_end).map(prep_lc08).median()\n\n    ndvi_pre = pre_2008.select(\"ndvi\").rename(\"ndvi_pre\")\n    nbr_pre = pre_2008.select(\"nbr\").rename(\"nbr_pre\")\n    ndvi_post = post_2008.select(\"ndvi\").rename(\"ndvi_post\")\n    nbr_post = post_2008.select(\"nbr\").rename(\"nbr_post\")\n    ndvi_2014 = post_2014.select(\"ndvi\").rename(\"ndvi_2014\")\n    nbr_2014 = post_2014.select(\"nbr\").rename(\"nbr_2014\")\n\n    dnbr = nbr_pre.subtract(nbr_post).rename(\"dnbr\")\n    dndvi_immediate = ndvi_post.subtract(ndvi_pre).rename(\"dndvi_immediate\")\n    ndvi_gain_6yr = ndvi_2014.subtract(ndvi_post).rename(\"ndvi_gain_6yr\")\n    ndvi_rate_yr = ndvi_gain_6yr.divide(6.0).rename(\"ndvi_rate_yr\")\n\n    # Require pre-fire vegetated land (NDVI > 0.12) and genuine post-fire NDVI drop (dndvi_immediate < -0.03)\n    veg_prefire = ndvi_pre.gt(0.12).And(dndvi_immediate.lt(-0.03))\n    low_sev_mask = veg_prefire.And(dnbr.gte(0.10)).And(dnbr.lt(mod_dnbr_threshold))\n    mod_low_mask = veg_prefire.And(dnbr.gte(mod_dnbr_threshold)).And(dnbr.lt(0.44))\n    mod_high_only_mask = veg_prefire.And(dnbr.gte(0.44)).And(dnbr.lt(high_dnbr_threshold))\n    high_sev_mask = veg_prefire.And(dnbr.gte(high_dnbr_threshold))\n    mod_to_high_mask = veg_prefire.And(dnbr.gte(mod_dnbr_threshold))\n    total_burn_mask = veg_prefire.And(dnbr.gte(0.10))\n\n    ha_img = ee.Image.pixelArea().divide(10000.0)\n    area_stack = ee.Image.cat(\n        [\n            ha_img.updateMask(mod_to_high_mask).rename(\"mod_to_high_ha\"),\n            ha_img.updateMask(mod_low_mask).rename(\"mod_low_ha\"),\n            ha_img.updateMask(mod_high_only_mask).rename(\"mod_high_ha\"),\n            ha_img.updateMask(high_sev_mask).rename(\"high_ha\"),\n            ha_img.updateMask(low_sev_mask).rename(\"low_ha\"),\n            ha_img.updateMask(total_burn_mask).rename(\"total_burn_ha\"),\n        ]\n    )\n\n    area_stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=scar_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    cond_bands = ee.Image.cat(\n        [\n            ndvi_pre,\n            ndvi_post,\n            dndvi_immediate,\n            nbr_pre,\n            nbr_post,\n            dnbr,\n            ndvi_2014,\n            nbr_2014,\n            ndvi_gain_6yr,\n            ndvi_rate_yr,\n        ]\n    )\n\n    mod_high_cond = cond_bands.updateMask(mod_to_high_mask).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=scar_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    high_only_cond = cond_bands.updateMask(high_sev_mask).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=scar_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    # Terrain slope and 8-octant aspect from 30 m SRTM DEM\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    terrain = ee.Terrain.products(srtm)\n    slope = terrain.select(\"slope\")\n    aspect = terrain.select(\"aspect\")\n\n    # Aspect octant codes: 1=N, 2=NE, 3=E, 4=SE, 5=S, 6=SW, 7=W, 8=NW\n    aspect_octant = (\n        ee.Image(1)\n        .where(aspect.gte(22.5).And(aspect.lt(67.5)), 2)\n        .where(aspect.gte(67.5).And(aspect.lt(112.5)), 3)\n        .where(aspect.gte(112.5).And(aspect.lt(157.5)), 4)\n        .where(aspect.gte(157.5).And(aspect.lt(202.5)), 5)\n        .where(aspect.gte(202.5).And(aspect.lt(247.5)), 6)\n        .where(aspect.gte(247.5).And(aspect.lt(292.5)), 7)\n        .where(aspect.gte(292.5).And(aspect.lt(337.5)), 8)\n        .rename(\"aspect_code\")\n    )\n\n    sloped_burn_mask = mod_to_high_mask.And(slope.gte(2.0))\n    aspect_group_input = ee.Image.cat(\n        [\n            ndvi_pre,\n            ndvi_post,\n            ndvi_2014,\n            ndvi_gain_6yr,\n            ndvi_rate_yr,\n            aspect_octant,\n        ]\n    ).updateMask(sloped_burn_mask)\n\n    aspect_grouped = aspect_group_input.reduceRegion(\n        reducer=ee.Reducer.mean().repeat(5).group(groupField=5, groupName=\"aspect_code\"),\n        geometry=scar_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    payload = ee.Dictionary(\n        {\n            \"detected_start_doy\": start_doy,\n            \"detected_end_doy\": end_doy,\n            \"areas\": area_stats,\n            \"mod_high_cond\": mod_high_cond,\n            \"high_only_cond\": high_only_cond,\n            \"aspect_groups\": aspect_grouped.get(\"groups\"),\n        }\n    ).getInfo()\n\n    if payload is None or payload.get(\"areas\") is None:\n        raise ValueError(\"Failed to compute Mersin-Gulnar burn severity statistics.\")\n\n    areas = payload[\"areas\"]\n    mh = payload[\"mod_high_cond\"]\n    hi = payload[\"high_only_cond\"]\n    groups = payload[\"aspect_groups\"] or []\n\n    if mh.get(\"ndvi_pre\") is None or len(groups) == 0:\n        raise ValueError(\"Empty burn severity or aspect regeneration results for q2292.\")\n\n    octant_names = {\n        1: \"N\",\n        2: \"NE\",\n        3: \"E\",\n        4: \"SE\",\n        5: \"S\",\n        6: \"SW\",\n        7: \"W\",\n        8: \"NW\",\n    }\n\n    aspect_records = []\n    for g in groups:\n        code = int(g[\"aspect_code\"])\n        means = g[\"mean\"]\n        pre_v, post_v, v2014, gain6, rate_yr = [float(x) for x in means]\n        loss = pre_v - post_v\n        rel_rec_pct = (gain6 / loss * 100.0) if loss > 0 else 0.0\n        aspect_records.append(\n            {\n                \"name\": octant_names[code],\n                \"pre_ndvi\": pre_v,\n                \"post_ndvi\": post_v,\n                \"ndvi_2014\": v2014,\n                \"gain_6yr\": gain6,\n                \"rate_yr\": rate_yr,\n                \"rel_rec_pct\": rel_rec_pct,\n            }\n        )\n\n    aspect_by_rate = sorted(aspect_records, key=lambda r: r[\"rate_yr\"], reverse=True)\n    aspect_by_rel = sorted(aspect_records, key=lambda r: r[\"rel_rec_pct\"], reverse=True)\n\n    mod_to_high_ha = float(areas[\"mod_to_high_ha\"])\n    mod_low_ha = float(areas[\"mod_low_ha\"])\n    mod_high_ha = float(areas[\"mod_high_ha\"])\n    high_ha = float(areas[\"high_ha\"])\n    low_ha = float(areas[\"low_ha\"])\n    total_burn_ha = float(areas[\"total_burn_ha\"])\n\n    mh_pre_ndvi = float(mh[\"ndvi_pre\"])\n    mh_post_ndvi = float(mh[\"ndvi_post\"])\n    mh_dndvi = float(mh[\"dndvi_immediate\"])\n    mh_ndvi_rel_drop_pct = (mh_dndvi / mh_pre_ndvi) * 100.0\n    mh_pre_nbr = float(mh[\"nbr_pre\"])\n    mh_post_nbr = float(mh[\"nbr_post\"])\n    mh_dnbr = float(mh[\"dnbr\"])\n    mh_ndvi_2014 = float(mh[\"ndvi_2014\"])\n    mh_rel_rec_2014_pct = ((mh_ndvi_2014 - mh_post_ndvi) / (mh_pre_ndvi - mh_post_ndvi)) * 100.0\n\n    results_list = [\n        (\"detected_fire_burn_start_doy_2008\", int(round(float(payload[\"detected_start_doy\"]))), \"day_of_year\"),\n        (\"detected_fire_burn_end_doy_2008\", int(round(float(payload[\"detected_end_doy\"]))), \"day_of_year\"),\n        (\"moderate_to_high_burn_severity_area_ha\", round(mod_to_high_ha, 2), \"ha\"),\n        (\"moderate_to_high_burn_severity_area_km2\", round(mod_to_high_ha / 100.0, 3), \"km^2\"),\n        (\"moderate_low_burn_severity_area_ha\", round(mod_low_ha, 2), \"ha\"),\n        (\"moderate_high_burn_severity_area_ha\", round(mod_high_ha, 2), \"ha\"),\n        (\"high_burn_severity_area_ha\", round(high_ha, 2), \"ha\"),\n        (\"low_burn_severity_area_ha\", round(low_ha, 2), \"ha\"),\n        (\"total_burned_area_dnbr_ge_010_ha\", round(total_burn_ha, 2), \"ha\"),\n        (\"severely_burned_prefire_mean_ndvi\", round(mh_pre_ndvi, 4), \"dimensionless\"),\n        (\"severely_burned_postfire_2008_mean_ndvi\", round(mh_post_ndvi, 4), \"dimensionless\"),\n        (\"severely_burned_immediate_ndvi_change\", round(mh_dndvi, 4), \"dimensionless\"),\n        (\"severely_burned_immediate_ndvi_decline_pct\", round(abs(mh_ndvi_rel_drop_pct), 2), \"percentage\"),\n        (\"severely_burned_prefire_mean_nbr\", round(mh_pre_nbr, 4), \"dimensionless\"),\n        (\"severely_burned_postfire_2008_mean_nbr\", round(mh_post_nbr, 4), \"dimensionless\"),\n        (\"severely_burned_mean_dnbr\", round(mh_dnbr, 4), \"dimensionless\"),\n        (\"high_severity_only_prefire_mean_ndvi\", round(float(hi[\"ndvi_pre\"]), 4), \"dimensionless\"),\n        (\"high_severity_only_postfire_2008_mean_ndvi\", round(float(hi[\"ndvi_post\"]), 4), \"dimensionless\"),\n        (\"severely_burned_2014_mean_ndvi\", round(mh_ndvi_2014, 4), \"dimensionless\"),\n        (\"severely_burned_6yr_relative_ndvi_recovery_pct\", round(mh_rel_rec_2014_pct, 2), \"percentage\"),\n        (\"highest_regeneration_rate_slope_aspect\", aspect_by_rate[0][\"name\"], \"compass_octant\"),\n        (\"second_highest_regeneration_rate_slope_aspect\", aspect_by_rate[1][\"name\"], \"compass_octant\"),\n        (\"highest_relative_recovery_slope_aspect\", aspect_by_rel[0][\"name\"], \"compass_octant\"),\n    ]\n\n    for rec in sorted(aspect_records, key=lambda r: list(octant_names.values()).index(r[\"name\"])):\n        asp = rec[\"name\"]\n        results_list.append(\n            (f\"aspect_{asp}_annual_ndvi_regeneration_rate\", round(rec[\"rate_yr\"], 5), \"ndvi_per_year\")\n        )\n        results_list.append(\n            (f\"aspect_{asp}_6yr_ndvi_gain\", round(rec[\"gain_6yr\"], 4), \"dimensionless\")\n        )\n        results_list.append(\n            (f\"aspect_{asp}_6yr_relative_ndvi_recovery_pct\", round(rec[\"rel_rec_pct\"], 2), \"percentage\")\n        )\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for var_name, val, units in results_list\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(scar_aoi, 11)\n    m.addLayer(\n        dnbr.clip(scar_aoi),\n        {\"min\": 0.0, \"max\": 0.9, \"palette\": [\"feebe2\", \"fbb4b9\", \"f768a1\", \"c51b8a\", \"7a0177\"]},\n        \"2008 Mersin-Gulnar dNBR\",\n    )\n    m.addLayer(\n        ndvi_gain_6yr.updateMask(mod_to_high_mask).clip(scar_aoi),\n        {\"min\": 0.0, \"max\": 0.45, \"palette\": [\"ffffcc\", \"a1dab4\", \"41b6c4\", \"225ea8\"]},\n        \"2008-2014 Post-Fire NDVI Gain\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2292/q2292.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MODIS monthly burned area (MODIS/061/MCD64A1) and GlobFire perimeters (JRC/GWIS/GlobFire/v2/FinalPerimeters) over Gulnar, Mersin Province in summer 2008 to locate the exact wildfire perimeter and burn day-of-year\"]\n    N2[\"Load cloud- and water-masked Landsat 5 TM surface reflectance (LANDSAT/LT05/C02/T1_L2) for pre-fire and immediate post-fire 2008 windows scaled by 0.0000275 minus 0.2\"]\n    N3[\"Compute 30 m pre-fire and post-fire NBR, dNBR, and NDVI and classify moderate-to-high burn severity (dNBR >= 0.27) and high burn severity (dNBR >= 0.66) extents\"]\n    N4[\"Quantify burned severity areas and pre-fire to immediate post-fire NDVI and NBR decline within the severely burned extent\"]\n    N5[\"Load cloud-masked Landsat 8 OLI surface reflectance (LANDSAT/LC08/C02/T1_L2) for post-fire 2014 and 30 m SRTM elevation (USGS/SRTMGL1_003) to derive terrain slope and 8-direction aspect\"]\n    N6[\"Aggregate 6-year post-fire NDVI regeneration rates (2008-2014) and relative recovery percentages across the eight slope aspect classes to rank regeneration by aspect\"]\n    N1 --> N2\n    N2 --> N3\n    N3 --> N4\n    N3 --> N5\n    N5 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD64A1",
+    "JRC/GWIS/GlobFire/v2/FinalPerimeters",
+    "LANDSAT/LT05/C02/T1_L2",
+    "LANDSAT/LC08/C02/T1_L2",
+    "USGS/SRTMGL1_003"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>detected_fire_burn_start_doy_2008</VARIABLE_NAME>\n  <VALUE>186</VALUE>\n  <UNITS>day_of_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>detected_fire_burn_end_doy_2008</VARIABLE_NAME>\n  <VALUE>193</VALUE>\n  <UNITS>day_of_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_to_high_burn_severity_area_ha</VARIABLE_NAME>\n  <VALUE>4165.59</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_to_high_burn_severity_area_km2</VARIABLE_NAME>\n  <VALUE>41.656</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_low_burn_severity_area_ha</VARIABLE_NAME>\n  <VALUE>2307.63</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_high_burn_severity_area_ha</VARIABLE_NAME>\n  <VALUE>1527.94</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_burn_severity_area_ha</VARIABLE_NAME>\n  <VALUE>330.02</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_burn_severity_area_ha</VARIABLE_NAME>\n  <VALUE>2591.91</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_area_dnbr_ge_010_ha</VARIABLE_NAME>\n  <VALUE>6757.5</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_prefire_mean_ndvi</VARIABLE_NAME>\n  <VALUE>0.422</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_postfire_2008_mean_ndvi</VARIABLE_NAME>\n  <VALUE>0.1474</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_immediate_ndvi_change</VARIABLE_NAME>\n  <VALUE>-0.2746</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_immediate_ndvi_decline_pct</VARIABLE_NAME>\n  <VALUE>65.08</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_prefire_mean_nbr</VARIABLE_NAME>\n  <VALUE>0.2953</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_postfire_2008_mean_nbr</VARIABLE_NAME>\n  <VALUE>-0.1512</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_mean_dnbr</VARIABLE_NAME>\n  <VALUE>0.4465</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_severity_only_prefire_mean_ndvi</VARIABLE_NAME>\n  <VALUE>0.5278</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_severity_only_postfire_2008_mean_ndvi</VARIABLE_NAME>\n  <VALUE>0.1025</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_2014_mean_ndvi</VARIABLE_NAME>\n  <VALUE>0.3483</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severely_burned_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>73.16</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>highest_regeneration_rate_slope_aspect</VARIABLE_NAME>\n  <VALUE>NW</VALUE>\n  <UNITS>compass_octant</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>second_highest_regeneration_rate_slope_aspect</VARIABLE_NAME>\n  <VALUE>N</VALUE>\n  <UNITS>compass_octant</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>highest_relative_recovery_slope_aspect</VARIABLE_NAME>\n  <VALUE>NW</VALUE>\n  <UNITS>compass_octant</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_N_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03493</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_N_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.2096</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_N_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>69.73</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NE_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03222</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NE_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.1933</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NE_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>69.11</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_E_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03158</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_E_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.1895</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_E_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>72.72</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SE_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.0311</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SE_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.1866</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SE_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>72.36</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_S_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03321</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_S_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.1993</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_S_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>75.01</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SW_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03273</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SW_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.1964</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_SW_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>74.52</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_W_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03453</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_W_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.2072</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_W_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>73.79</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NW_annual_ndvi_regeneration_rate</VARIABLE_NAME>\n  <VALUE>0.03864</VALUE>\n  <UNITS>ndvi_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NW_6yr_ndvi_gain</VARIABLE_NAME>\n  <VALUE>0.2318</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspect_NW_6yr_relative_ndvi_recovery_pct</VARIABLE_NAME>\n  <VALUE>75.24</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "detected_fire_burn_start_doy_2008",
+      "value": 186.0,
+      "units": "day_of_year"
+    },
+    {
+      "variable_name": "detected_fire_burn_end_doy_2008",
+      "value": 193.0,
+      "units": "day_of_year"
+    },
+    {
+      "variable_name": "moderate_to_high_burn_severity_area_ha",
+      "value": 4165.59,
+      "units": "ha"
+    },
+    {
+      "variable_name": "moderate_to_high_burn_severity_area_km2",
+      "value": 41.656,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moderate_low_burn_severity_area_ha",
+      "value": 2307.63,
+      "units": "ha"
+    },
+    {
+      "variable_name": "moderate_high_burn_severity_area_ha",
+      "value": 1527.94,
+      "units": "ha"
+    },
+    {
+      "variable_name": "high_burn_severity_area_ha",
+      "value": 330.02,
+      "units": "ha"
+    },
+    {
+      "variable_name": "low_burn_severity_area_ha",
+      "value": 2591.91,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_burned_area_dnbr_ge_010_ha",
+      "value": 6757.5,
+      "units": "ha"
+    },
+    {
+      "variable_name": "severely_burned_prefire_mean_ndvi",
+      "value": 0.422,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_postfire_2008_mean_ndvi",
+      "value": 0.1474,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_immediate_ndvi_change",
+      "value": -0.2746,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_immediate_ndvi_decline_pct",
+      "value": 65.08,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "severely_burned_prefire_mean_nbr",
+      "value": 0.2953,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_postfire_2008_mean_nbr",
+      "value": -0.1512,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_mean_dnbr",
+      "value": 0.4465,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "high_severity_only_prefire_mean_ndvi",
+      "value": 0.5278,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "high_severity_only_postfire_2008_mean_ndvi",
+      "value": 0.1025,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_2014_mean_ndvi",
+      "value": 0.3483,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "severely_burned_6yr_relative_ndvi_recovery_pct",
+      "value": 73.16,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "highest_regeneration_rate_slope_aspect",
+      "value": "NW",
+      "units": "compass_octant"
+    },
+    {
+      "variable_name": "second_highest_regeneration_rate_slope_aspect",
+      "value": "N",
+      "units": "compass_octant"
+    },
+    {
+      "variable_name": "highest_relative_recovery_slope_aspect",
+      "value": "NW",
+      "units": "compass_octant"
+    },
+    {
+      "variable_name": "aspect_N_annual_ndvi_regeneration_rate",
+      "value": 0.03493,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_N_6yr_ndvi_gain",
+      "value": 0.2096,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_N_6yr_relative_ndvi_recovery_pct",
+      "value": 69.73,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_NE_annual_ndvi_regeneration_rate",
+      "value": 0.03222,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_NE_6yr_ndvi_gain",
+      "value": 0.1933,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_NE_6yr_relative_ndvi_recovery_pct",
+      "value": 69.11,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_E_annual_ndvi_regeneration_rate",
+      "value": 0.03158,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_E_6yr_ndvi_gain",
+      "value": 0.1895,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_E_6yr_relative_ndvi_recovery_pct",
+      "value": 72.72,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_SE_annual_ndvi_regeneration_rate",
+      "value": 0.0311,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_SE_6yr_ndvi_gain",
+      "value": 0.1866,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_SE_6yr_relative_ndvi_recovery_pct",
+      "value": 72.36,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_S_annual_ndvi_regeneration_rate",
+      "value": 0.03321,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_S_6yr_ndvi_gain",
+      "value": 0.1993,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_S_6yr_relative_ndvi_recovery_pct",
+      "value": 75.01,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_SW_annual_ndvi_regeneration_rate",
+      "value": 0.03273,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_SW_6yr_ndvi_gain",
+      "value": 0.1964,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_SW_6yr_relative_ndvi_recovery_pct",
+      "value": 74.52,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_W_annual_ndvi_regeneration_rate",
+      "value": 0.03453,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_W_6yr_ndvi_gain",
+      "value": 0.2072,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_W_6yr_relative_ndvi_recovery_pct",
+      "value": 73.79,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspect_NW_annual_ndvi_regeneration_rate",
+      "value": 0.03864,
+      "units": "ndvi_per_year"
+    },
+    {
+      "variable_name": "aspect_NW_6yr_ndvi_gain",
+      "value": 0.2318,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "aspect_NW_6yr_relative_ndvi_recovery_pct",
+      "value": 75.24,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 77.44,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 42.78,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 34.66,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Located the 2008 Mersin-Gulnar wildfire scar and exact burn day-of-year (DOY 186-193) using MODIS/061/MCD64A1 and JRC/GWIS/GlobFire/v2/FinalPerimeters (after broadening the fire-season search window from a narrow mid-July/Aug GlobFire filter that returned null on attempt 1). Computed 30 m cloud- and water-masked surface reflectance NDVI and NBR from LANDSAT/LT05/C02/T1_L2 (scale 0.0000275, offset -0.2) for pre-fire and immediate post-fire 2008 windows, classified moderate-to-high burn severity (dNBR >= 0.27) and high severity (dNBR >= 0.66), and combined post-fire 2014 LANDSAT/LC08/C02/T1_L2 NDVI with 30 m USGS/SRTMGL1_003 slope/aspect octants to rank 6-year post-fire regeneration rates.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT_LT05_C02_T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT_LC08_C02_T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "USGS_SRTMGL1_003"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2292.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2292.py"
+    }
+  ]
+}

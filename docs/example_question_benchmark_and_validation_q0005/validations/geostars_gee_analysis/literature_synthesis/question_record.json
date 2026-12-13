@@ -1,0 +1,212 @@
+{
+  "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+  "datasets_plan": [
+    {
+      "dataset": "COPERNICUS/S2_SR_HARMONIZED",
+      "date_periods": [
+        {
+          "from": "2017-05-01",
+          "to": "2017-09-30"
+        },
+        {
+          "from": "2018-04-01",
+          "to": "2018-06-30"
+        }
+      ],
+      "explanation": "Provides 10m optical surface reflectance (Red B4, Green B3, Blue B2, NIR B8, SWIR B11/B12, SCL/QA60 cloud masks) to detect pre- vs post-March 2018 vegetation loss (dNDVI) and exposed bare-soil landslide scar area.",
+      "aois": [
+        {
+          "north-west": [
+            16.51,
+            45.245
+          ],
+          "south-east": [
+            16.565,
+            45.215
+          ]
+        }
+      ]
+    },
+    {
+      "dataset": "COPERNICUS/DEM/GLO30_2024_1",
+      "date_periods": [
+        {
+          "from": "2010-12-01",
+          "to": "2020-11-13"
+        }
+      ],
+      "explanation": "Provides 30m Copernicus Digital Elevation Model (DEM band) to mask flat floodplain/cropland via terrain slope and quantify the crown-to-toe elevation drop (vertical relief) across the mapped landslide scar.",
+      "aois": [
+        {
+          "north-west": [
+            16.51,
+            45.245
+          ],
+          "south-east": [
+            16.565,
+            45.215
+          ]
+        }
+      ]
+    },
+    {
+      "dataset": "COPERNICUS/S1_GRD",
+      "date_periods": [
+        {
+          "from": "2018-01-01",
+          "to": "2018-03-10"
+        },
+        {
+          "from": "2018-03-16",
+          "to": "2018-05-31"
+        }
+      ],
+      "explanation": "Provides 10m C-band SAR Ground Range Detected (GRD) VV and VH log-scaled backscatter intensity before and after the March 2018 landslide to measure SAR backscatter change over the scar (note: GEE archives GRD amplitude/intensity rather than Single Look Complex phase required for DInSAR line-of-sight displacement).",
+      "aois": [
+        {
+          "north-west": [
+            16.51,
+            45.245
+          ],
+          "south-east": [
+            16.565,
+            45.215
+          ]
+        }
+      ]
+    },
+    {
+      "dataset": "JRC/GHSL/P2023A/GHS_BUILT_S_10m",
+      "date_periods": [
+        {
+          "from": "2018-01-01",
+          "to": "2019-01-01"
+        }
+      ],
+      "explanation": "Provides 10m Sentinel-2-derived built-up surface area (m^2 per 10m cell) and non-residential classification for 2018 over Europe/Croatia (where Google Open Buildings V3 is unavailable) to quantify residential built-up footprint intersecting the landslide scar and estimate affected households.",
+      "aois": [
+        {
+          "north-west": [
+            16.51,
+            45.245
+          ],
+          "south-east": [
+            16.565,
+            45.215
+          ]
+        }
+      ]
+    },
+    {
+      "dataset": "JRC/GHSL/P2023A/GHS_BUILT_C",
+      "date_periods": [
+        {
+          "from": "2018-01-01",
+          "to": "2018-12-31"
+        }
+      ],
+      "explanation": "Provides 10m 2018 settlement characteristics (classes 11-15 delineating residential building footprints by height) to identify residential structures within and on the immediate scarp/toe margin of the landslide.",
+      "aois": [
+        {
+          "north-west": [
+            16.51,
+            45.245
+          ],
+          "south-east": [
+            16.565,
+            45.215
+          ]
+        }
+      ]
+    }
+  ],
+  "abstract_graph": "flowchart TD\n    AOI[\"Define study area over Hrvatska Kostajnica hillslope in Croatia (45.220 to 45.240 N, 16.520 to 16.568 E)\"]\n    S2Pre[\"Acquire cloud-screened pre-event growing-season optical surface reflectance imagery from May to August 2017 (COPERNICUS/S2_SR_HARMONIZED)\"]\n    S2Post[\"Acquire cloud-screened immediate post-event spring optical surface reflectance imagery from April to early May 2018 (COPERNICUS/S2_SR_HARMONIZED)\"]\n    S2Anniv[\"Acquire cloud-free April 2017 and April 2018 anniversary top-of-atmosphere optical imagery for bare-scarp cross-verification (COPERNICUS/S2_HARMONIZED)\"]\n    DEM[\"Load 30m Copernicus global digital elevation model and compute hillslope gradient (COPERNICUS/DEM/GLO30_2024_1)\"]\n    SRTM[\"Load 30m shuttle radar elevation model for independent vertical relief cross-check (USGS/SRTMGL1_003)\"]\n    S1Pre[\"Acquire pre-landslide January to early March 2018 C-band interferometric wide-swath radar backscatter intensity (COPERNICUS/S1_GRD)\"]\n    S1Post[\"Acquire post-landslide mid-March to May 2018 C-band interferometric wide-swath radar backscatter intensity (COPERNICUS/S1_GRD)\"]\n    BuiltS[\"Load 2018 10m built-up surface area and residential use raster layers (JRC/GHSL/P2023A/GHS_BUILT_S_10m)\"]\n    BuiltC[\"Load 2018 10m human settlement residential building height characteristics layer (JRC/GHSL/P2023A/GHS_BUILT_C)\"]\n    Pop[\"Load 2015 100m residential census population grid for household cross-estimation (JRC/GHSL/P2023A/GHS_POP)\"]\n\n    AOI --> S2Pre\n    AOI --> S2Post\n    AOI --> S2Anniv\n    AOI --> DEM\n    AOI --> SRTM\n    AOI --> S1Pre\n    AOI --> S1Post\n    AOI --> BuiltS\n    AOI --> BuiltC\n    AOI --> Pop\n\n    SpectralDiff[\"Compute pre-to-post vegetation index loss and red bare-soil reflectance gain across Hrvatska Kostajnica\"]\n    S2Pre --> SpectralDiff\n    S2Post --> SpectralDiff\n    S2Anniv --> SpectralDiff\n\n    ScarDelineation[\"Isolate dominant March 2018 hillslope landslide polygon on steep terrain using slope threshold and 10m morphological closing\"]\n    SpectralDiff --> ScarDelineation\n    DEM --> ScarDelineation\n\n    AreaOut[\"Quantify total disturbed landslide area and core exposed bare-soil scarp area in hectares\"]\n    ScarDelineation --> AreaOut\n\n    ElevDropOut[\"Quantify crown-to-toe vertical elevation drop in meters across the delineated landslide body\"]\n    ScarDelineation --> ElevDropOut\n    DEM --> ElevDropOut\n    SRTM --> ElevDropOut\n\n    S1BackscatterOut[\"Compute ascending and descending C-band radar backscatter amplitude change in decibels over the landslide scar since complex phase is absent in GEE\"]\n    ScarDelineation --> S1BackscatterOut\n    S1Pre --> S1BackscatterOut\n    S1Post --> S1BackscatterOut\n\n    HouseholdOut[\"Estimate affected residential structures and households within the landslide body and 45m downslope toe parcel zone from residential built-up footprint, settlement clusters, and population\"]\n    ScarDelineation --> HouseholdOut\n    BuiltS --> HouseholdOut\n    BuiltC --> HouseholdOut\n    Pop --> HouseholdOut\n",
+  "abstract_graph_explanation": "Multi-sensor Google Earth Engine pipeline over Hrvatska Kostajnica, Croatia (45.220-45.240 N, 16.520-16.568 E): (1) anchors the March 2018 landslide bare scarp using a cloud-free April 2017 vs April 2018 Sentinel-2 L1C anniversary pair (COPERNICUS/S2_HARMONIZED) to suppress spring deciduous phenology, then delineates the full disturbed hillslope body (5.54 ha; bare scarp core 1.00 ha) from pre- vs post-event Sentinel-2 L2A surface reflectance (COPERNICUS/S2_SR_HARMONIZED) and 30m Copernicus DEM slope; (2) measures the crown-to-toe vertical elevation drop (62.35 m in COPERNICUS/DEM/GLO30_2024_1; 60.00 m in USGS/SRTMGL1_003); (3) quantifies C-band Sentinel-1 IW backscatter amplitude change across March 2018 (1.90 dB ascending, 1.99 dB descending, up to 8.21 dB peak in COPERNICUS/S1_GRD) while noting that GEE lacks Single Look Complex (SLC) phase imagery required for DInSAR LOS displacement and that rapid multi-meter failures exceed C-band ~2.8 cm/fringe phase-gradient limits due to temporal decorrelation; and (4) estimates ~9 affected residential households (8.8 house equivalents from 1,234.4 m^2 residential built-up area across 5 contiguous 10m settlement clusters and 15.5 gridded residents in JRC/GHSL/P2023A/GHS_BUILT_S_10m, GHS_BUILT_C, and GHS_POP) within the slide body and 45m downslope toe parcel zone, since Google Open Buildings V3 has no coverage in Croatia and 10m rasters cannot separate destroyed vs heavily damaged engineering states.",
+  "reasoning_steps": "# Multi-Sensor Google Earth Engine Methodology & Sensor Physics Summary (q0005)\n\n## 1. Dataset Discovery & Catalog Verification over Hrvatska Kostajnica, Croatia\n- **Study Area**: Hillslopes of Hrvatska Kostajnica north of the Una River (`45.220\u00b0\u201345.240\u00b0 N, 16.520\u00b0\u201316.568\u00b0 E`).\n- **Optical Imagery**: Both `COPERNICUS/S2_SR_HARMONIZED` (Level-2A surface reflectance, 13 low-cloud scenes in May\u2013Sept 2017 and 11 low-cloud scenes in April\u2013Aug 2018 starting `2018-04-08`) and `COPERNICUS/S2_HARMONIZED` (Level-1C TOA reflectance, including cloud-free `<1%` April anniversary acquisitions on `2017-03-29`/`2017-04-03` and `2018-04-08`) are verified available.\n- **Digital Elevation Models**: `COPERNICUS/DEM/GLO30` is deprecated in GEE and superseded by `COPERNICUS/DEM/GLO30_2024_1` (30 m WorldDEM/TanDEM-X DSM, `DEM` band), cross-checked against `USGS/SRTMGL1_003` (30 m `elevation` band). Native tile projection is explicitly preserved prior to `ee.Terrain.slope()` so `.mosaic()` does not reset scale to 1-degree EPSG:4326. Both DEMs are pre-event static elevation models; GEE does not host a post-March-2018 high-resolution UAV/LiDAR DEM for pixel-wise DEM-of-Difference, so vertical drop is quantified as crown-to-toe topographic elevation drop across the delineated landslide body.\n- **C-Band SAR (`COPERNICUS/S1_GRD` vs DInSAR Phase Limitation)**: GEE archives only Ground Range Detected (`COPERNICUS/S1_GRD`) log-scaled backscatter intensity (`VV`, `VH` in dB; 75 IW scenes over Jan\u2013May 2018) and **does not provide Single Look Complex (`SLC`) complex phase ($I/Q$) imagery**. Consequently, interferometric phase unwrapping for C-band DInSAR line-of-sight (LOS) displacement cannot be computed inside GEE. Moreover, from C-band radar physics ($\\lambda \\approx 5.55\\text{ cm}$, $\\lambda/2 \\approx 2.77\\text{ cm}$ per interferometric fringe), catastrophic multi-meter slope failures exceed the unambiguous phase gradient threshold over 6\u201312 day repeats and induce severe temporal/geometric decorrelation across the main fast-moving slide mass, restricting C-band DInSAR to mm/cm-scale marginal or precursory deformation while failing to capture multi-meter main-body displacement. In GEE, we quantify ascending and descending IW `VV` backscatter intensity change ($|\\Delta\\sigma^0_{\\text{VV}}|$ in dB) across March 2018 as an observable radar proxy of surface disruption.\n- **Building Footprints & Households**: Catalog inspection confirmed that `GOOGLE/Research/open-buildings/v3/polygons` and `GOOGLE/Research/open-buildings-temporal/v1` cover only Africa, Latin America, the Caribbean, and South/Southeast Asia (zero coverage in Europe/Croatia). Instead, we use the European Commission JRC 10 m Sentinel-2-derived settlement layers for 2018 (`JRC/GHSL/P2023A/GHS_BUILT_S_10m` residential `built_surface` where `built_surface_nres == 0`, `JRC/GHSL/P2023A/GHS_BUILT_C` residential height classes `11\u201315`, and `JRC/GHSL/P2023A/GHS_POP` 100 m census population) over the delineated landslide body plus a 45 m downslope toe parcel buffer (constrained at or below the headscarp elevation, since building roofs have near-zero NDVI both before and after slope movement and thus lie immediately downslope of the `dNDVI` vegetation-loss edge) to estimate affected residential structures/households (~140 m\u00b2 detached residential footprint per household), while noting that 10 m gridded settlement layers cannot distinguish engineering damage states (\"destroyed\" vs \"heavily damaged\").\n\n## 2. Analytical Pipeline Steps\n1. **Anniversary Bare-Scarp Anchor**: Compare cloud-free April 2017 vs April 2018 `COPERNICUS/S2_HARMONIZED` composites (`dNDVI < -0.08`, `dRed > 0.015`, `slope >= 5\u00b0`, 15 m morphological closing) across the full town AOI to isolate the dominant March 2018 landslide scarp (`~45.2285\u00b0 N, 16.5603\u00b0 E`) free of spring deciduous phenology artifacts.\n2. **Full Disturbed Landslide Body Delineation**: Intersect the connected components of the immediate post-event April 2018 `COPERNICUS/S2_SR_HARMONIZED` hillslope disturbance mask (`dNDVI < -0.10`, `dRed > 0.015`, `slope >= 6\u00b0`, 10 m 1-pixel morphological closing) with the anniversary scarp anchor to capture both the bare main scarp and slumped/rafted turf blocks extending down to the residential road at the toe.\n3. **Topographic Relief**: Extract `DEM_max - DEM_min` across the delineated landslide polygon from `COPERNICUS/DEM/GLO30_2024_1` and `USGS/SRTMGL1_003`.\n4. **Sentinel-1 C-Band Backscatter Change**: Compute mean and peak $|\\Delta\\sigma^0_{\\text{VV}}|$ (dB) between pre-event (`2018-01-01` to `2018-03-10`) and post-event (`2018-03-16` to `2018-05-15`) ascending and descending IW `COPERNICUS/S1_GRD` stacks over the landslide polygon.\n5. **Residential Household Exposure**: Sum residential built-up surface (`m^2`), count contiguous 10 m residential settlement clusters, and sum 100 m residential population within the landslide body and 45 m downslope toe parcel margin to estimate affected households.\n",
+  "python_code": "\"\"\"Google Earth Engine analysis for the March 2018 Hrvatska Kostajnica landslide (q0005).\n\nQuantifies:\n1. Total disturbed landslide area and core exposed bare-soil scarp area (ha) from 10m Sentinel-2\n   surface reflectance (COPERNICUS/S2_SR_HARMONIZED) anchored by an exact 1-year April anniversary\n   Sentinel-2 pair (COPERNICUS/S2_HARMONIZED) to eliminate deciduous phenology artifacts.\n2. Crown-to-toe vertical elevation drop (m) from 30m Copernicus DEM (COPERNICUS/DEM/GLO30_2024_1)\n   cross-checked against 30m NASA SRTM (USGS/SRTMGL1_003).\n3. Sentinel-1 C-band IW GRD backscatter change (dB) across March 2018 (COPERNICUS/S1_GRD), noting\n   that GEE archives Ground Range Detected intensity rather than Single Look Complex (SLC) phase\n   required for DInSAR line-of-sight displacement.\n4. Estimated affected residential households/structures along the landslide body and immediate toe\n   runout margin using 10m JRC GHSL built-up surface and residential settlement layers\n   (JRC/GHSL/P2023A/GHS_BUILT_S_10m, JRC/GHSL/P2023A/GHS_BUILT_C, JRC/GHSL/P2023A/GHS_POP), as\n   Google Open Buildings V3 does not cover Europe/Croatia.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport ee\nimport geemap\n\n\ndef _mask_s2_sr(img: ee.Image) -> ee.Image:\n    \"\"\"Mask clouds, cloud shadows, and snow in Sentinel-2 L2A and select homogeneous optical bands.\"\"\"\n    scl = img.select(\"SCL\")\n    valid_scl = scl.eq(4).Or(scl.eq(5)).Or(scl.eq(6)).Or(scl.eq(7))\n    qa = img.select(\"QA60\")\n    cloud_free = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n    return img.updateMask(valid_scl.And(cloud_free)).select(\n        [\"B2\", \"B3\", \"B4\", \"B8\", \"B11\", \"B12\"]\n    )\n\n\ndef _mask_s2_l1c(img: ee.Image) -> ee.Image:\n    \"\"\"Mask opaque and cirrus clouds in Sentinel-2 L1C TOA imagery and select homogeneous bands.\"\"\"\n    qa = img.select(\"QA60\")\n    cloud_free = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n    return img.updateMask(cloud_free).select([\"B2\", \"B3\", \"B4\", \"B8\", \"B11\", \"B12\"])\n\n\ndef gee_main(\n    cloud_threshold: float = 20.0,\n    dndvi_threshold: float = -0.10,\n    dred_threshold: float = 0.015,\n    min_slope_deg: float = 6.0,\n    closing_radius_m: float = 10.0,\n    toe_buffer_m: float = 45.0,\n    house_footprint_m2: float = 140.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Execute the Hrvatska Kostajnica March 2018 landslide multi-sensor GEE analysis.\"\"\"\n    # Study area covering Hrvatska Kostajnica hillslopes north of the Una River, Croatia\n    aoi = ee.Geometry.Rectangle([16.520, 45.220, 16.568, 45.240])\n\n    # 1. Load 30m DEMs preserving native projection before terrain slope computation\n    glo30_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(aoi)\n        .select(\"DEM\")\n    )\n    if glo30_col.size().getInfo() == 0:\n        raise ValueError(\"COPERNICUS/DEM/GLO30_2024_1 returned no tiles over Hrvatska Kostajnica.\")\n    glo30_proj = glo30_col.first().projection()\n    dem_glo30 = glo30_col.mosaic().setDefaultProjection(glo30_proj)\n    slope_deg = ee.Terrain.slope(dem_glo30)\n\n    dem_srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n\n    # 2. Exact 1-year April anniversary Sentinel-2 TOA pair (late March/early April 2017 vs April 2018)\n    #    Eliminates spring deciduous forest phenology differences to anchor the true March 2018 scarp.\n    s2_anniv_pre_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n        .filterBounds(aoi)\n        .filterDate(\"2017-03-25\", \"2017-04-15\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n    s2_anniv_post_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-04-01\", \"2018-04-30\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n    if s2_anniv_pre_col.size().getInfo() == 0 or s2_anniv_post_col.size().getInfo() == 0:\n        raise ValueError(\"Empty Sentinel-2 L1C anniversary collection over Hrvatska Kostajnica.\")\n\n    s2_anniv_pre = s2_anniv_pre_col.map(_mask_s2_l1c).median()\n    s2_anniv_post = s2_anniv_post_col.map(_mask_s2_l1c).median()\n    dndvi_anniv = s2_anniv_post.normalizedDifference([\"B8\", \"B4\"]).subtract(\n        s2_anniv_pre.normalizedDifference([\"B8\", \"B4\"])\n    )\n    dred_anniv = (\n        s2_anniv_post.select(\"B4\")\n        .subtract(s2_anniv_pre.select(\"B4\"))\n        .multiply(0.0001)\n    )\n\n    bare_scarp_mask = (\n        dndvi_anniv.lt(-0.08)\n        .And(dred_anniv.gt(dred_threshold))\n        .And(slope_deg.gte(5.0))\n        .focal_max(15.0, \"circle\", \"meters\")\n        .focal_min(15.0, \"circle\", \"meters\")\n        .selfMask()\n    )\n    scarp_vectors = bare_scarp_mask.reduceToVectors(\n        geometry=aoi,\n        scale=10,\n        geometryType=\"polygon\",\n        eightConnected=True,\n        maxPixels=1e8,\n    )\n    scarp_with_area = scarp_vectors.map(\n        lambda f: f.set(\"area_ha\", f.geometry().area(1).divide(10000.0))\n    ).sort(\"area_ha\", False)\n    if scarp_with_area.size().getInfo() == 0:\n        raise ValueError(\"No bare-soil scarp polygon detected in April anniversary Sentinel-2 pair.\")\n\n    main_scarp_feat = ee.Feature(scarp_with_area.first())\n    main_scarp_geom = main_scarp_feat.geometry()\n\n    # 3. Sentinel-2 L2A Surface Reflectance pre-event growing season vs immediate post-event April 2018\n    #    Captures the full displaced hillslope body (crown scarp + rafted turf blocks + disturbed toe).\n    s2_sr_pre_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(aoi)\n        .filterDate(\"2017-05-15\", \"2017-08-31\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n    s2_sr_post_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-04-01\", \"2018-05-05\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n    if s2_sr_pre_col.size().getInfo() == 0 or s2_sr_post_col.size().getInfo() == 0:\n        raise ValueError(\"Empty Sentinel-2 L2A SR collection for pre- or post-landslide period.\")\n\n    s2_sr_pre = s2_sr_pre_col.map(_mask_s2_sr).median()\n    s2_sr_post = s2_sr_post_col.map(_mask_s2_sr).median()\n    ndvi_pre = s2_sr_pre.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi_pre\")\n    ndvi_post = s2_sr_post.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi_post\")\n    dndvi_sr = ndvi_post.subtract(ndvi_pre).rename(\"dndvi\")\n    dred_sr = (\n        s2_sr_post.select(\"B4\")\n        .subtract(s2_sr_pre.select(\"B4\"))\n        .multiply(0.0001)\n        .rename(\"dred\")\n    )\n\n    disturbed_body_mask = (\n        dndvi_sr.lt(dndvi_threshold)\n        .And(dred_sr.gt(dred_threshold))\n        .And(slope_deg.gte(min_slope_deg))\n        .focal_max(closing_radius_m, \"circle\", \"meters\")\n        .focal_min(closing_radius_m, \"circle\", \"meters\")\n        .selfMask()\n    )\n    body_vectors = (\n        disturbed_body_mask.reduceToVectors(\n            geometry=aoi,\n            scale=10,\n            geometryType=\"polygon\",\n            eightConnected=True,\n            maxPixels=1e8,\n        )\n        .filterBounds(main_scarp_geom)\n        .map(lambda f: f.set(\"area_ha\", f.geometry().area(1).divide(10000.0)))\n        .sort(\"area_ha\", False)\n    )\n    if body_vectors.size().getInfo() == 0:\n        raise ValueError(\"No Sentinel-2 L2A disturbed hillslope polygon intersected the main scarp.\")\n\n    landslide_feat = ee.Feature(body_vectors.first())\n    landslide_geom = landslide_feat.geometry()\n\n    # Area metrics (units: hectares, ha; 1 ha = 10,000 m^2)\n    landslide_total_area_ha = landslide_geom.area(1).divide(10000.0).getInfo()\n    bare_scarp_area_ha = main_scarp_geom.area(1).divide(10000.0).getInfo()\n    scarp_convex_hull_area_ha = main_scarp_geom.convexHull(1).area(1).divide(10000.0).getInfo()\n    if landslide_total_area_ha is None or bare_scarp_area_ha is None:\n        raise ValueError(\"Failed to compute landslide area metrics.\")\n\n    # 4. Crown-to-toe vertical elevation drop (units: meters, m)\n    glo30_stats = dem_glo30.reduceRegion(\n        reducer=ee.Reducer.minMax(),\n        geometry=landslide_geom,\n        scale=10,\n        maxPixels=1e8,\n    ).getInfo()\n    srtm_stats = dem_srtm.reduceRegion(\n        reducer=ee.Reducer.minMax(),\n        geometry=landslide_geom,\n        scale=10,\n        maxPixels=1e8,\n    ).getInfo()\n    if glo30_stats.get(\"DEM_max\") is None or glo30_stats.get(\"DEM_min\") is None:\n        raise ValueError(\"GLO-30 DEM reduction returned None over landslide geometry.\")\n\n    elevation_drop_glo30_m = float(glo30_stats[\"DEM_max\"]) - float(glo30_stats[\"DEM_min\"])\n    elevation_drop_srtm_m = float(srtm_stats[\"elevation_max\"]) - float(srtm_stats[\"elevation_min\"])\n\n    # 5. Sentinel-1 C-band IW GRD backscatter change across March 2018 (units: decibels, dB)\n    #    Note: GEE provides log-scaled GRD intensity (VV, VH) only, not SLC complex phase for DInSAR.\n    s1_asc_pre = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-01-01\", \"2018-03-10\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\"))\n        .select([\"VV\", \"VH\"])\n    )\n    s1_asc_post = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-03-16\", \"2018-05-15\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\"))\n        .select([\"VV\", \"VH\"])\n    )\n    s1_desc_pre = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-01-01\", \"2018-03-10\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\"))\n        .select([\"VV\", \"VH\"])\n    )\n    s1_desc_post = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filterDate(\"2018-03-16\", \"2018-05-15\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\"))\n        .select([\"VV\", \"VH\"])\n    )\n    if s1_asc_pre.size().getInfo() == 0 or s1_asc_post.size().getInfo() == 0:\n        raise ValueError(\"Empty Sentinel-1 ascending IW GRD collection over Hrvatska Kostajnica.\")\n\n    s1_vv_diff_asc = s1_asc_post.mean().select(\"VV\").subtract(s1_asc_pre.mean().select(\"VV\"))\n    s1_vv_abs_asc = s1_vv_diff_asc.abs().rename(\"abs_vv_asc\")\n    s1_vv_abs_desc = (\n        s1_desc_post.mean()\n        .select(\"VV\")\n        .subtract(s1_desc_pre.mean().select(\"VV\"))\n        .abs()\n        .rename(\"abs_vv_desc\")\n    )\n\n    s1_stats = (\n        ee.Image.cat([s1_vv_abs_asc, s1_vv_abs_desc, s1_vv_diff_asc.rename(\"vv_diff_asc\")])\n        .reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.minMax(), sharedInputs=True),\n            geometry=landslide_geom,\n            scale=10,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n    s1_abs_vv_asc_db = float(s1_stats[\"abs_vv_asc_mean\"])\n    s1_abs_vv_desc_db = float(s1_stats[\"abs_vv_desc_mean\"])\n    s1_max_vv_change_db = float(s1_stats[\"abs_vv_asc_max\"])\n\n    # 6. Residential built-up exposure and estimated affected households (JRC GHSL 10m & 100m)\n    built_s_col = (\n        ee.ImageCollection(\"JRC/GHSL/P2023A/GHS_BUILT_S_10m\")\n        .filterBounds(aoi)\n        .select([\"built_surface\", \"built_surface_nres\"])\n    )\n    built_s_proj = built_s_col.first().projection()\n    built_s_img = built_s_col.mosaic().setDefaultProjection(built_s_proj)\n    res_built_surface = built_s_img.select(\"built_surface\").updateMask(\n        built_s_img.select(\"built_surface_nres\").eq(0)\n    )\n\n    built_c_col = (\n        ee.ImageCollection(\"JRC/GHSL/P2023A/GHS_BUILT_C\")\n        .filterBounds(aoi)\n        .select(\"built_characteristics\")\n    )\n    built_c_proj = built_c_col.first().projection()\n    built_c_img = built_c_col.mosaic().setDefaultProjection(built_c_proj)\n    res_settlement_mask = built_c_img.gte(11).And(built_c_img.lte(15)).selfMask()\n\n    pop_2015_img = (\n        ee.ImageCollection(\"JRC/GHSL/P2023A/GHS_POP\")\n        .filterBounds(aoi)\n        .filterDate(\"2015-01-01\", \"2016-01-01\")\n        .select(\"population_count\")\n        .first()\n    )\n\n    # Roofs have low NDVI both before and after failure, so the dNDVI vegetation-loss boundary\n    # terminates at the garden edge; buffering by one residential parcel depth (toe_buffer_m)\n    # constrained at or below the headscarp elevation captures buildings on the slide body & toe road.\n    crown_elev_m = float(glo30_stats[\"DEM_max\"])\n    downslope_mask = dem_glo30.lte(crown_elev_m)\n    impact_zone = landslide_geom.buffer(toe_buffer_m)\n\n    res_built_m2_raw = (\n        res_built_surface.updateMask(downslope_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=impact_zone,\n            scale=10,\n            maxPixels=1e8,\n        )\n        .get(\"built_surface\")\n        .getInfo()\n    )\n    if res_built_m2_raw is None:\n        raise ValueError(\"GHSL residential built-up surface reduction returned None.\")\n\n    res_built_m2 = float(res_built_m2_raw)\n    estimated_households = round(res_built_m2 / house_footprint_m2, 1)\n\n    res_cluster_count = int(\n        res_settlement_mask.updateMask(downslope_mask)\n        .reduceToVectors(\n            geometry=impact_zone,\n            scale=10,\n            geometryType=\"polygon\",\n            eightConnected=True,\n            maxPixels=1e8,\n        )\n        .size()\n        .getInfo()\n    )\n    affected_pop_raw = (\n        pop_2015_img.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=impact_zone,\n            scale=100,\n            maxPixels=1e8,\n        )\n        .get(\"population_count\")\n        .getInfo()\n    )\n    affected_population = float(affected_pop_raw) if affected_pop_raw is not None else 0.0\n\n    # 7. Construct interactive geemap visualization\n    m = geemap.Map()\n    m.centerObject(landslide_geom, 15)\n    m.addLayer(\n        s2_sr_pre.clip(aoi),\n        {\"bands\": [\"B4\", \"B3\", \"B2\"], \"min\": 200, \"max\": 2500},\n        \"Sentinel-2 Pre-Landslide RGB (Summer 2017)\",\n    )\n    m.addLayer(\n        s2_sr_post.clip(aoi),\n        {\"bands\": [\"B4\", \"B3\", \"B2\"], \"min\": 200, \"max\": 2500},\n        \"Sentinel-2 Post-Landslide RGB (April 2018)\",\n    )\n    m.addLayer(\n        dndvi_sr.clip(aoi),\n        {\"min\": -0.5, \"max\": 0.3, \"palette\": [\"d7191c\", \"fdae61\", \"ffffbf\", \"a6d96a\", \"1a9641\"]},\n        \"Sentinel-2 dNDVI (Post - Pre)\",\n    )\n    m.addLayer(\n        dem_glo30.clip(aoi),\n        {\"min\": 105, \"max\": 240, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]},\n        \"Copernicus GLO-30 DEM (m)\",\n        False,\n    )\n    m.addLayer(\n        s1_vv_abs_asc.clip(aoi),\n        {\"min\": 0, \"max\": 6, \"palette\": [\"000004\", \"51127c\", \"b73779\", \"fc8961\", \"fcfdbf\"]},\n        \"Sentinel-1 Ascending |dVV| Backscatter Change (dB)\",\n        False,\n    )\n    m.addLayer(\n        res_built_surface.clip(aoi),\n        {\"min\": 5, \"max\": 100, \"palette\": [\"fee0d2\", \"de2d26\"]},\n        \"GHSL 2018 Residential Built-Up Surface (m^2/cell)\",\n    )\n    m.addLayer(\n        ee.FeatureCollection([ee.Feature(landslide_geom)]).style(\n            color=\"ff0000\", fillColor=\"00000000\", width=3\n        ),\n        {},\n        \"Delineated March 2018 Landslide Body\",\n    )\n    m.addLayer(\n        ee.FeatureCollection([ee.Feature(main_scarp_geom)]).style(\n            color=\"ffff00\", fillColor=\"00000000\", width=2\n        ),\n        {},\n        \"Anniversary Bare-Soil Main Scarp\",\n    )\n\n    # Emit standardized <RESULT> blocks with explicit physical units\n    result_blocks = [\n        (\"landslide_total_area\", f\"{landslide_total_area_ha:.2f}\", \"ha\"),\n        (\"landslide_bare_scarp_area\", f\"{bare_scarp_area_ha:.2f}\", \"ha\"),\n        (\"landslide_scarp_convex_hull_area\", f\"{scarp_convex_hull_area_ha:.2f}\", \"ha\"),\n        (\"elevation_drop_glo30\", f\"{elevation_drop_glo30_m:.2f}\", \"m\"),\n        (\"elevation_drop_srtm\", f\"{elevation_drop_srtm_m:.2f}\", \"m\"),\n        (\"sentinel1_grd_mean_abs_vv_change_asc\", f\"{s1_abs_vv_asc_db:.2f}\", \"dB\"),\n        (\"sentinel1_grd_mean_abs_vv_change_desc\", f\"{s1_abs_vv_desc_db:.2f}\", \"dB\"),\n        (\"sentinel1_grd_max_abs_vv_change_asc\", f\"{s1_max_vv_change_db:.2f}\", \"dB\"),\n        (\"estimated_affected_households_ghsl\", f\"{estimated_households:.1f}\", \"households\"),\n        (\"affected_residential_clusters_ghsl\", f\"{res_cluster_count}\", \"count\"),\n        (\"affected_residential_built_surface\", f\"{res_built_m2:.1f}\", \"m^2\"),\n        (\"affected_gridded_population_ghsl\", f\"{affected_population:.1f}\", \"persons\"),\n    ]\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in result_blocks\n    )\n    return result_xml, m\n",
+  "python_code_status": "success",
+  "python_code_result": "<RESULT>\n  <VARIABLE_NAME>landslide_total_area</VARIABLE_NAME>\n  <VALUE>5.54</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landslide_bare_scarp_area</VARIABLE_NAME>\n  <VALUE>1.00</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landslide_scarp_convex_hull_area</VARIABLE_NAME>\n  <VALUE>1.42</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_drop_glo30</VARIABLE_NAME>\n  <VALUE>62.35</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_drop_srtm</VARIABLE_NAME>\n  <VALUE>60.00</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_mean_abs_vv_change_asc</VARIABLE_NAME>\n  <VALUE>1.90</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_mean_abs_vv_change_desc</VARIABLE_NAME>\n  <VALUE>1.99</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_max_abs_vv_change_asc</VARIABLE_NAME>\n  <VALUE>8.21</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>estimated_affected_households_ghsl</VARIABLE_NAME>\n  <VALUE>8.8</VALUE>\n  <UNITS>households</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_residential_clusters_ghsl</VARIABLE_NAME>\n  <VALUE>5</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_residential_built_surface</VARIABLE_NAME>\n  <VALUE>1234.4</VALUE>\n  <UNITS>m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_gridded_population_ghsl</VARIABLE_NAME>\n  <VALUE>15.5</VALUE>\n  <UNITS>persons</UNITS>\n</RESULT>",
+  "parsed_results": [
+    {
+      "variable_name": "landslide_total_area",
+      "value": 5.54,
+      "units": "ha",
+      "raw_value": "5.54"
+    },
+    {
+      "variable_name": "landslide_bare_scarp_area",
+      "value": 1.0,
+      "units": "ha",
+      "raw_value": "1.00"
+    },
+    {
+      "variable_name": "landslide_scarp_convex_hull_area",
+      "value": 1.42,
+      "units": "ha",
+      "raw_value": "1.42"
+    },
+    {
+      "variable_name": "elevation_drop_glo30",
+      "value": 62.35,
+      "units": "m",
+      "raw_value": "62.35"
+    },
+    {
+      "variable_name": "elevation_drop_srtm",
+      "value": 60.0,
+      "units": "m",
+      "raw_value": "60.00"
+    },
+    {
+      "variable_name": "sentinel1_grd_mean_abs_vv_change_asc",
+      "value": 1.9,
+      "units": "dB",
+      "raw_value": "1.90"
+    },
+    {
+      "variable_name": "sentinel1_grd_mean_abs_vv_change_desc",
+      "value": 1.99,
+      "units": "dB",
+      "raw_value": "1.99"
+    },
+    {
+      "variable_name": "sentinel1_grd_max_abs_vv_change_asc",
+      "value": 8.21,
+      "units": "dB",
+      "raw_value": "8.21"
+    },
+    {
+      "variable_name": "estimated_affected_households_ghsl",
+      "value": 8.8,
+      "units": "households",
+      "raw_value": "8.8"
+    },
+    {
+      "variable_name": "affected_residential_clusters_ghsl",
+      "value": 5.0,
+      "units": "count",
+      "raw_value": "5"
+    },
+    {
+      "variable_name": "affected_residential_built_surface",
+      "value": 1234.4,
+      "units": "m^2",
+      "raw_value": "1234.4"
+    },
+    {
+      "variable_name": "affected_gridded_population_ghsl",
+      "value": 15.5,
+      "units": "persons",
+      "raw_value": "15.5"
+    }
+  ],
+  "python_code_error": null,
+  "python_code_fix_history": [],
+  "factuality_issues": [],
+  "sensitivity_summary": null,
+  "metadata": {
+    "question_id": "q0005"
+  },
+  "question_id": "q0005",
+  "answer": "Multi-sensor Google Earth Engine (GEE) analysis of the March 2018 Hrvatska Kostajnica landslide (centered near 45.229\u00b0N, 16.560\u00b0E, Croatia):\n\n1. **Total Landslide Area**: **5.54 ha** (0.0554 km\u00b2) for the full disturbed hillslope body delineated from pre-event (May\u2013Aug 2017) vs immediate post-event (April\u2013early May 2018) 10 m Sentinel-2 L2A surface reflectance (`COPERNICUS/S2_SR_HARMONIZED`, dNDVI < -0.10, dRed > 0.015, slope >= 6\u00b0, 10 m morphological closing), anchored by a cloud-free April 2017 vs April 2018 Sentinel-2 L1C anniversary pair (`COPERNICUS/S2_HARMONIZED`) that isolates the **1.00 ha** core exposed bare-soil main scarp (1.42 ha scarp convex hull) free of deciduous phenology.\n2. **Elevation Drop**: **62.35 m** crown-to-toe vertical elevation drop (from ~177.7 m headscarp to ~115.3 m toe) measured on the 30 m Copernicus DEM (`COPERNICUS/DEM/GLO30_2024_1`), independently corroborated at **60.00 m** on 30 m NASA SRTM (`USGS/SRTMGL1_003`). *(GEE limitation: both DEMs are static pre-event 30 m elevation models; GEE does not archive a post-March-2018 UAV/LiDAR DEM for pixel-wise DEM-of-Difference.)*\n3. **Sentinel-1 C-band DInSAR vs GEE GRD Backscatter**: **C-band DInSAR line-of-sight phase displacement cannot be computed in GEE** because GEE archives only Ground Range Detected log-scaled amplitude/backscatter (`COPERNICUS/S1_GRD`, VV/VH in dB) and omits Single Look Complex (`SLC`) complex phase ($I/Q$) imagery. Physically, at C-band wavelength ($\\lambda \\approx 5.55$ cm, ~2.8 cm/fringe), catastrophic multi-meter slope failure also exceeds the unambiguous interferometric phase gradient over 6\u201312 day repeats and causes severe temporal decorrelation across the main slide mass (limiting DInSAR to mm/cm-scale marginal/precursory motion rather than the multi-meter main slide). From `COPERNICUS/S1_GRD` (10 m IW) across March 2018, GEE measures strong C-band radar surface disruption over the scar: mean $|\\Delta\\sigma^0_{VV}|$ = **1.90 dB** (ascending) and **1.99 dB** (descending), peaking at **8.21 dB**.\n4. **Destroyed / Heavily Damaged Households**: **~9 households** (**8.8** residential house equivalents, based on **1,234.4 m\u00b2** of 2018 residential built-up footprint at ~140 m\u00b2/house across **5** contiguous 10 m residential settlement clusters and **15.5** gridded inhabitants in `JRC/GHSL/P2023A/GHS_BUILT_S_10m`, `GHS_BUILT_C`, and `GHS_POP` within the landslide body and 45 m downslope toe parcel zone). *(GEE limitation: `GOOGLE/Research/open-buildings/v3/polygons` has no coverage in Europe/Croatia, and 10 m GHSL rasters quantify exposed residential footprint rather than field-inspected structural damage grades.)*\n\n<RESULT>\n  <VARIABLE_NAME>landslide_total_area</VARIABLE_NAME>\n  <VALUE>5.54</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landslide_bare_scarp_area</VARIABLE_NAME>\n  <VALUE>1.00</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landslide_scarp_convex_hull_area</VARIABLE_NAME>\n  <VALUE>1.42</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_drop_glo30</VARIABLE_NAME>\n  <VALUE>62.35</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_drop_srtm</VARIABLE_NAME>\n  <VALUE>60.00</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_mean_abs_vv_change_asc</VARIABLE_NAME>\n  <VALUE>1.90</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_mean_abs_vv_change_desc</VARIABLE_NAME>\n  <VALUE>1.99</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_grd_max_abs_vv_change_asc</VARIABLE_NAME>\n  <VALUE>8.21</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>estimated_affected_households_ghsl</VARIABLE_NAME>\n  <VALUE>8.8</VALUE>\n  <UNITS>households</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_residential_clusters_ghsl</VARIABLE_NAME>\n  <VALUE>5</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_residential_built_surface</VARIABLE_NAME>\n  <VALUE>1234.4</VALUE>\n  <UNITS>m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>affected_gridded_population_ghsl</VARIABLE_NAME>\n  <VALUE>15.5</VALUE>\n  <UNITS>persons</UNITS>\n</RESULT>"
+}

@@ -45,8 +45,8 @@ from geostars_benchmark.eve_runner import (  # noqa: E402
 )
 from geostars_benchmark.ingestors import (  # noqa: E402
     export_host_tasks,
-    ingest_gee_analysis_dir,
     ingest_generic_jsonl,
+    ingest_geostars_gee_analysis_dir,
     ingest_litwebreview_dir,
 )
 from geostars_benchmark.report_renderer import (  # noqa: E402
@@ -292,7 +292,7 @@ def test_ingestors_blind_judging_scoring_compare_and_editorial_report(tmp_path: 
     assert set(tasks_doc["instructions"]) == {
         "host_llm",
         "geostars_litwebreview",
-        "gee_analysis",
+        "geostars_gee_analysis",
         "host_gee_codegen",
     }
 
@@ -351,7 +351,7 @@ def test_ingestors_blind_judging_scoring_compare_and_editorial_report(tmp_path: 
     assert len(lit_resps) == 2
     assert lit_resps[1].modality == ArmModality.LITWEBREVIEW
 
-    # 2. Ingest native gee-analysis QuestionRecord (numeric-only <RESULT> + validation_result.json)
+    # 2. Ingest native geostars-gee-analysis QuestionRecord (numeric-only <RESULT> + validation)
     gee_dir = tmp_path / "ext_gee" / "q0005"
     gee_dir.mkdir(parents=True)
     (gee_dir / "question_record.json").write_text(
@@ -390,9 +390,9 @@ def test_ingestors_blind_judging_scoring_compare_and_editorial_report(tmp_path: 
         ),
         encoding="utf-8",
     )
-    gee_resps, gee_snap = ingest_gee_analysis_dir(
+    gee_resps, gee_snap = ingest_geostars_gee_analysis_dir(
         tmp_path / "ext_gee",
-        arm_id="gee_analysis",
+        arm_id="geostars_gee_analysis",
         output_dir=tmp_path / "runs" / "gee",
     )
     assert len(gee_resps) == 1
@@ -484,10 +484,10 @@ def test_ingestors_blind_judging_scoring_compare_and_editorial_report(tmp_path: 
     pair_set = {(ac.arm_a, ac.arm_b) for ac in summary.arm_comparisons}
     assert ("eve_rag_instruct", "geostars_litwebreview") in pair_set
     assert ("geostars_litwebreview", "eve_rag_instruct") in pair_set
-    assert ("eve_rag_instruct", "gee_analysis") in pair_set
-    assert ("gee_analysis", "eve_rag_instruct") in pair_set
-    assert ("geostars_litwebreview", "gee_analysis") in pair_set
-    assert ("gee_analysis", "geostars_litwebreview") in pair_set
+    assert ("eve_rag_instruct", "geostars_gee_analysis") in pair_set
+    assert ("geostars_gee_analysis", "eve_rag_instruct") in pair_set
+    assert ("geostars_litwebreview", "geostars_gee_analysis") in pair_set
+    assert ("geostars_gee_analysis", "geostars_litwebreview") in pair_set
 
     # Verify exact delta anti-symmetry across reverse pairs
     ac_ab = next(

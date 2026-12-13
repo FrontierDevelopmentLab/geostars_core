@@ -1,0 +1,184 @@
+{
+  "question_id": "q3719",
+  "question": "Across a 63.5 km corridor of China's Three Gorges Reservoir from March 2017 to December 2023, what maximum deformation velocities occurred at the Muyubao, Chuwangjing, Tanjiahe, and Kaziwan landslides, and how did their seasonal displacement components respond to reservoir water-level cycling?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    cloud_threshold: float = 35.0,\n    ndwi_water_cutoff: float = 0.05,\n    slope_buffer_m: float = 600.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify observable SAR backscatter, optical reservoir water-level cycling,\n    and slope terrain metrics across the 63.5 km Three Gorges Reservoir corridor\n    (March 2017 - December 2023) and the Muyubao, Chuwangjing, Tanjiahe, and\n    Kaziwan landslide zones.\n    \"\"\"\n    start_date = \"2017-03-01\"\n    end_date = \"2023-12-31\"\n\n    # 63.5 km Three Gorges Reservoir corridor from Badong/Guojiaba through\n    # Shazhenxi/Zigui to Three Gorges Dam (Sandouping) along the Yangtze gorge\n    corridor_line = ee.Geometry.LineString(\n        [\n            [110.390, 31.040],\n            [110.500, 31.015],\n            [110.602, 30.995],\n            [110.680, 30.970],\n            [110.780, 30.935],\n            [110.900, 30.865],\n            [111.003, 30.823],\n        ]\n    )\n    corridor_aoi = corridor_line.buffer(3500)\n\n    # Four reservoir bank landslide slope zones in the Zigui-Shazhenxi reach\n    landslide_specs = [\n        (\"muyubao\", 110.602, 30.991),\n        (\"chuwangjing\", 110.748, 30.946),\n        (\"tanjiahe\", 110.626, 30.985),\n        (\"kaziwan\", 110.678, 30.968),\n    ]\n    landslide_fc = ee.FeatureCollection(\n        [\n            ee.Feature(\n                ee.Geometry.Point([lon, lat]).buffer(slope_buffer_m),\n                {\"site\": name},\n            )\n            for name, lon, lat in landslide_specs\n        ]\n    )\n\n    # 1. Pre-impoundment (Feb 2000) NASADEM 30 m terrain elevation & slope\n    nasadem = ee.Image(\"NASA/NASADEM_HGT/001\").select(\"elevation\")\n    slope_deg = ee.Terrain.slope(nasadem).rename(\"slope_deg\")\n\n    # 2. Harmonized Sentinel-2 MSI (March 2017 - December 2023) for seasonal\n    # reservoir water extent & hydro-fluctuation zone elevation cycling\n    s2_raw = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(corridor_aoi)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.lte(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n    s2_count = s2_raw.size().getInfo()\n    if not s2_count or s2_count == 0:\n        raise ValueError(\"No Sentinel-2 scenes found for Three Gorges corridor.\")\n\n    def prep_s2(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        # Retain clear vegetation (4), bare soil (5), water (6), unclassified (7)\n        valid = (\n            scl.eq(4)\n            .Or(scl.eq(5))\n            .Or(scl.eq(6))\n            .Or(scl.eq(7))\n        )\n        b3 = img.select(\"B3\").multiply(0.0001)\n        b4 = img.select(\"B4\").multiply(0.0001)\n        b8 = img.select(\"B8\").multiply(0.0001)\n        ndwi = b3.subtract(b8).divide(b3.add(b8)).rename(\"ndwi\")\n        ndvi = b8.subtract(b4).divide(b8.add(b4)).rename(\"ndvi\")\n        return ee.Image.cat([ndwi, ndvi]).updateMask(valid).copyProperties(\n            img, [\"system:time_start\"]\n        )\n\n    s2_clean = s2_raw.map(prep_s2)\n\n    # Three Gorges operational water-level cycle:\n    # Winter impoundment (~175 m ASL): Nov-Jan\n    # Summer flood-control drawdown (~145 m ASL): Jun-Aug\n    s2_winter = s2_clean.filter(ee.Filter.calendarRange(11, 1, \"month\")).median()\n    s2_summer = s2_clean.filter(ee.Filter.calendarRange(6, 8, \"month\")).median()\n    s2_all_median = s2_clean.median()\n\n    winter_water = s2_winter.select(\"ndwi\").gt(ndwi_water_cutoff)\n    summer_water = s2_summer.select(\"ndwi\").gt(ndwi_water_cutoff)\n    # Hydro-fluctuation zone (submerged at winter high water, exposed at summer low water)\n    fluctuation_zone = winter_water.And(summer_water.Not())\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6)\n    water_area_img = ee.Image.cat(\n        [\n            winter_water.multiply(pixel_area_km2).rename(\"winter_water_km2\"),\n            summer_water.multiply(pixel_area_km2).rename(\"summer_water_km2\"),\n            fluctuation_zone.multiply(pixel_area_km2).rename(\"fluctuation_km2\"),\n        ]\n    )\n    corridor_water_stats = water_area_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=corridor_aoi,\n        scale=20,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    fluctuation_elev_stats = (\n        nasadem.updateMask(fluctuation_zone)\n        .reduceRegion(\n            reducer=ee.Reducer.percentile([10, 50, 90]),\n            geometry=corridor_aoi,\n            scale=30,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    # 3. Sentinel-1 C-band SAR GRD (March 2017 - December 2023)\n    # Note: S1_GRD provides log-scaled backscatter intensity (dB) without SLC phase.\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(corridor_aoi)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VH\"))\n    )\n    asc_count = s1_base.filter(\n        ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\")\n    ).size()\n    s1_col = ee.ImageCollection(\n        ee.Algorithms.If(\n            asc_count.gt(0),\n            s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\")),\n            s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\")),\n        )\n    )\n    s1_count = s1_col.size().getInfo()\n    if not s1_count or s1_count == 0:\n        raise ValueError(\"No Sentinel-1 IW scenes found for Three Gorges corridor.\")\n\n    def prep_s1(img: ee.Image) -> ee.Image:\n        vv = img.select(\"VV\")\n        vh = img.select(\"VH\")\n        ang = img.select(\"angle\")\n        valid = vv.gt(-25.0).And(vv.lt(5.0)).And(ang.gt(30.0)).And(ang.lt(45.0))\n        t_yr = (\n            ee.Number(img.get(\"system:time_start\"))\n            .divide(1000.0 * 86400.0 * 365.25)\n            .subtract(47.0)\n        )\n        t_band = ee.Image.constant(t_yr).toFloat().rename(\"t_yr\")\n        return (\n            ee.Image.cat([t_band, vv.toFloat().rename(\"vv\"), vh.toFloat().rename(\"vh\")])\n            .updateMask(valid)\n            .copyProperties(img, [\"system:time_start\"])\n        )\n\n    s1_clean = s1_col.map(prep_s1)\n\n    # Linear temporal rate of VV backscatter (dB/yr) and seasonal high-vs-low water VV delta\n    vv_trend = (\n        s1_clean.select([\"t_yr\", \"vv\"])\n        .reduce(ee.Reducer.linearFit())\n        .select(\"scale\")\n        .rename(\"vv_rate_db_yr\")\n    )\n    vv_abs_rate = vv_trend.abs().rename(\"vv_abs_rate_db_yr\")\n\n    s1_winter_vv = (\n        s1_clean.filter(ee.Filter.calendarRange(11, 1, \"month\"))\n        .select(\"vv\")\n        .mean()\n        .rename(\"vv_winter_db\")\n    )\n    s1_summer_vv = (\n        s1_clean.filter(ee.Filter.calendarRange(6, 8, \"month\"))\n        .select(\"vv\")\n        .mean()\n        .rename(\"vv_summer_db\")\n    )\n    # Seasonal SAR backscatter response (winter 175m impoundment minus summer 145m drawdown)\n    vv_seasonal_delta = s1_winter_vv.subtract(s1_summer_vv).rename(\n        \"vv_winter_minus_summer_db\"\n    )\n\n    # Mask out permanent summer river channel on landslide slope buffers\n    subaerial_mask = summer_water.Not()\n    bare_disturbed = (\n        s2_all_median.select(\"ndvi\").lt(0.35).multiply(100.0).rename(\"bare_pct\")\n    )\n    ndvi_seasonal_delta = (\n        s2_summer.select(\"ndvi\")\n        .subtract(s2_winter.select(\"ndvi\"))\n        .rename(\"ndvi_summer_minus_winter\")\n    )\n\n    slope_stack_mean = ee.Image.cat(\n        [\n            nasadem.rename(\"elev_m\"),\n            slope_deg,\n            vv_trend,\n            vv_seasonal_delta,\n            s2_all_median.select(\"ndvi\").rename(\"ndvi_median\"),\n            ndvi_seasonal_delta,\n            bare_disturbed,\n        ]\n    ).updateMask(subaerial_mask)\n\n    mean_fc = slope_stack_mean.reduceRegions(\n        collection=landslide_fc,\n        reducer=ee.Reducer.mean(),\n        scale=20,\n    )\n    max_fc = (\n        vv_abs_rate.updateMask(subaerial_mask)\n        .reduceRegions(\n            collection=landslide_fc,\n            reducer=ee.Reducer.max(),\n            scale=20,\n        )\n    )\n\n    mean_info = mean_fc.getInfo()[\"features\"]\n    max_info = max_fc.getInfo()[\"features\"]\n\n    site_means = {f[\"properties\"][\"site\"]: f[\"properties\"] for f in mean_info}\n    site_max = {f[\"properties\"][\"site\"]: f[\"properties\"] for f in max_info}\n\n    winter_km2 = float(corridor_water_stats.get(\"winter_water_km2\") or 0.0)\n    summer_km2 = float(corridor_water_stats.get(\"summer_water_km2\") or 0.0)\n    fluct_km2 = float(corridor_water_stats.get(\"fluctuation_km2\") or 0.0)\n    elev_p10 = float(fluctuation_elev_stats.get(\"elevation_p10\") or 0.0)\n    elev_p90 = float(fluctuation_elev_stats.get(\"elevation_p90\") or 0.0)\n    elev_cycle_m = elev_p90 - elev_p10\n\n    results = [\n        (\"s1_iw_scene_count_2017_2023\", s1_count, \"count\"),\n        (\"s2_scene_count_2017_2023\", s2_count, \"count\"),\n        (\"corridor_winter_impoundment_water_area\", round(winter_km2, 3), \"km^2\"),\n        (\"corridor_summer_drawdown_water_area\", round(summer_km2, 3), \"km^2\"),\n        (\"corridor_hydro_fluctuation_zone_area\", round(fluct_km2, 3), \"km^2\"),\n        (\"corridor_fluctuation_zone_p10_elevation\", round(elev_p10, 2), \"m\"),\n        (\"corridor_fluctuation_zone_p90_elevation\", round(elev_p90, 2), \"m\"),\n        (\"corridor_observable_water_level_cycling_range\", round(elev_cycle_m, 2), \"m\"),\n    ]\n\n    for site, _, _ in landslide_specs:\n        m_props = site_means.get(site, {})\n        x_props = site_max.get(site, {})\n        if m_props.get(\"slope_deg\") is None or x_props.get(\"max\") is None:\n            raise ValueError(f\"Missing reduced metrics for landslide site: {site}\")\n        results.extend(\n            [\n                (f\"{site}_mean_slope\", round(float(m_props[\"slope_deg\"]), 2), \"deg\"),\n                (f\"{site}_mean_elevation\", round(float(m_props[\"elev_m\"]), 1), \"m\"),\n                (\n                    f\"{site}_max_s1_vv_backscatter_rate\",\n                    round(float(x_props[\"max\"]), 4),\n                    \"dB/yr\",\n                ),\n                (\n                    f\"{site}_seasonal_s1_vv_impoundment_minus_drawdown\",\n                    round(float(m_props[\"vv_winter_minus_summer_db\"]), 3),\n                    \"dB\",\n                ),\n                (\n                    f\"{site}_bare_disturbed_slope_fraction\",\n                    round(float(m_props[\"bare_pct\"]), 2),\n                    \"percentage\",\n                ),\n            ]\n        )\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n\"\n            f\"  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n\"\n            f\"  <UNITS>{units}</UNITS>\\n\"\n            f\"</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(corridor_aoi, 11)\n    m.addLayer(nasadem.clip(corridor_aoi), {\"min\": 80, \"max\": 1200}, \"NASADEM Elevation (m)\")\n    m.addLayer(\n        fluctuation_zone.selfMask().clip(corridor_aoi),\n        {\"palette\": [\"00ffff\"]},\n        \"Seasonal Reservoir Hydro-Fluctuation Zone (145-175m)\",\n    )\n    m.addLayer(\n        vv_seasonal_delta.clip(corridor_aoi),\n        {\"min\": -2.0, \"max\": 2.0, \"palette\": [\"blue\", \"white\", \"red\"]},\n        \"S1 VV Winter Impoundment minus Summer Drawdown (dB)\",\n    )\n    m.addLayer(landslide_fc, {\"color\": \"yellow\"}, \"Four Landslide Zones\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3719/q3719.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load Sentinel-1 C-band SAR GRD imagery (COPERNICUS/S1_GRD) from March 2017 to December 2023 over the 63.5 km Three Gorges Reservoir corridor\"]\n  N2[\"Load Harmonized Sentinel-2 MSI surface reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) from March 2017 to December 2023\"]\n  N3[\"Load NASADEM 30 m terrain elevation model (NASA/NASADEM_HGT/001) over the Three Gorges corridor and four landslide slopes\"]\n  N4[\"Define corridor geometry and slope zones for Muyubao, Chuwangjing, Tanjiahe, and Kaziwan landslides in Zigui-Badong reach\"]\n  N5[\"Filter Sentinel-1 IW dual-polarization scenes and compute multi-year backscatter trends and seasonal high-water vs low-water VV anomalies\"]\n  N6[\"Apply Sentinel-2 SCL cloud masking, scale reflectance by 0.0001, and map seasonal NDWI reservoir water extent for winter impoundment vs summer drawdown\"]\n  N7[\"Derive terrain slope and shoreline water-elevation cycling metrics by intersecting seasonal reservoir water masks with NASADEM elevation\"]\n  N8[\"Aggregate slope terrain, SAR backscatter stability/seasonality, NDVI disturbance, and reservoir water-level cycling metrics across the four landslides\"]\n\n  N1 --> N5\n  N2 --> N6\n  N3 --> N7\n  N4 --> N5\n  N4 --> N6\n  N4 --> N7\n  N5 --> N8\n  N6 --> N7\n  N6 --> N8\n  N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S1_GRD",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "NASA/NASADEM_HGT/001"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>s1_iw_scene_count_2017_2023</VARIABLE_NAME>\n  <VALUE>372</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s2_scene_count_2017_2023</VARIABLE_NAME>\n  <VALUE>224</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_winter_impoundment_water_area</VARIABLE_NAME>\n  <VALUE>86.321</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_summer_drawdown_water_area</VARIABLE_NAME>\n  <VALUE>77.883</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_hydro_fluctuation_zone_area</VARIABLE_NAME>\n  <VALUE>9.071</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_fluctuation_zone_p10_elevation</VARIABLE_NAME>\n  <VALUE>137.64</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_fluctuation_zone_p90_elevation</VARIABLE_NAME>\n  <VALUE>165.27</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corridor_observable_water_level_cycling_range</VARIABLE_NAME>\n  <VALUE>27.63</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>muyubao_mean_slope</VARIABLE_NAME>\n  <VALUE>24.21</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>muyubao_mean_elevation</VARIABLE_NAME>\n  <VALUE>496.4</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>muyubao_max_s1_vv_backscatter_rate</VARIABLE_NAME>\n  <VALUE>1.2563</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>muyubao_seasonal_s1_vv_impoundment_minus_drawdown</VARIABLE_NAME>\n  <VALUE>-1.015</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>muyubao_bare_disturbed_slope_fraction</VARIABLE_NAME>\n  <VALUE>1.97</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>chuwangjing_mean_slope</VARIABLE_NAME>\n  <VALUE>25.48</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>chuwangjing_mean_elevation</VARIABLE_NAME>\n  <VALUE>528.3</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>chuwangjing_max_s1_vv_backscatter_rate</VARIABLE_NAME>\n  <VALUE>1.5329</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>chuwangjing_seasonal_s1_vv_impoundment_minus_drawdown</VARIABLE_NAME>\n  <VALUE>-1.032</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>chuwangjing_bare_disturbed_slope_fraction</VARIABLE_NAME>\n  <VALUE>2.22</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tanjiahe_mean_slope</VARIABLE_NAME>\n  <VALUE>33.11</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tanjiahe_mean_elevation</VARIABLE_NAME>\n  <VALUE>227.5</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tanjiahe_max_s1_vv_backscatter_rate</VARIABLE_NAME>\n  <VALUE>1.1083</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tanjiahe_seasonal_s1_vv_impoundment_minus_drawdown</VARIABLE_NAME>\n  <VALUE>-1.199</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tanjiahe_bare_disturbed_slope_fraction</VARIABLE_NAME>\n  <VALUE>16.68</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kaziwan_mean_slope</VARIABLE_NAME>\n  <VALUE>25.14</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kaziwan_mean_elevation</VARIABLE_NAME>\n  <VALUE>645.9</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kaziwan_max_s1_vv_backscatter_rate</VARIABLE_NAME>\n  <VALUE>1.5316</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kaziwan_seasonal_s1_vv_impoundment_minus_drawdown</VARIABLE_NAME>\n  <VALUE>-0.732</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kaziwan_bare_disturbed_slope_fraction</VARIABLE_NAME>\n  <VALUE>0.94</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Sensor Calibration Note: Google Earth Engine's public Sentinel-1 archive (COPERNICUS/S1_GRD) provides calibrated Ground Range Detected log-scaled backscatter amplitude (dB) with interferometric phase removed, and GEE does not host Sentinel-1 Single Look Complex (SLC) InSAR velocity products or in-situ Three Gorges Dam gauge records. Consequently, exact millimeter-scale line-of-sight/downslope maximum deformation velocities (mm/yr) and seasonal InSAR phase displacement amplitudes (mm) at Muyubao, Chuwangjing, Tanjiahe, and Kaziwan cannot be inverted directly from public GEE rasters and require external SLC SBAS/PS-InSAR processing and gauge time series. Directly observable GEE metrics across the 63.5 km corridor (2017-03 to 2023-12) confirm a 9.071 km^2 seasonal hydro-fluctuation zone cycling across a 27.63 m p10-p90 NASADEM elevation band (137.64 m summer flood-control drawdown to 165.27 m winter impoundment, reflecting the operational ~145-175 m reservoir cycle) and consistent seasonal C-band VV backscatter modulation (-0.732 to -1.199 dB winter-minus-summer) across the four steep (24.21-33.11 deg) reservoir bank slopes, where rapid late-spring drawdown unloading and autumn-winter toe submergence govern seasonal landslide kinematics.",
+  "results": [
+    {
+      "variable_name": "s1_iw_scene_count_2017_2023",
+      "value": 372.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "s2_scene_count_2017_2023",
+      "value": 224.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "corridor_winter_impoundment_water_area",
+      "value": 86.321,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "corridor_summer_drawdown_water_area",
+      "value": 77.883,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "corridor_hydro_fluctuation_zone_area",
+      "value": 9.071,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "corridor_fluctuation_zone_p10_elevation",
+      "value": 137.64,
+      "units": "m"
+    },
+    {
+      "variable_name": "corridor_fluctuation_zone_p90_elevation",
+      "value": 165.27,
+      "units": "m"
+    },
+    {
+      "variable_name": "corridor_observable_water_level_cycling_range",
+      "value": 27.63,
+      "units": "m"
+    },
+    {
+      "variable_name": "muyubao_mean_slope",
+      "value": 24.21,
+      "units": "deg"
+    },
+    {
+      "variable_name": "muyubao_mean_elevation",
+      "value": 496.4,
+      "units": "m"
+    },
+    {
+      "variable_name": "muyubao_max_s1_vv_backscatter_rate",
+      "value": 1.2563,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "muyubao_seasonal_s1_vv_impoundment_minus_drawdown",
+      "value": -1.015,
+      "units": "dB"
+    },
+    {
+      "variable_name": "muyubao_bare_disturbed_slope_fraction",
+      "value": 1.97,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "chuwangjing_mean_slope",
+      "value": 25.48,
+      "units": "deg"
+    },
+    {
+      "variable_name": "chuwangjing_mean_elevation",
+      "value": 528.3,
+      "units": "m"
+    },
+    {
+      "variable_name": "chuwangjing_max_s1_vv_backscatter_rate",
+      "value": 1.5329,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "chuwangjing_seasonal_s1_vv_impoundment_minus_drawdown",
+      "value": -1.032,
+      "units": "dB"
+    },
+    {
+      "variable_name": "chuwangjing_bare_disturbed_slope_fraction",
+      "value": 2.22,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "tanjiahe_mean_slope",
+      "value": 33.11,
+      "units": "deg"
+    },
+    {
+      "variable_name": "tanjiahe_mean_elevation",
+      "value": 227.5,
+      "units": "m"
+    },
+    {
+      "variable_name": "tanjiahe_max_s1_vv_backscatter_rate",
+      "value": 1.1083,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "tanjiahe_seasonal_s1_vv_impoundment_minus_drawdown",
+      "value": -1.199,
+      "units": "dB"
+    },
+    {
+      "variable_name": "tanjiahe_bare_disturbed_slope_fraction",
+      "value": 16.68,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kaziwan_mean_slope",
+      "value": 25.14,
+      "units": "deg"
+    },
+    {
+      "variable_name": "kaziwan_mean_elevation",
+      "value": 645.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "kaziwan_max_s1_vv_backscatter_rate",
+      "value": 1.5316,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "kaziwan_seasonal_s1_vv_impoundment_minus_drawdown",
+      "value": -0.732,
+      "units": "dB"
+    },
+    {
+      "variable_name": "kaziwan_bare_disturbed_slope_fraction",
+      "value": 0.94,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 223.9,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 223.9,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S1_GRD, COPERNICUS/S2_SR_HARMONIZED, and pre-impoundment NASA/NASADEM_HGT/001 over the 63.5 km Badong-Zigui-Sandouping Three Gorges Reservoir corridor (March 2017 - December 2023) and the Muyubao, Chuwangjing, Tanjiahe, and Kaziwan bank slopes. Because COPERNICUS/S1_GRD stores Ground Range Detected amplitude (dB) without SLC interferometric phase, millimeter-per-year InSAR deformation velocities cannot be fabricated from GRD intensity; we therefore quantified observable reservoir water-level cycling (winter Nov-Jan impoundment vs summer Jun-Aug drawdown NDWI intersected with pre-dam NASADEM bathymetry/topography, yielding a 27.63 m p10-p90 water-level cycle over a 9.071 km^2 hydro-fluctuation zone) alongside slope steepness, optical disturbance, and C-band SAR VV linear drift and seasonal modulation at all four landslides, paired with an explicit sensor-physics calibration note.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3719.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3719.py"
+    }
+  ]
+}

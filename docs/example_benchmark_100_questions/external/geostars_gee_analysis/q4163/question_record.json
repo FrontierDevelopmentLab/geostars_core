@@ -1,0 +1,199 @@
+{
+  "question_id": "q4163",
+  "question": "Around Antarctica south of 55\u00b0S between 18 March and 3 July 2017, how did frazil sea ice contrast with open water, and how did wave conditions evolve southward across the marginal ice zone on 10 June 2017?",
+  "code": "\"\"\"Antarctic frazil/marginal sea ice contrast (18 Mar - 3 Jul 2017) and southward MIZ wave evolution (10 Jun 2017).\"\"\"\n\nimport math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    frazil_sic_min: float = 0.01,\n    frazil_sic_max: float = 0.30,\n    freezing_skin_k: float = 273.15,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify frazil/marginal sea-ice vs open-water contrasts and 10 June 2017 southward MIZ wave evolution.\"\"\"\n    # Planar circumpolar Southern Ocean bounding box south of 55S\n    aoi_south55 = ee.Geometry.Rectangle([-180.0, -78.0, 180.0, -55.0], \"EPSG:4326\", False)\n    # Atlantic-Indian Southern Ocean MIZ sector (King Haakon VII / Lazarev / Weddell East, 55S-67S) for S1 SAR & storm transect\n    aoi_s1_sector = ee.Geometry.Rectangle([-20.0, -67.0, 40.0, -55.0], \"EPSG:4326\", False)\n\n    era5_bands = [\n        \"sea_ice_cover\",\n        \"sea_surface_temperature\",\n        \"skin_temperature\",\n        \"temperature_2m\",\n        \"u_component_of_wind_10m\",\n        \"v_component_of_wind_10m\",\n        \"mean_surface_sensible_heat_flux\",\n        \"mean_surface_latent_heat_flux\",\n        \"significant_height_of_combined_wind_waves_and_swell\",\n        \"significant_height_of_wind_waves\",\n        \"significant_height_of_total_swell\",\n        \"mean_wave_period\",\n        \"peak_wave_period\",\n        \"wave_spectral_directional_width\",\n    ]\n\n    # 1. Autumn-winter ice advance period: 18 March to 3 July 2017 (inclusive -> end 2017-07-04)\n    # Sample daily 12:00 UTC synoptic fields across the 108-day campaign window\n    era5_period = (\n        ee.ImageCollection(\"ECMWF/ERA5/HOURLY\")\n        .filterDate(\"2017-03-18\", \"2017-07-04\")\n        .filter(ee.Filter.calendarRange(12, 12, \"hour\"))\n        .select(era5_bands)\n    )\n    if era5_period.size().getInfo() == 0:\n        raise ValueError(\"Empty ERA5 Hourly collection for 2017-03-18 to 2017-07-04\")\n\n    def prep_synoptic(img: ee.Image) -> ee.Image:\n        ocean_mask = img.select(\"sea_surface_temperature\").mask()\n        sic = img.select(\"sea_ice_cover\")\n        skin_c = img.select(\"skin_temperature\").subtract(273.15).rename(\"skin_c\")\n        t2m_c = img.select(\"temperature_2m\").subtract(273.15).rename(\"t2m_c\")\n        sst_c = img.select(\"sea_surface_temperature\").subtract(273.15).rename(\"sst_c\")\n        wspd = img.select(\"u_component_of_wind_10m\").hypot(\n            img.select(\"v_component_of_wind_10m\")\n        ).rename(\"wspd_10m\")\n        # ECMWF downward fluxes are positive; negate so positive = upward ocean-to-air turbulent heat loss (W/m^2)\n        upward_turb_flux = (\n            img.select(\"mean_surface_sensible_heat_flux\")\n            .add(img.select(\"mean_surface_latent_heat_flux\"))\n            .multiply(-1.0)\n            .rename(\"upward_turb_flux\")\n        )\n        swh = img.select(\"significant_height_of_combined_wind_waves_and_swell\").rename(\"swh\")\n        mwp = img.select(\"mean_wave_period\").rename(\"mwp\")\n\n        open_mask = ocean_mask.And(sic.lt(frazil_sic_min))\n        frazil_mask = (\n            ocean_mask.And(sic.gte(frazil_sic_min))\n            .And(sic.lte(frazil_sic_max))\n            .And(img.select(\"skin_temperature\").lte(freezing_skin_k))\n        )\n        pack_mask = ocean_mask.And(sic.gt(0.80))\n\n        base = ee.Image.cat([skin_c, t2m_c, sst_c, wspd, upward_turb_flux, swh, mwp])\n        open_img = base.updateMask(open_mask).regexpRename(\"^(.*)$\", \"ow_$1\")\n        frazil_img = base.updateMask(frazil_mask).regexpRename(\"^(.*)$\", \"fz_$1\")\n        pack_skin = skin_c.updateMask(pack_mask).rename(\"pk_skin_c\")\n        pack_flux = upward_turb_flux.updateMask(pack_mask).rename(\"pk_upward_turb_flux\")\n        return ee.Image.cat([open_img, frazil_img, pack_skin, pack_flux])\n\n    period_mean = era5_period.map(prep_synoptic).mean()\n    period_stats = period_mean.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=aoi_south55,\n        scale=27830,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if period_stats.get(\"ow_skin_c\") is None or period_stats.get(\"fz_skin_c\") is None:\n        raise ValueError(f\"Missing open-water or frazil-regime stats: {period_stats}\")\n\n    # 2. Sentinel-1 C-band EW HH SAR contrast (18 March - 3 July 2017) paired with June-mean SIC regimes\n    s1_col = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi_s1_sector)\n        .filterDate(\"2017-03-18\", \"2017-07-04\")\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"HH\"))\n        .select([\"HH\", \"angle\"])\n    )\n    s1_count = s1_col.size().getInfo()\n    if s1_count == 0:\n        raise ValueError(\"No Sentinel-1 HH scenes found in Southern Ocean MIZ sector\")\n\n    # Mask extreme near/far range incidence edge artifacts\n    def clean_s1(img: ee.Image) -> ee.Image:\n        ang = img.select(\"angle\")\n        return img.select(\"HH\").updateMask(ang.gt(20.0).And(ang.lt(46.0)))\n\n    s1_mean_hh = s1_col.map(clean_s1).mean()\n    sic_period_mean = era5_period.select(\"sea_ice_cover\").mean()\n    ocean_period_mask = era5_period.select(\"sea_surface_temperature\").mean().mask()\n\n    s1_ow_mask = ocean_period_mask.And(sic_period_mean.lt(frazil_sic_min))\n    s1_fz_mask = ocean_period_mask.And(sic_period_mean.gte(frazil_sic_min)).And(\n        sic_period_mean.lte(frazil_sic_max)\n    )\n    s1_contrast_img = ee.Image.cat(\n        [\n            s1_mean_hh.updateMask(s1_ow_mask).rename(\"s1_hh_ow\"),\n            s1_mean_hh.updateMask(s1_fz_mask).rename(\"s1_hh_fz\"),\n        ]\n    )\n    s1_stats = s1_contrast_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=aoi_s1_sector,\n        scale=1000,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n    if s1_stats.get(\"s1_hh_ow\") is None or s1_stats.get(\"s1_hh_fz\") is None:\n        raise ValueError(f\"Missing S1 HH backscatter stats: {s1_stats}\")\n\n    # 3. 10 June 2017 (full 24-hour UTC composite): Southward wave evolution across the Antarctic MIZ\n    era5_jun10 = (\n        ee.ImageCollection(\"ECMWF/ERA5/HOURLY\")\n        .filterDate(\"2017-06-10\", \"2017-06-11\")\n        .select(era5_bands)\n    )\n    if era5_jun10.size().getInfo() == 0:\n        raise ValueError(\"Empty ERA5 Hourly collection on 2017-06-10\")\n\n    jun10_mean = era5_jun10.mean()\n    jun10_ocean = jun10_mean.select(\"sea_surface_temperature\").mask()\n    jun10_sic = jun10_mean.select(\"sea_ice_cover\").updateMask(jun10_ocean)\n    jun10_swh = jun10_mean.select(\"significant_height_of_combined_wind_waves_and_swell\")\n    jun10_ww = jun10_mean.select(\"significant_height_of_wind_waves\")\n    jun10_sw = jun10_mean.select(\"significant_height_of_total_swell\")\n    jun10_mwp = jun10_mean.select(\"mean_wave_period\")\n    jun10_pwp = jun10_mean.select(\"peak_wave_period\")\n    jun10_spr_deg = jun10_mean.select(\"wave_spectral_directional_width\").multiply(180.0 / math.pi)\n    # Swell energy dominance fraction = H_swell^2 / H_total^2\n    jun10_swell_frac = jun10_sw.pow(2).divide(jun10_swh.pow(2)).rename(\"swell_energy_frac\")\n\n    wave_stack = ee.Image.cat(\n        [\n            jun10_sic.rename(\"sic\"),\n            jun10_swh.rename(\"swh\"),\n            jun10_ww.rename(\"swh_wind\"),\n            jun10_sw.rename(\"swh_swell\"),\n            jun10_mwp.rename(\"mwp\"),\n            jun10_pwp.rename(\"pwp\"),\n            jun10_spr_deg.rename(\"dir_spread_deg\"),\n            jun10_swell_frac,\n        ]\n    )\n\n    # Meridional bands from open Southern Ocean (55-58S) southward across the ice edge & MIZ (58-61S, 61-64S, 64-67S)\n    lat_bands = [\n        (\"55_58s\", -58.0, -55.0),\n        (\"58_61s\", -61.0, -58.0),\n        (\"61_64s\", -64.0, -61.0),\n        (\"64_67s\", -67.0, -64.0),\n    ]\n    meridional_stats = {}\n    for label, lat_s, lat_n in lat_bands:\n        band_geom = ee.Geometry.Rectangle([-180.0, lat_s, 180.0, lat_n], \"EPSG:4326\", False)\n        st = wave_stack.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=band_geom,\n            scale=27830,\n            maxPixels=1e10,\n            bestEffort=True,\n        ).getInfo()\n        meridional_stats[label] = st\n\n    # Also compare ice-edge open ocean (59-64S, SIC < 0.01) vs resolved outer MIZ (0.01 <= SIC <= 0.30) on 10 June 2017\n    miz_belt_geom = ee.Geometry.Rectangle([-180.0, -66.0, 180.0, -58.0], \"EPSG:4326\", False)\n    jun10_edge_ow = wave_stack.updateMask(jun10_sic.lt(0.01)).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=miz_belt_geom,\n        scale=27830,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n    jun10_outer_miz = wave_stack.updateMask(\n        jun10_sic.gte(0.01).And(jun10_sic.lte(0.30))\n    ).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=miz_belt_geom,\n        scale=27830,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if jun10_edge_ow.get(\"swh\") is None or jun10_outer_miz.get(\"swh\") is None:\n        raise ValueError(\"Missing 10 June 2017 ice-edge or outer-MIZ wave statistics\")\n\n    # Derived contrasts\n    skin_diff_c = period_stats[\"fz_skin_c\"] - period_stats[\"ow_skin_c\"]\n    t2m_diff_c = period_stats[\"fz_t2m_c\"] - period_stats[\"ow_t2m_c\"]\n    flux_diff_wm2 = period_stats[\"fz_upward_turb_flux\"] - period_stats[\"ow_upward_turb_flux\"]\n    swh_diff_period_m = period_stats[\"fz_swh\"] - period_stats[\"ow_swh\"]\n    s1_hh_diff_db = s1_stats[\"s1_hh_fz\"] - s1_stats[\"s1_hh_ow\"]\n\n    swh_55_58 = meridional_stats[\"55_58s\"][\"swh\"]\n    swh_64_67 = meridional_stats[\"64_67s\"][\"swh\"]\n    swh_atten_pct_55_to_67 = ((swh_64_67 - swh_55_58) / swh_55_58) * 100.0\n    mwp_shift_55_to_67 = meridional_stats[\"64_67s\"][\"mwp\"] - meridional_stats[\"55_58s\"][\"mwp\"]\n\n    jun10_miz_swh_atten_pct = (\n        (jun10_outer_miz[\"swh\"] - jun10_edge_ow[\"swh\"]) / jun10_edge_ow[\"swh\"]\n    ) * 100.0\n    jun10_miz_mwp_shift_s = jun10_outer_miz[\"mwp\"] - jun10_edge_ow[\"mwp\"]\n\n    outputs = [\n        (\"open_water_skin_temp_mar18_jul03_2017\", round(period_stats[\"ow_skin_c\"], 3), \"degC\"),\n        (\"frazil_miz_skin_temp_mar18_jul03_2017\", round(period_stats[\"fz_skin_c\"], 3), \"degC\"),\n        (\"frazil_minus_open_water_skin_temp\", round(skin_diff_c, 3), \"degC\"),\n        (\"open_water_air_temp_2m_mar18_jul03_2017\", round(period_stats[\"ow_t2m_c\"], 3), \"degC\"),\n        (\"frazil_miz_air_temp_2m_mar18_jul03_2017\", round(period_stats[\"fz_t2m_c\"], 3), \"degC\"),\n        (\"frazil_minus_open_water_air_temp_2m\", round(t2m_diff_c, 3), \"degC\"),\n        (\"open_water_upward_turbulent_heat_flux\", round(period_stats[\"ow_upward_turb_flux\"], 2), \"W/m^2\"),\n        (\"frazil_miz_upward_turbulent_heat_flux\", round(period_stats[\"fz_upward_turb_flux\"], 2), \"W/m^2\"),\n        (\"pack_ice_upward_turbulent_heat_flux\", round(period_stats[\"pk_upward_turb_flux\"], 2), \"W/m^2\"),\n        (\"frazil_minus_open_water_turbulent_heat_flux\", round(flux_diff_wm2, 2), \"W/m^2\"),\n        (\"open_water_swh_mar18_jul03_2017\", round(period_stats[\"ow_swh\"], 3), \"m\"),\n        (\"frazil_miz_swh_mar18_jul03_2017\", round(period_stats[\"fz_swh\"], 3), \"m\"),\n        (\"frazil_minus_open_water_swh_mar18_jul03_2017\", round(swh_diff_period_m, 3), \"m\"),\n        (\"s1_sar_hh_open_water_mar18_jul03_2017\", round(s1_stats[\"s1_hh_ow\"], 3), \"dB\"),\n        (\"s1_sar_hh_frazil_miz_mar18_jul03_2017\", round(s1_stats[\"s1_hh_fz\"], 3), \"dB\"),\n        (\"s1_sar_hh_frazil_minus_open_water\", round(s1_hh_diff_db, 3), \"dB\"),\n        (\"jun10_2017_swh_55_to_58s\", round(meridional_stats[\"55_58s\"][\"swh\"], 3), \"m\"),\n        (\"jun10_2017_swh_58_to_61s\", round(meridional_stats[\"58_61s\"][\"swh\"], 3), \"m\"),\n        (\"jun10_2017_swh_61_to_64s\", round(meridional_stats[\"61_64s\"][\"swh\"], 3), \"m\"),\n        (\"jun10_2017_swh_64_to_67s\", round(meridional_stats[\"64_67s\"][\"swh\"], 3), \"m\"),\n        (\"jun10_2017_swh_southward_change_55_to_67s\", round(swh_atten_pct_55_to_67, 2), \"percentage\"),\n        (\"jun10_2017_mean_wave_period_55_to_58s\", round(meridional_stats[\"55_58s\"][\"mwp\"], 3), \"s\"),\n        (\"jun10_2017_mean_wave_period_64_to_67s\", round(meridional_stats[\"64_67s\"][\"mwp\"], 3), \"s\"),\n        (\"jun10_2017_mean_wave_period_southward_shift\", round(mwp_shift_55_to_67, 3), \"s\"),\n        (\"jun10_2017_swell_energy_fraction_55_to_58s\", round(meridional_stats[\"55_58s\"][\"swell_energy_frac\"], 4), \"dimensionless\"),\n        (\"jun10_2017_swell_energy_fraction_64_to_67s\", round(meridional_stats[\"64_67s\"][\"swell_energy_frac\"], 4), \"dimensionless\"),\n        (\"jun10_2017_directional_spread_55_to_58s\", round(meridional_stats[\"55_58s\"][\"dir_spread_deg\"], 2), \"deg\"),\n        (\"jun10_2017_directional_spread_64_to_67s\", round(meridional_stats[\"64_67s\"][\"dir_spread_deg\"], 2), \"deg\"),\n        (\"jun10_2017_ice_edge_open_water_swh\", round(jun10_edge_ow[\"swh\"], 3), \"m\"),\n        (\"jun10_2017_outer_miz_swh\", round(jun10_outer_miz[\"swh\"], 3), \"m\"),\n        (\"jun10_2017_outer_miz_vs_open_water_swh_change\", round(jun10_miz_swh_atten_pct, 2), \"percentage\"),\n        (\"jun10_2017_outer_miz_vs_open_water_period_shift\", round(jun10_miz_mwp_shift_s, 3), \"s\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in outputs:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(10.0, -61.0, 3)\n    m.addLayer(\n        jun10_sic,\n        {\"min\": 0.0, \"max\": 1.0, \"palette\": [\"081d58\", \"225ea8\", \"41b6c4\", \"c7e9b4\", \"ffffd9\"]},\n        \"ERA5 Sea Ice Cover (10 June 2017)\",\n    )\n    m.addLayer(\n        jun10_swh,\n        {\"min\": 0.5, \"max\": 7.0, \"palette\": [\"2c7bb6\", \"abd9e9\", \"ffffbf\", \"fdae61\", \"d7191c\"]},\n        \"ERA5 Significant Wave Height m (10 June 2017)\",\n    )\n    m.addLayer(\n        s1_mean_hh,\n        {\"min\": -25.0, \"max\": -5.0, \"palette\": [\"000000\", \"555555\", \"aaaaaa\", \"ffffff\"]},\n        \"Sentinel-1 Mean HH Backscatter dB (Mar-Jul 2017)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4163/q4163.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load ERA5 Hourly Coupled Atmosphere-Wave-Ice Reanalysis (ECMWF/ERA5/HOURLY) South of 55S\"]\n    N2[\"Load Sentinel-1 C-Band SAR Backscatter Imagery (COPERNICUS/S1_GRD) Over Southern Ocean MIZ\"]\n    N3[\"Subset Autumn-Winter Advance Period (18 March to 3 July 2017) and 10 June 2017 Daily Event\"]\n    N4[\"Classify Ocean Pixels Into Open Water (SIC < 0.01) and Low-Concentration Frazil-MIZ Regime (0.01 <= SIC <= 0.30)\"]\n    N5[\"Compute Thermal, Turbulent Heat Flux, Wind, Wave, and SAR HH Backscatter Contrasts Between Frazil-MIZ and Open Water\"]\n    N6[\"Compute Meridional Wave Attenuation, Period Lengthening, Swell Fraction, and Directional Spread Southward Across Latitude and MIZ Zones on 10 June 2017\"]\n\n    N1 --> N3\n    N2 --> N4\n    N3 --> N4\n    N3 --> N6\n    N4 --> N5\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "ECMWF/ERA5/HOURLY",
+    "COPERNICUS/S1_GRD"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>open_water_skin_temp_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>0.756</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_miz_skin_temp_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-2.589</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_minus_open_water_skin_temp</VARIABLE_NAME>\n  <VALUE>-3.345</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_water_air_temp_2m_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-0.587</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_miz_air_temp_2m_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-6.331</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_minus_open_water_air_temp_2m</VARIABLE_NAME>\n  <VALUE>-5.744</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_water_upward_turbulent_heat_flux</VARIABLE_NAME>\n  <VALUE>63.87</VALUE>\n  <UNITS>W/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_miz_upward_turbulent_heat_flux</VARIABLE_NAME>\n  <VALUE>124.59</VALUE>\n  <UNITS>W/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pack_ice_upward_turbulent_heat_flux</VARIABLE_NAME>\n  <VALUE>14.67</VALUE>\n  <UNITS>W/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_minus_open_water_turbulent_heat_flux</VARIABLE_NAME>\n  <VALUE>60.73</VALUE>\n  <UNITS>W/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_water_swh_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>3.595</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_miz_swh_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>2.568</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>frazil_minus_open_water_swh_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-1.027</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_sar_hh_open_water_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-16.276</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_sar_hh_frazil_miz_mar18_jul03_2017</VARIABLE_NAME>\n  <VALUE>-15.247</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_sar_hh_frazil_minus_open_water</VARIABLE_NAME>\n  <VALUE>1.029</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swh_55_to_58s</VARIABLE_NAME>\n  <VALUE>5.025</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swh_58_to_61s</VARIABLE_NAME>\n  <VALUE>4.55</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swh_61_to_64s</VARIABLE_NAME>\n  <VALUE>4.156</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swh_64_to_67s</VARIABLE_NAME>\n  <VALUE>3.664</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swh_southward_change_55_to_67s</VARIABLE_NAME>\n  <VALUE>-27.09</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_mean_wave_period_55_to_58s</VARIABLE_NAME>\n  <VALUE>10.325</VALUE>\n  <UNITS>s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_mean_wave_period_64_to_67s</VARIABLE_NAME>\n  <VALUE>9.546</VALUE>\n  <UNITS>s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_mean_wave_period_southward_shift</VARIABLE_NAME>\n  <VALUE>-0.779</VALUE>\n  <UNITS>s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swell_energy_fraction_55_to_58s</VARIABLE_NAME>\n  <VALUE>0.55</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_swell_energy_fraction_64_to_67s</VARIABLE_NAME>\n  <VALUE>0.7273</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_directional_spread_55_to_58s</VARIABLE_NAME>\n  <VALUE>39.14</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_directional_spread_64_to_67s</VARIABLE_NAME>\n  <VALUE>41.37</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_ice_edge_open_water_swh</VARIABLE_NAME>\n  <VALUE>4.415</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_outer_miz_swh</VARIABLE_NAME>\n  <VALUE>3.153</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_outer_miz_vs_open_water_swh_change</VARIABLE_NAME>\n  <VALUE>-28.57</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jun10_2017_outer_miz_vs_open_water_period_shift</VARIABLE_NAME>\n  <VALUE>-0.963</VALUE>\n  <UNITS>s</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE Satellite/Reanalysis Observables vs. In-Situ Campaign Data): The <RESULT> metrics above are computed directly in Google Earth Engine over the Southern Ocean south of 55\u00b0S for 18 March\u20133 July 2017 and 10 June 2017 using ECMWF/ERA5/HOURLY (27.8 km coupled atmosphere\u2013wave\u2013sea-ice reanalysis) and COPERNICUS/S1_GRD (Sentinel-1 EW C-band HH SAR backscatter over 20\u00b0W\u201340\u00b0E, 55\u00b0\u201367\u00b0S). In ERA5, the unconsolidated low-concentration frazil/new-ice marginal ice zone (0.01 <= SIC <= 0.30, sub-freezing skin) contrasts sharply with open water (SIC < 0.01) via colder skin (-2.589 vs. +0.756 \u00b0C; -3.345 \u00b0C difference) and 2 m air temperatures (-6.331 vs. -0.587 \u00b0C), nearly doubled upward turbulent heat loss (124.59 vs. 63.87 W/m^2, compared with 14.67 W/m^2 over consolidated pack ice SIC > 0.80), reduced mean significant wave height (2.568 vs. 3.595 m), and +1.029 dB mean Sentinel-1 HH backscatter contrast (-15.247 vs. -16.276 dB) across mixed frazil/pancake MIZ conditions. On 10 June 2017, significant wave height attenuates southward across 55\u00b0\u201367\u00b0S from 5.025 m (55\u00b0\u201358\u00b0S) to 3.664 m (64\u00b0\u201367\u00b0S; -27.09%), and by -28.57% from ice-edge open water (4.415 m) into the ERA5-resolved outer MIZ (3.153 m), while swell energy dominance (H_swell^2 / H_s^2) increases southward from 0.5500 to 0.7273 and directional spread shifts from 39.14\u00b0 to 41.37\u00b0. Fine-scale crystal-level frazil/grease-ice optical/radiometric or salinity contrasts and deep in-ice buoy spectral wave attenuation beyond ERA5 WAMs SIC > 0.30 wave mask (such as in-situ drifting wave-buoy and shipboard observations from the 2017 Antarctic winter campaign) are not archived in public GEE datasets and require non-GEE field/paper measurements.",
+  "results": [
+    {
+      "variable_name": "open_water_skin_temp_mar18_jul03_2017",
+      "value": 0.756,
+      "units": "degC"
+    },
+    {
+      "variable_name": "frazil_miz_skin_temp_mar18_jul03_2017",
+      "value": -2.589,
+      "units": "degC"
+    },
+    {
+      "variable_name": "frazil_minus_open_water_skin_temp",
+      "value": -3.345,
+      "units": "degC"
+    },
+    {
+      "variable_name": "open_water_air_temp_2m_mar18_jul03_2017",
+      "value": -0.587,
+      "units": "degC"
+    },
+    {
+      "variable_name": "frazil_miz_air_temp_2m_mar18_jul03_2017",
+      "value": -6.331,
+      "units": "degC"
+    },
+    {
+      "variable_name": "frazil_minus_open_water_air_temp_2m",
+      "value": -5.744,
+      "units": "degC"
+    },
+    {
+      "variable_name": "open_water_upward_turbulent_heat_flux",
+      "value": 63.87,
+      "units": "W/m^2"
+    },
+    {
+      "variable_name": "frazil_miz_upward_turbulent_heat_flux",
+      "value": 124.59,
+      "units": "W/m^2"
+    },
+    {
+      "variable_name": "pack_ice_upward_turbulent_heat_flux",
+      "value": 14.67,
+      "units": "W/m^2"
+    },
+    {
+      "variable_name": "frazil_minus_open_water_turbulent_heat_flux",
+      "value": 60.73,
+      "units": "W/m^2"
+    },
+    {
+      "variable_name": "open_water_swh_mar18_jul03_2017",
+      "value": 3.595,
+      "units": "m"
+    },
+    {
+      "variable_name": "frazil_miz_swh_mar18_jul03_2017",
+      "value": 2.568,
+      "units": "m"
+    },
+    {
+      "variable_name": "frazil_minus_open_water_swh_mar18_jul03_2017",
+      "value": -1.027,
+      "units": "m"
+    },
+    {
+      "variable_name": "s1_sar_hh_open_water_mar18_jul03_2017",
+      "value": -16.276,
+      "units": "dB"
+    },
+    {
+      "variable_name": "s1_sar_hh_frazil_miz_mar18_jul03_2017",
+      "value": -15.247,
+      "units": "dB"
+    },
+    {
+      "variable_name": "s1_sar_hh_frazil_minus_open_water",
+      "value": 1.029,
+      "units": "dB"
+    },
+    {
+      "variable_name": "jun10_2017_swh_55_to_58s",
+      "value": 5.025,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_swh_58_to_61s",
+      "value": 4.55,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_swh_61_to_64s",
+      "value": 4.156,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_swh_64_to_67s",
+      "value": 3.664,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_swh_southward_change_55_to_67s",
+      "value": -27.09,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "jun10_2017_mean_wave_period_55_to_58s",
+      "value": 10.325,
+      "units": "s"
+    },
+    {
+      "variable_name": "jun10_2017_mean_wave_period_64_to_67s",
+      "value": 9.546,
+      "units": "s"
+    },
+    {
+      "variable_name": "jun10_2017_mean_wave_period_southward_shift",
+      "value": -0.779,
+      "units": "s"
+    },
+    {
+      "variable_name": "jun10_2017_swell_energy_fraction_55_to_58s",
+      "value": 0.55,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "jun10_2017_swell_energy_fraction_64_to_67s",
+      "value": 0.7273,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "jun10_2017_directional_spread_55_to_58s",
+      "value": 39.14,
+      "units": "deg"
+    },
+    {
+      "variable_name": "jun10_2017_directional_spread_64_to_67s",
+      "value": 41.37,
+      "units": "deg"
+    },
+    {
+      "variable_name": "jun10_2017_ice_edge_open_water_swh",
+      "value": 4.415,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_outer_miz_swh",
+      "value": 3.153,
+      "units": "m"
+    },
+    {
+      "variable_name": "jun10_2017_outer_miz_vs_open_water_swh_change",
+      "value": -28.57,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "jun10_2017_outer_miz_vs_open_water_period_shift",
+      "value": -0.963,
+      "units": "s"
+    }
+  ],
+  "latency_s": 218.05,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 62.57,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded ECMWF/ERA5/HOURLY (coupled atmosphere, ocean wave WAM, and sea-ice cover bands) and COPERNICUS/S1_GRD (C-band EW HH SAR) south of 55S for 2017-03-18..2017-07-03 and 2017-06-10. Used planar EPSG:4326 bounding geometries to avoid polar great-circle distortion, separated ocean open water (SIC < 0.01) from sub-freezing low-concentration frazil/new-ice MIZ (0.01 <= SIC <= 0.30) and consolidated pack ice (SIC > 0.80), masked S1 incidence extremes (20-46 deg), and evaluated meridional wave evolution on 10 June 2017 across 55-67S latitude bands and outer-MIZ zones, pairing GEE observables with a calibrated scope note on ERA5 WAM SIC > 0.30 masking vs. in-situ buoy/cruise measurements.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4163.py"
+    }
+  ]
+}

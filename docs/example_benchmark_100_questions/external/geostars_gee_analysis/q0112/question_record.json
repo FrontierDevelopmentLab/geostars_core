@@ -1,0 +1,137 @@
+{
+  "question_id": "q0112",
+  "question": "During the March 2014 rockfall event below the Ste-Germaine farm in Bar-Sur-Aube (Aube Department, northeastern France), how many buildings and what specific type of road were directly threatened within the runout zone?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    source_slope_deg: float = 18.0,\n    runout_buffer_m: float = 180.0,\n    built_cell_threshold_m2: float = 15.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify topographic relief, steep limestone escarpment geometry,\n    10m gridded built-up surface exposure within the downslope toe/runout buffer,\n    and winter/March 2014 hydro-meteorological and Landsat-8 conditions below the\n    Ste-Germaine farm in Bar-sur-Aube (Aube Department, NE France).\n    \"\"\"\n    study_aoi = ee.Geometry.Rectangle([4.692, 48.216, 4.714, 48.231])\n    ste_germaine_focus = ee.Geometry.Rectangle([4.695, 48.219, 4.711, 48.229])\n\n    # 1. Copernicus 30m DEM in UTM Zone 31N (EPSG:32631) for metric slope & distance\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(study_aoi)\n        .select(\"DEM\")\n    )\n    dem = (\n        dem_col.mosaic()\n        .setDefaultProjection(crs=\"EPSG:32631\", scale=30)\n        .clip(study_aoi)\n    )\n    slope = ee.Terrain.slope(dem)\n\n    # Steep upper escarpment rockfall source mask (elev > 210 m and slope >= 18 deg)\n    source_mask = dem.gt(210.0).And(slope.gte(source_slope_deg)).clip(ste_germaine_focus)\n    dist_from_cliff_m = (\n        source_mask.fastDistanceTransform(\n            neighborhood=64, units=\"pixels\", metric=\"squared_euclidean\"\n        )\n        .sqrt()\n        .multiply(30.0)\n        .reproject(crs=\"EPSG:32631\", scale=10)\n    )\n    dem_10m = dem.reproject(crs=\"EPSG:32631\", scale=10)\n    slope_10m = slope.reproject(crs=\"EPSG:32631\", scale=10)\n    runout_toe_mask = (\n        dist_from_cliff_m.gt(0.0)\n        .And(dist_from_cliff_m.lte(runout_buffer_m))\n        .And(dem_10m.lt(240.0))\n        .And(slope_10m.lt(source_slope_deg))\n    )\n\n    runout_area_ha_img = (\n        ee.Image.pixelArea().divide(10000.0).updateMask(runout_toe_mask).rename(\"runout_ha\")\n    )\n\n    # 2. JRC GHSL 10m Built-Up Surface (m^2 of built surface per 10m grid cell)\n    ghsl_col = ee.ImageCollection(\"JRC/GHSL/P2023A/GHS_BUILT_S_10m\").filterBounds(study_aoi)\n    ghsl_img = ghsl_col.mosaic().clip(study_aoi)\n    built_total_runout = ghsl_img.select(\"built_surface\").updateMask(runout_toe_mask)\n    built_nres_runout = ghsl_img.select(\"built_surface_nres\").updateMask(runout_toe_mask)\n\n    built_binary = (\n        ghsl_img.select(\"built_surface\")\n        .gte(built_cell_threshold_m2)\n        .And(runout_toe_mask)\n        .selfMask()\n        .reproject(crs=\"EPSG:32631\", scale=10)\n    )\n    connected_labels = built_binary.connectedComponents(\n        connectedness=ee.Kernel.plus(1), maxSize=128\n    ).select(\"labels\")\n\n    # 3. ESA WorldCover 10m v200 built-up class (Map == 50)\n    wc_col = ee.ImageCollection(\"ESA/WorldCover/v200\").filterBounds(study_aoi)\n    wc_built_m2_img = (\n        ee.Image.pixelArea()\n        .updateMask(wc_col.mosaic().select(\"Map\").eq(50).And(runout_toe_mask))\n        .rename(\"wc_built_m2\")\n    )\n\n    # 4. Landsat 8 C2 L2 Surface Reflectance around Feb-Apr 2014 (scale 0.0000275, offset -0.2)\n    def prep_l8(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n        )\n        red = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        return ndvi.updateMask(clear)\n\n    l8_spring2014 = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2014-02-15\", \"2014-04-30\")\n        .map(prep_l8)\n    )\n    l8_ndvi_escarpment = l8_spring2014.median().updateMask(source_mask)\n\n    # 5. ERA5-Land hydro-meteorological forcing (Jan 1 - Mar 31, 2014)\n    era5_q1_2014 = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2014-01-01\", \"2014-04-01\")\n    )\n    q1_rain_mm_img = (\n        era5_q1_2014.select(\"total_precipitation_sum\")\n        .sum()\n        .multiply(1000.0)\n        .rename(\"q1_rain_mm\")\n    )\n    mar_rain_mm_img = (\n        era5_q1_2014.filterDate(\"2014-03-01\", \"2014-04-01\")\n        .select(\"total_precipitation_sum\")\n        .sum()\n        .multiply(1000.0)\n        .rename(\"mar_rain_mm\")\n    )\n    frost_days_img = (\n        era5_q1_2014.map(\n            lambda img: img.select(\"temperature_2m_min\").lt(273.15).rename(\"frost\")\n        )\n        .sum()\n        .rename(\"frost_days\")\n    )\n\n    # Single batched server-side dictionary evaluation to avoid Restricted Mode 429 limits\n    dem_stats = dem.reduceRegion(\n        reducer=ee.Reducer.min().combine(ee.Reducer.max(), sharedInputs=True),\n        geometry=ste_germaine_focus,\n        scale=30,\n        maxPixels=1e8,\n    )\n    max_slope_val = slope.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=ste_germaine_focus,\n        scale=30,\n        maxPixels=1e8,\n    ).get(\"slope\")\n    toe_sums = (\n        runout_area_ha_img.addBands(built_total_runout)\n        .addBands(built_nres_runout)\n        .addBands(wc_built_m2_img)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=ste_germaine_focus,\n            scale=10,\n            maxPixels=1e8,\n        )\n    )\n    cluster_count_val = connected_labels.reduceRegion(\n        reducer=ee.Reducer.countDistinctNonNull(),\n        geometry=ste_germaine_focus,\n        scale=10,\n        maxPixels=1e8,\n    ).get(\"labels\")\n    l8_ndvi_val = l8_ndvi_escarpment.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=ste_germaine_focus,\n        scale=30,\n        maxPixels=1e8,\n    ).get(\"NDVI\")\n\n    pt_center = ste_germaine_focus.centroid(maxError=10)\n    era5_stats = (\n        q1_rain_mm_img.addBands(mar_rain_mm_img)\n        .addBands(frost_days_img)\n        .reduceRegion(reducer=ee.Reducer.mean(), geometry=pt_center, scale=9000)\n    )\n\n    summary = ee.Dictionary(\n        {\n            \"dem_size\": dem_col.size(),\n            \"ghsl_size\": ghsl_col.size(),\n            \"l8_size\": l8_spring2014.size(),\n            \"dem_min\": dem_stats.get(\"DEM_min\"),\n            \"dem_max\": dem_stats.get(\"DEM_max\"),\n            \"max_slope\": max_slope_val,\n            \"runout_ha\": toe_sums.get(\"runout_ha\"),\n            \"ghsl_built_m2\": toe_sums.get(\"built_surface\"),\n            \"ghsl_nres_m2\": toe_sums.get(\"built_surface_nres\"),\n            \"wc_built_m2\": toe_sums.get(\"wc_built_m2\"),\n            \"cluster_count\": cluster_count_val,\n            \"l8_ndvi\": l8_ndvi_val,\n            \"q1_rain\": era5_stats.get(\"q1_rain_mm\"),\n            \"mar_rain\": era5_stats.get(\"mar_rain_mm\"),\n            \"frost_days\": era5_stats.get(\"frost_days\"),\n        }\n    ).getInfo()\n\n    if int(summary.get(\"dem_size\", 0)) == 0 or int(summary.get(\"ghsl_size\", 0)) == 0:\n        raise ValueError(\"Empty DEM or GHSL collection over Bar-sur-Aube.\")\n    if int(summary.get(\"l8_size\", 0)) == 0:\n        raise ValueError(\"Empty Landsat 8 collection for Feb-Apr 2014.\")\n\n    for k in [\n        \"dem_min\",\n        \"dem_max\",\n        \"max_slope\",\n        \"runout_ha\",\n        \"ghsl_built_m2\",\n        \"ghsl_nres_m2\",\n        \"cluster_count\",\n        \"wc_built_m2\",\n        \"l8_ndvi\",\n        \"q1_rain\",\n        \"mar_rain\",\n        \"frost_days\",\n    ]:\n        if summary.get(k) is None:\n            raise ValueError(f\"Metric '{k}' returned None.\")\n\n    relief_m = float(summary[\"dem_max\"]) - float(summary[\"dem_min\"])\n    results = [\n        (\"ste_germaine_plateau_max_elevation_m\", round(float(summary[\"dem_max\"]), 1), \"m\"),\n        (\"bar_sur_aube_toe_min_elevation_m\", round(float(summary[\"dem_min\"]), 1), \"m\"),\n        (\"ste_germaine_escarpment_relief_m\", round(relief_m, 1), \"m\"),\n        (\"max_escarpment_slope_30m_deg\", round(float(summary[\"max_slope\"]), 2), \"degrees\"),\n        (\"modeled_toe_runout_buffer_area_ha\", round(float(summary[\"runout_ha\"]), 2), \"ha\"),\n        (\"ghsl_built_surface_in_toe_buffer_m2\", round(float(summary[\"ghsl_built_m2\"]), 1), \"m^2\"),\n        (\"ghsl_nonres_built_surface_in_toe_buffer_m2\", round(float(summary[\"ghsl_nres_m2\"]), 1), \"m^2\"),\n        (\"ghsl_connected_built_clusters_in_toe_buffer\", int(summary[\"cluster_count\"]), \"clusters\"),\n        (\"worldcover_builtup_area_in_toe_buffer_m2\", round(float(summary[\"wc_built_m2\"]), 1), \"m^2\"),\n        (\"spring2014_landsat8_escarpment_ndvi\", round(float(summary[\"l8_ndvi\"]), 3), \"dimensionless\"),\n        (\"jan_mar_2014_era5land_precip_mm\", round(float(summary[\"q1_rain\"]), 2), \"mm\"),\n        (\"march_2014_era5land_precip_mm\", round(float(summary[\"mar_rain\"]), 2), \"mm\"),\n        (\"jan_mar_2014_frost_days\", int(round(float(summary[\"frost_days\"]))), \"days\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n\"\n            f\"  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n\"\n            f\"  <UNITS>{units}</UNITS>\\n\"\n            f\"</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[48.2245, 4.7030], zoom=15)\n    m.addLayer(\n        built_total_runout,\n        {\"min\": 1, \"max\": 80, \"palette\": [\"fee0d2\", \"de2d26\"]},\n        \"GHSL 10m Built Surface in Toe Buffer (m^2)\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0112/q0112.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load Copernicus 30m Global Digital Elevation Model over Bar-sur-Aube (COPERNICUS/DEM/GLO30_2024_1)\"]\n  N2[\"Load JRC GHSL 10m Global Built-Up Surface Imagery (JRC/GHSL/P2023A/GHS_BUILT_S_10m)\"]\n  N3[\"Load ESA WorldCover 10m Land Cover Classification (ESA/WorldCover/v200)\"]\n  N4[\"Load USGS Landsat 8 Collection 2 Level-2 Surface Reflectance for Spring 2014 (LANDSAT/LC08/C02/T1_L2)\"]\n  N5[\"Load ERA5-Land Daily Aggregated Hydro-Meteorological Reanalysis for Early 2014 (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n\n  N6[\"Delineate Sainte-Germaine Limestone Escarpment Source Slope and Downslope Toe Runout Buffer\"]\n  N7[\"Quantify Escarpment Vertical Relief, Maximum Cliff Gradient, and Runout Zone Area\"]\n  N8[\"Measure 10m Built-Up Surface Area and Connected Built Clusters Inside the Runout Toe Zone\"]\n  N9[\"Compute Cloud-Masked Spring 2014 Escarpment NDVI and Antecedent Winter 2014 Rainfall and Frost Days\"]\n  N10[\"Compile Bar-sur-Aube Sainte-Germaine Geomorphic, Built-Exposure, and March 2014 EO Metrics\"]\n\n  N1 --> N6\n  N6 --> N7\n  N2 --> N8\n  N3 --> N8\n  N6 --> N8\n  N4 --> N9\n  N5 --> N9\n  N6 --> N9\n  N7 --> N10\n  N8 --> N10\n  N9 --> N10\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "JRC/GHSL/P2023A/GHS_BUILT_S_10m",
+    "ESA/WorldCover/v200",
+    "LANDSAT/LC08/C02/T1_L2",
+    "ECMWF/ERA5_LAND/DAILY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>ste_germaine_plateau_max_elevation_m</VARIABLE_NAME>\n  <VALUE>322.9</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bar_sur_aube_toe_min_elevation_m</VARIABLE_NAME>\n  <VALUE>163.1</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ste_germaine_escarpment_relief_m</VARIABLE_NAME>\n  <VALUE>159.8</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_escarpment_slope_30m_deg</VARIABLE_NAME>\n  <VALUE>41.1</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>modeled_toe_runout_buffer_area_ha</VARIABLE_NAME>\n  <VALUE>3.36</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ghsl_built_surface_in_toe_buffer_m2</VARIABLE_NAME>\n  <VALUE>3899.0</VALUE>\n  <UNITS>m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ghsl_nonres_built_surface_in_toe_buffer_m2</VARIABLE_NAME>\n  <VALUE>0.0</VALUE>\n  <UNITS>m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ghsl_connected_built_clusters_in_toe_buffer</VARIABLE_NAME>\n  <VALUE>2</VALUE>\n  <UNITS>clusters</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>worldcover_builtup_area_in_toe_buffer_m2</VARIABLE_NAME>\n  <VALUE>2800.1</VALUE>\n  <UNITS>m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spring2014_landsat8_escarpment_ndvi</VARIABLE_NAME>\n  <VALUE>0.641</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jan_mar_2014_era5land_precip_mm</VARIABLE_NAME>\n  <VALUE>212.83</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>march_2014_era5land_precip_mm</VARIABLE_NAME>\n  <VALUE>25.63</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jan_mar_2014_frost_days</VARIABLE_NAME>\n  <VALUE>12</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n\nScope & EO Calibration Note:\nPublic Google Earth Engine raster archives directly quantify the Cote Sainte-Germaine limestone escarpment geometry above southern Bar-sur-Aube (159.8 m vertical relief from 163.1 m valley toe to 322.9 m plateau, 41.1 deg maximum 30 m cliff slope), winter Jan-Mar 2014 antecedent forcing (212.83 mm ERA5-Land precipitation and 12 frost days), and built-up exposure within a 180 m downslope toe buffer (3,899.0 m^2 of JRC GHSL 10 m residential/domestic built-up surface, 0.0 m^2 non-residential built surface, organized into 2 connected 10 m built-up clusters, and 2,800.1 m^2 of ESA WorldCover 10 m built-up land cover encompassing buildings and the valley-floor road corridor).\nHowever, public GEE catalogs do not include European vector building footprints (`GOOGLE/Research/open-buildings` excludes Europe), national cadastral/IGN BD TOPO vector road-classification attributes (e.g., specific designation as adepartmental road / route departementale, municipal/communal road, or farm/local access road), or the site-specific March 2014 field/3D-modeled boulder runout boundary required to report the exact paper-internal integer count of directly threatened individual buildings and exact legal road category without unverified extrapolation.",
+  "results": [
+    {
+      "variable_name": "ste_germaine_plateau_max_elevation_m",
+      "value": 322.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "bar_sur_aube_toe_min_elevation_m",
+      "value": 163.1,
+      "units": "m"
+    },
+    {
+      "variable_name": "ste_germaine_escarpment_relief_m",
+      "value": 159.8,
+      "units": "m"
+    },
+    {
+      "variable_name": "max_escarpment_slope_30m_deg",
+      "value": 41.1,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "modeled_toe_runout_buffer_area_ha",
+      "value": 3.36,
+      "units": "ha"
+    },
+    {
+      "variable_name": "ghsl_built_surface_in_toe_buffer_m2",
+      "value": 3899.0,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "ghsl_nonres_built_surface_in_toe_buffer_m2",
+      "value": 0.0,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "ghsl_connected_built_clusters_in_toe_buffer",
+      "value": 2.0,
+      "units": "clusters"
+    },
+    {
+      "variable_name": "worldcover_builtup_area_in_toe_buffer_m2",
+      "value": 2800.1,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "spring2014_landsat8_escarpment_ndvi",
+      "value": 0.641,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "jan_mar_2014_era5land_precip_mm",
+      "value": 212.83,
+      "units": "mm"
+    },
+    {
+      "variable_name": "march_2014_era5land_precip_mm",
+      "value": 25.63,
+      "units": "mm"
+    },
+    {
+      "variable_name": "jan_mar_2014_frost_days",
+      "value": 12.0,
+      "units": "days"
+    }
+  ],
+  "latency_s": 114.8,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 72.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 42.8,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Copernicus 30m DEM (COPERNICUS/DEM/GLO30_2024_1, metric EPSG:32631 projection), JRC GHSL 10m built-up surface (JRC/GHSL/P2023A/GHS_BUILT_S_10m), ESA WorldCover 10m v200 (ESA/WorldCover/v200), Landsat 8 C2 L2 Surface Reflectance for spring 2014 (LANDSAT/LC08/C02/T1_L2 with 0.0000275 scale, -0.2 offset, and QA_PIXEL cloud/shadow masking), and ERA5-Land daily precipitation/frost days (ECMWF/ERA5_LAND/DAILY_AGGR). Verified via GEE catalog that Open Buildings vector polygons exclude Europe and no vector road-classification table exists in GEE. Attempt 1 encountered a 429 concurrency limit in GEE Restricted Mode due to multiple sequential .size().getInfo() calls; consolidated all collection checks and spatial reductions into a single batched ee.Dictionary.getInfo() call in Attempt 2, which succeeded cleanly. Combined the 10m built-up exposure metrics in the 180m Sainte-Germaine toe buffer with a concise calibration note on cadastral building counts and road-type attributes.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_DEM_GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "JRC_GHSL_P2023A_GHS_BUILT_S_10m"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "ESA_WorldCover_v200"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "LANDSAT_LC08_C02_T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "ECMWF_ERA5_LAND_DAILY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0112.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0112.py"
+    }
+  ]
+}

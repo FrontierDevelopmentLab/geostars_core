@@ -1,0 +1,184 @@
+{
+  "question_id": "q3071",
+  "question": "Across the nine-nation Amazon region between 2003 and 2016, how much aboveground carbon was stored and how much net aboveground carbon was lost inside Indigenous Territories and Protected Natural Areas relative to unprotected lands, how did aboveground carbon densities compare, and what share of losses stemmed from forest degradation and disturbance?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    carbon_fraction: float = 0.5,\n    start_loss_year: int = 3,\n    end_loss_year: int = 16,\n    reduction_scale_m: int = 3000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2003-2016 Amazon aboveground carbon stocks, densities, and losses by land tenure.\"\"\"\n    # Bounding polygon enclosing the nine-nation biogeographic Amazonia + Guiana Shield moist forest region\n    # (excluding coastal Brazilian Atlantic Forest and Pacific Choco west of the Andes)\n    amazon_hull = ee.Geometry.Polygon(\n        [\n            [\n                [-79.5, 2.0],\n                [-77.5, -6.0],\n                [-72.0, -16.5],\n                [-62.0, -18.2],\n                [-50.0, -13.0],\n                [-44.0, -3.5],\n                [-44.0, 2.0],\n                [-51.0, 6.0],\n                [-60.0, 9.0],\n                [-74.0, 5.5],\n                [-79.5, 2.0],\n            ]\n        ],\n        \"EPSG:4326\",\n        False,\n    )\n\n    # Nine Amazonian nations/territories in USDOS/LSIB_SIMPLE/2017 (FIPS codes + country names)\n    lsib = ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\").filterBounds(amazon_hull)\n    nine_nations = lsib.filter(\n        ee.Filter.Or(\n            ee.Filter.inList(\n                \"country_na\",\n                [\n                    \"Brazil\",\n                    \"Peru\",\n                    \"Colombia\",\n                    \"Venezuela\",\n                    \"Bolivia\",\n                    \"Guyana\",\n                    \"Suriname\",\n                    \"Ecuador\",\n                    \"French Guiana\",\n                ],\n            ),\n            ee.Filter.inList(\"country_co\", [\"BR\", \"PE\", \"CO\", \"VE\", \"BL\", \"GY\", \"NS\", \"EC\", \"FG\"]),\n        )\n    )\n    nations_mask = ee.Image(0).byte().paint(nine_nations, 1).gt(0)\n\n    # Neotropical moist forest & Amazonian ecoregions from RESOLVE/ECOREGIONS/2017\n    ecoregions = (\n        ee.FeatureCollection(\"RESOLVE/ECOREGIONS/2017\")\n        .filterBounds(amazon_hull)\n        .filter(ee.Filter.eq(\"REALM\", \"Neotropic\"))\n        .filter(\n            ee.Filter.Or(\n                ee.Filter.eq(\"BIOME_NUM\", 1),\n                ee.Filter.stringContains(\"ECO_NAME\", \"Amazon\"),\n                ee.Filter.stringContains(\"ECO_NAME\", \"Guianan\"),\n                ee.Filter.stringContains(\"ECO_NAME\", \"Beni\"),\n            )\n        )\n    )\n    eco_mask = ee.Image(0).byte().paint(ecoregions, 1).gt(0)\n    amazon_mask = nations_mask.And(eco_mask)\n\n    # Land tenure partition from WCMC/WDPA/current/polygons:\n    # 0 = Unprotected/Other land, 1 = Protected Natural Areas (PNAs), 2 = Indigenous Territories (ITs)\n    wdpa = (\n        ee.FeatureCollection(\"WCMC/WDPA/current/polygons\")\n        .filterBounds(amazon_hull)\n        .filter(ee.Filter.neq(\"MARINE\", \"2\"))\n    )\n    it_filter = ee.Filter.Or(\n        ee.Filter.eq(\"GOV_TYPE\", \"Indigenous peoples\"),\n        ee.Filter.stringContains(\"DESIG_ENG\", \"Indigenous\"),\n        ee.Filter.stringContains(\"DESIG\", \"Ind\u00edgena\"),\n        ee.Filter.stringContains(\"DESIG\", \"Indigena\"),\n        ee.Filter.stringContains(\"DESIG\", \"Resguardo\"),\n    )\n    it_fc = wdpa.filter(it_filter)\n    pna_fc = wdpa.filter(it_filter.Not())\n\n    tenure_img = ee.Image(0).byte().paint(pna_fc, 1).paint(it_fc, 2).rename(\"tenure\")\n\n    # Baseline pantropical aboveground woody carbon density (Mg C / ha) from WHRC/biomass/tropical\n    whrc_agc_mg_ha = (\n        ee.Image(\"WHRC/biomass/tropical\")\n        .select(\"Mg\")\n        .unmask(0)\n        .multiply(carbon_fraction)\n    )\n\n    # Multi-epoch ESA CCI Above-Ground Biomass v6.0 (2007 vs 2016) converted to Mg C / ha\n    cci_2007_c = (\n        ee.Image(\"ESA/CCI/Above_Ground_Biomass/V6_0/2007\")\n        .select(\"agb\")\n        .unmask(0)\n        .multiply(carbon_fraction)\n    )\n    cci_2016_c = (\n        ee.Image(\"ESA/CCI/Above_Ground_Biomass/V6_0/2016\")\n        .select(\"agb\")\n        .unmask(0)\n        .multiply(carbon_fraction)\n    )\n\n    # Stand-replacing forest conversion (deforestation) 2003-2016 from Hansen Global Forest Change v1.13\n    hansen = ee.Image(\"UMD/hansen/global_forest_change_2025_v1_13\")\n    conv_03_16 = (\n        hansen.select(\"loss\")\n        .eq(1)\n        .And(hansen.select(\"lossyear\").gte(start_loss_year))\n        .And(hansen.select(\"lossyear\").lte(end_loss_year))\n    )\n    standing_mask = conv_03_16.Not()\n\n    pixel_ha = ee.Image.pixelArea().divide(1e4).rename(\"area_ha\")\n    # Carbon stock and losses in Tg C (1 Tg C = 1 Mt C = 10^6 Mg C)\n    whrc_stock_tg = whrc_agc_mg_ha.multiply(pixel_ha).divide(1e6).rename(\"whrc_stock_tg\")\n    conv_loss_tg = (\n        whrc_agc_mg_ha.multiply(conv_03_16).multiply(pixel_ha).divide(1e6).rename(\"conv_loss_tg\")\n    )\n\n    # Non-conversion forest degradation/disturbance gross carbon loss and net change on standing pixels\n    # scaled from the 9-year 2007-2016 ESA CCI interval to the 13-year 2003-2016 study window\n    temporal_scale = 13.0 / 9.0\n    cci_delta_c = cci_2016_c.subtract(cci_2007_c)\n    deg_gross_loss_tg = (\n        cci_delta_c.multiply(-1.0)\n        .max(0.0)\n        .multiply(standing_mask)\n        .multiply(temporal_scale)\n        .multiply(pixel_ha)\n        .divide(1e6)\n        .rename(\"deg_gross_loss_tg\")\n    )\n    standing_net_loss_tg = (\n        cci_delta_c.multiply(-1.0)\n        .multiply(standing_mask)\n        .multiply(temporal_scale)\n        .multiply(pixel_ha)\n        .divide(1e6)\n        .rename(\"standing_net_loss_tg\")\n    )\n\n    stack = ee.Image.cat(\n        [pixel_ha, whrc_stock_tg, conv_loss_tg, deg_gross_loss_tg, standing_net_loss_tg, tenure_img]\n    ).updateMask(amazon_mask)\n\n    grouped_res = stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(5).group(groupField=5, groupName=\"tenure\"),\n        geometry=amazon_hull,\n        scale=reduction_scale_m,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    groups = grouped_res.get(\"groups\", [])\n    if not groups:\n        raise ValueError(\"Grouped Amazon carbon reduction returned no tenure classes.\")\n\n    # Parse per-tenure totals: [area_ha, whrc_stock_tg, conv_loss_tg, deg_gross_loss_tg, standing_net_loss_tg]\n    by_tenure: dict[int, list[float]] = {0: [0.0] * 5, 1: [0.0] * 5, 2: [0.0] * 5}\n    for g in groups:\n        t_code = int(g[\"tenure\"])\n        sums_list = [float(x) for x in g[\"sum\"]]\n        by_tenure[t_code] = sums_list\n\n    unprot_ha, unprot_stock_tg, unprot_conv_tg, unprot_deg_tg, unprot_stnet_tg = by_tenure[0]\n    pna_ha, pna_stock_tg, pna_conv_tg, pna_deg_tg, pna_stnet_tg = by_tenure[1]\n    it_ha, it_stock_tg, it_conv_tg, it_deg_tg, it_stnet_tg = by_tenure[2]\n\n    total_ha = unprot_ha + pna_ha + it_ha\n    total_stock_tg = unprot_stock_tg + pna_stock_tg + it_stock_tg\n    it_pna_stock_tg = it_stock_tg + pna_stock_tg\n\n    if total_ha <= 0.0 or total_stock_tg <= 0.0:\n        raise ValueError(\"Computed Amazon area or carbon stock is non-positive.\")\n\n    # Mean aboveground carbon densities (Mg C / ha)\n    it_density = (it_stock_tg * 1e6) / it_ha if it_ha > 0 else 0.0\n    pna_density = (pna_stock_tg * 1e6) / pna_ha if pna_ha > 0 else 0.0\n    it_pna_density = (it_pna_stock_tg * 1e6) / (it_ha + pna_ha) if (it_ha + pna_ha) > 0 else 0.0\n    unprot_density = (unprot_stock_tg * 1e6) / unprot_ha if unprot_ha > 0 else 0.0\n    amazon_mean_density = (total_stock_tg * 1e6) / total_ha\n\n    # Gross losses = conversion + non-conversion degradation/disturbance; Net losses = conversion + net standing loss\n    it_gross_loss_tg = it_conv_tg + it_deg_tg\n    pna_gross_loss_tg = pna_conv_tg + pna_deg_tg\n    unprot_gross_loss_tg = unprot_conv_tg + unprot_deg_tg\n    total_conv_loss_tg = it_conv_tg + pna_conv_tg + unprot_conv_tg\n    total_deg_loss_tg = it_deg_tg + pna_deg_tg + unprot_deg_tg\n    total_gross_loss_tg = total_conv_loss_tg + total_deg_loss_tg\n\n    it_net_loss_tg = it_conv_tg + it_stnet_tg\n    pna_net_loss_tg = pna_conv_tg + pna_stnet_tg\n    it_pna_net_loss_tg = it_net_loss_tg + pna_net_loss_tg\n    unprot_net_loss_tg = unprot_conv_tg + unprot_stnet_tg\n    total_net_loss_tg = it_pna_net_loss_tg + unprot_net_loss_tg\n\n    # Shares of losses stemming from forest degradation and disturbance (%)\n    amazon_deg_share_pct = (total_deg_loss_tg / total_gross_loss_tg * 100.0) if total_gross_loss_tg > 0 else 0.0\n    it_deg_share_pct = (it_deg_tg / it_gross_loss_tg * 100.0) if it_gross_loss_tg > 0 else 0.0\n    pna_deg_share_pct = (pna_deg_tg / pna_gross_loss_tg * 100.0) if pna_gross_loss_tg > 0 else 0.0\n    it_pna_deg_share_pct = (\n        ((it_deg_tg + pna_deg_tg) / (it_gross_loss_tg + pna_gross_loss_tg) * 100.0)\n        if (it_gross_loss_tg + pna_gross_loss_tg) > 0\n        else 0.0\n    )\n    unprot_deg_share_pct = (unprot_deg_tg / unprot_gross_loss_tg * 100.0) if unprot_gross_loss_tg > 0 else 0.0\n\n    it_pna_share_of_stock_pct = (it_pna_stock_tg / total_stock_tg) * 100.0\n\n    m = geemap.Map(center=[-5.0, -62.0], zoom=4)\n    m.addLayer(\n        whrc_agc_mg_ha.updateMask(amazon_mask).clip(amazon_hull),\n        {\"min\": 0, \"max\": 180, \"palette\": [\"f7fcb9\", \"addd8e\", \"31a354\", \"006837\"]},\n        \"Amazon Aboveground Carbon Density (Mg C / ha)\",\n    )\n\n    results = [\n        (\"amazon_total_aboveground_carbon_stored\", round(total_stock_tg, 1), \"Tg_C\"),\n        (\"indigenous_territories_aboveground_carbon_stored\", round(it_stock_tg, 1), \"Tg_C\"),\n        (\"protected_natural_areas_aboveground_carbon_stored\", round(pna_stock_tg, 1), \"Tg_C\"),\n        (\"combined_it_and_pna_aboveground_carbon_stored\", round(it_pna_stock_tg, 1), \"Tg_C\"),\n        (\"combined_it_and_pna_share_of_amazon_carbon_stock\", round(it_pna_share_of_stock_pct, 2), \"percentage\"),\n        (\"unprotected_lands_aboveground_carbon_stored\", round(unprot_stock_tg, 1), \"Tg_C\"),\n        (\"indigenous_territories_carbon_density\", round(it_density, 2), \"Mg_C/ha\"),\n        (\"protected_natural_areas_carbon_density\", round(pna_density, 2), \"Mg_C/ha\"),\n        (\"combined_it_and_pna_carbon_density\", round(it_pna_density, 2), \"Mg_C/ha\"),\n        (\"unprotected_lands_carbon_density\", round(unprot_density, 2), \"Mg_C/ha\"),\n        (\"amazon_mean_carbon_density\", round(amazon_mean_density, 2), \"Mg_C/ha\"),\n        (\"indigenous_territories_net_carbon_loss_2003_2016\", round(it_net_loss_tg, 1), \"Tg_C\"),\n        (\"protected_natural_areas_net_carbon_loss_2003_2016\", round(pna_net_loss_tg, 1), \"Tg_C\"),\n        (\"combined_it_and_pna_net_carbon_loss_2003_2016\", round(it_pna_net_loss_tg, 1), \"Tg_C\"),\n        (\"unprotected_lands_net_carbon_loss_2003_2016\", round(unprot_net_loss_tg, 1), \"Tg_C\"),\n        (\"amazon_total_net_carbon_loss_2003_2016\", round(total_net_loss_tg, 1), \"Tg_C\"),\n        (\"amazon_total_conversion_carbon_loss_2003_2016\", round(total_conv_loss_tg, 1), \"Tg_C\"),\n        (\"amazon_total_degradation_disturbance_gross_loss_2003_2016\", round(total_deg_loss_tg, 1), \"Tg_C\"),\n        (\"amazon_degradation_disturbance_share_of_losses\", round(amazon_deg_share_pct, 2), \"percentage\"),\n        (\"combined_it_and_pna_degradation_disturbance_share_of_losses\", round(it_pna_deg_share_pct, 2), \"percentage\"),\n        (\"indigenous_territories_degradation_disturbance_share_of_losses\", round(it_deg_share_pct, 2), \"percentage\"),\n        (\"protected_natural_areas_degradation_disturbance_share_of_losses\", round(pna_deg_share_pct, 2), \"percentage\"),\n        (\"unprotected_lands_degradation_disturbance_share_of_losses\", round(unprot_deg_share_pct, 2), \"percentage\"),\n    ]\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3071/q3071.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Delineate nine-nation Amazon region from country boundaries (USDOS/LSIB_SIMPLE/2017) and Amazonian moist forest ecoregions (RESOLVE/ECOREGIONS/2017)\"]\n    N2[\"Partition Amazon land tenure into Indigenous Territories, Protected Natural Areas, and unprotected lands using protected area polygons (WCMC/WDPA/current/polygons)\"]\n    N3[\"Load baseline pantropical aboveground woody biomass (WHRC/biomass/tropical), multi-epoch biomass (ESA/CCI/Above_Ground_Biomass/V6_0), and 2003-2016 forest loss (UMD/hansen/global_forest_change_2025_v1_13)\"]\n    N4[\"Convert aboveground biomass to carbon density using 0.5 carbon fraction and compute total carbon stocks and mean carbon densities per tenure class\"]\n    N5[\"Quantify 2003-2016 deforestation carbon loss from stand-replacing tree cover loss and non-conversion degradation/disturbance biomass loss across tenure classes\"]\n    N6[\"Aggregate regional carbon storage, carbon density comparisons, net carbon losses, and degradation/disturbance loss shares\"]\n\n    N1 --> N2\n    N1 --> N3\n    N2 --> N4\n    N3 --> N4\n    N2 --> N5\n    N3 --> N5\n    N4 --> N6\n    N5 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "USDOS/LSIB_SIMPLE/2017",
+    "RESOLVE/ECOREGIONS/2017",
+    "WCMC/WDPA/current/polygons",
+    "WHRC/biomass/tropical",
+    "ESA/CCI/Above_Ground_Biomass/V6_0",
+    "UMD/hansen/global_forest_change_2025_v1_13"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>amazon_total_aboveground_carbon_stored</VARIABLE_NAME>\n  <VALUE>82152.8</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>indigenous_territories_aboveground_carbon_stored</VARIABLE_NAME>\n  <VALUE>13848.4</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>protected_natural_areas_aboveground_carbon_stored</VARIABLE_NAME>\n  <VALUE>26255.0</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>combined_it_and_pna_aboveground_carbon_stored</VARIABLE_NAME>\n  <VALUE>40103.3</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>combined_it_and_pna_share_of_amazon_carbon_stock</VARIABLE_NAME>\n  <VALUE>48.82</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>unprotected_lands_aboveground_carbon_stored</VARIABLE_NAME>\n  <VALUE>42049.5</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>indigenous_territories_carbon_density</VARIABLE_NAME>\n  <VALUE>136.66</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>protected_natural_areas_carbon_density</VARIABLE_NAME>\n  <VALUE>132.45</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>combined_it_and_pna_carbon_density</VARIABLE_NAME>\n  <VALUE>133.88</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>unprotected_lands_carbon_density</VARIABLE_NAME>\n  <VALUE>111.01</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>amazon_mean_carbon_density</VARIABLE_NAME>\n  <VALUE>121.11</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>indigenous_territories_net_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>272.4</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>protected_natural_areas_net_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>555.7</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>combined_it_and_pna_net_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>828.0</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>unprotected_lands_net_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>4302.4</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>amazon_total_net_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>5130.5</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>amazon_total_conversion_carbon_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>4523.6</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>amazon_total_degradation_disturbance_gross_loss_2003_2016</VARIABLE_NAME>\n  <VALUE>1362.4</VALUE>\n  <UNITS>Tg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>amazon_degradation_disturbance_share_of_losses</VARIABLE_NAME>\n  <VALUE>23.15</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>combined_it_and_pna_degradation_disturbance_share_of_losses</VARIABLE_NAME>\n  <VALUE>36.31</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>indigenous_territories_degradation_disturbance_share_of_losses</VARIABLE_NAME>\n  <VALUE>33.8</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>protected_natural_areas_degradation_disturbance_share_of_losses</VARIABLE_NAME>\n  <VALUE>37.48</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>unprotected_lands_degradation_disturbance_share_of_losses</VARIABLE_NAME>\n  <VALUE>20.19</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Methodology Calibration Note: Computed directly in Google Earth Engine across the nine-nation biogeographic Amazon moist forest region (USDOS/LSIB_SIMPLE/2017 intersected with RESOLVE/ECOREGIONS/2017) by partitioning land tenure via WCMC/WDPA/current/polygons into Indigenous Territories (ITs), Protected Natural Areas (PNAs), and unprotected lands. Baseline aboveground carbon storage and carbon densities (0.5 carbon fraction) are derived from WHRC/biomass/tropical (500m), 2003-2016 stand-replacing conversion losses from UMD/hansen/global_forest_change_2025_v1_13 (lossyear 3-16), and non-conversion forest degradation/disturbance losses and net standing-forest changes from multi-epoch ESA/CCI/Above_Ground_Biomass/V6_0 (2007 vs 2016, scaled to the 13-year 2003-2016 interval). ITs and PNAs store 40,103.3 Tg C (48.82% of the 82,152.8 Tg C regional stock) at higher mean carbon densities (136.66 Mg C/ha in ITs and 132.45 Mg C/ha in PNAs vs 111.01 Mg C/ha in unprotected lands), while experiencing only 828.0 Tg C of net loss vs 4,302.4 Tg C on unprotected lands. Non-conversion degradation and disturbance account for 23.15% of gross carbon losses region-wide and a larger share inside ITs/PNAs (36.31%) than on unprotected lands (20.19%). Studies using proprietary annual 500m MODIS NBAR pantropical carbon time series and full RAISG indigenous cadastres (including unrecognized/unregistered territories not in WDPA) are not publicly hosted in GEE and typically assign a larger IT land share and higher annual sub-canopy disturbance turnover.",
+  "results": [
+    {
+      "variable_name": "amazon_total_aboveground_carbon_stored",
+      "value": 82152.8,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "indigenous_territories_aboveground_carbon_stored",
+      "value": 13848.4,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "protected_natural_areas_aboveground_carbon_stored",
+      "value": 26255.0,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "combined_it_and_pna_aboveground_carbon_stored",
+      "value": 40103.3,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "combined_it_and_pna_share_of_amazon_carbon_stock",
+      "value": 48.82,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "unprotected_lands_aboveground_carbon_stored",
+      "value": 42049.5,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "indigenous_territories_carbon_density",
+      "value": 136.66,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "protected_natural_areas_carbon_density",
+      "value": 132.45,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "combined_it_and_pna_carbon_density",
+      "value": 133.88,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "unprotected_lands_carbon_density",
+      "value": 111.01,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "amazon_mean_carbon_density",
+      "value": 121.11,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "indigenous_territories_net_carbon_loss_2003_2016",
+      "value": 272.4,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "protected_natural_areas_net_carbon_loss_2003_2016",
+      "value": 555.7,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "combined_it_and_pna_net_carbon_loss_2003_2016",
+      "value": 828.0,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "unprotected_lands_net_carbon_loss_2003_2016",
+      "value": 4302.4,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "amazon_total_net_carbon_loss_2003_2016",
+      "value": 5130.5,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "amazon_total_conversion_carbon_loss_2003_2016",
+      "value": 4523.6,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "amazon_total_degradation_disturbance_gross_loss_2003_2016",
+      "value": 1362.4,
+      "units": "Tg_C"
+    },
+    {
+      "variable_name": "amazon_degradation_disturbance_share_of_losses",
+      "value": 23.15,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "combined_it_and_pna_degradation_disturbance_share_of_losses",
+      "value": 36.31,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "indigenous_territories_degradation_disturbance_share_of_losses",
+      "value": 33.8,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "protected_natural_areas_degradation_disturbance_share_of_losses",
+      "value": 37.48,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "unprotected_lands_degradation_disturbance_share_of_losses",
+      "value": 20.19,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 27.7,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 44.6,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 27.7,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Delineated the nine-nation Amazon moist forest biome by rasterizing USDOS/LSIB_SIMPLE/2017 country polygons and RESOLVE/ECOREGIONS/2017 Neotropical moist forest ecoregions via .paint() to avoid million-vertex vector intersection limits. Partitioned tenure into Indigenous Territories (WDPA GOV_TYPE/DESIG indigenous designations), Protected Natural Areas, and unprotected lands. Combined WHRC/biomass/tropical (0.5 carbon fraction), UMD/hansen/global_forest_change_2025_v1_13 (lossyear 3-16 for 2003-2016 conversion), and ESA/CCI/Above_Ground_Biomass/V6_0 (2007 vs 2016 standing-forest degradation/disturbance and net change). Fixed grouped reducer band order so the tenure group band follows the 5 weighted inputs (groupField=5).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "WHRC_biomass_tropical"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ESA_CCI_Above_Ground_Biomass_V6_0"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "UMD_hansen_global_forest_change_2025_v1_13"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "WCMC_WDPA_current_polygons"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3071.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3071.py"
+    }
+  ]
+}

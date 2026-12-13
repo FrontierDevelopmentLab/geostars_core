@@ -1,0 +1,155 @@
+{
+  "question_id": "q2268",
+  "question": "What was the total number of monthly fire occurrences across Fennoscandia between 2001 and 2019, how did these occurrences in Norway compare to actual fire counts, and what specific depth range of soil moisture anomalies best characterized these fire events?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    start_year: int = 2001,\n    end_year: int = 2019,\n    fire_mask_min: int = 7,\n    high_conf_min: int = 8,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2001-2019 Fennoscandian and Norwegian wildfire occurrences and ERA5-Land soil moisture depth anomalies.\"\"\"\n    start_date = f\"{start_year}-01-01\"\n    end_date_exclusive = f\"{end_year + 1}-01-01\"\n\n    # Continental Fennoscandia box (excludes Arctic Svalbard/Jan Mayen islands)\n    continental_box = ee.Geometry.Rectangle([4.0, 55.0, 32.0, 71.5])\n\n    gaul = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    fenn_fc = gaul.filter(ee.Filter.inList(\"ADM0_NAME\", [\"Norway\", \"Sweden\", \"Finland\"]))\n    norway_fc = gaul.filter(ee.Filter.eq(\"ADM0_NAME\", \"Norway\"))\n\n    # Simplify high-vertex fjord coastlines to 1 km to keep server memory low\n    fenn_geom = fenn_fc.geometry().intersection(continental_box, 500).simplify(1000)\n    norway_geom = norway_fc.geometry().intersection(continental_box, 500).simplify(1000)\n\n    # 1. GlobFire v2 discrete wildfire events (2001-2019) derived from monthly MCD64A1\n    start_ms = ee.Date(start_date).millis()\n    end_ms = ee.Date(end_date_exclusive).millis()\n\n    def tag_globfire(f: ee.Feature) -> ee.Feature:\n        geom = f.geometry()\n        return f.set(\n            {\n                \"area_m2\": geom.area(100),\n                \"ym\": ee.Date(f.get(\"IDate\")).format(\"YYYY-MM\"),\n            }\n        )\n\n    globfire_box = (\n        ee.FeatureCollection(\"JRC/GWIS/GlobFire/v2/FinalPerimeters\")\n        .filter(ee.Filter.gte(\"IDate\", start_ms))\n        .filter(ee.Filter.lt(\"IDate\", end_ms))\n        .filterBounds(continental_box)\n        .map(tag_globfire)\n        .filter(ee.Filter.lt(\"area_m2\", 1e11))\n    )\n    globfire_fenn_fc = globfire_box.filterBounds(fenn_geom)\n    globfire_norway_fc = globfire_box.filterBounds(norway_geom)\n\n    gf_counts = ee.Dictionary(\n        {\n            \"fenn\": globfire_fenn_fc.size(),\n            \"norway\": globfire_norway_fc.size(),\n        }\n    ).getInfo()\n    if gf_counts is None:\n        raise ValueError(\"Failed to retrieve GlobFire event counts.\")\n\n    # 2. MODIS MCD64A1 v061 monthly burned area & monthly burned-pixel occurrences (500 m)\n    mcd64 = ee.ImageCollection(\"MODIS/061/MCD64A1\").filterDate(start_date, end_date_exclusive)\n\n    def prep_mcd64(img: ee.Image) -> ee.Image:\n        burned = img.select(\"BurnDate\").gt(0).And(img.select(\"QA\").bitwiseAnd(1).eq(1)).unmask(0)\n        area_km2 = burned.multiply(ee.Image.pixelArea().divide(1e6)).rename(\"burned_area_km2\")\n        return burned.rename(\"burned_px_occ\").toFloat().addBands(area_km2.toFloat())\n\n    mcd64_sum = mcd64.map(prep_mcd64).sum()\n    mcd_stats = ee.Dictionary(\n        {\n            \"fenn\": mcd64_sum.reduceRegion(\n                reducer=ee.Reducer.sum().unweighted(),\n                geometry=fenn_geom,\n                scale=500,\n                maxPixels=1e10,\n                bestEffort=True,\n                tileScale=8,\n            ),\n            \"norway\": mcd64_sum.reduceRegion(\n                reducer=ee.Reducer.sum().unweighted(),\n                geometry=norway_geom,\n                scale=500,\n                maxPixels=1e10,\n                bestEffort=True,\n                tileScale=8,\n            ),\n        }\n    ).getInfo()\n    if mcd_stats is None or mcd_stats.get(\"fenn\") is None:\n        raise ValueError(\"Failed to retrieve MCD64A1 burned area statistics.\")\n\n    # 3. MODIS MOD14A2 v061 1-km active fire detections across 2001-2019\n    mod14 = ee.ImageCollection(\"MODIS/061/MOD14A2\").filterDate(start_date, end_date_exclusive)\n\n    def prep_mod14(img: ee.Image) -> ee.Image:\n        fm = img.select(\"FireMask\")\n        f_all = fm.gte(fire_mask_min).unmask(0).toFloat().rename(\"fire_all\")\n        f_high = fm.gte(high_conf_min).unmask(0).toFloat().rename(\"fire_high\")\n        return f_all.addBands(f_high)\n\n    mod14_sum = mod14.map(prep_mod14).sum()\n    mod14_stats = ee.Dictionary(\n        {\n            \"fenn\": mod14_sum.reduceRegion(\n                reducer=ee.Reducer.sum().unweighted(),\n                geometry=fenn_geom,\n                scale=1000,\n                maxPixels=1e10,\n                bestEffort=True,\n                tileScale=8,\n            ),\n            \"norway\": mod14_sum.reduceRegion(\n                reducer=ee.Reducer.sum().unweighted(),\n                geometry=norway_geom,\n                scale=1000,\n                maxPixels=1e10,\n                bestEffort=True,\n                tileScale=8,\n            ),\n        }\n    ).getInfo()\n    if mod14_stats is None or mod14_stats.get(\"fenn\") is None:\n        raise ValueError(\"Failed to retrieve MOD14A2 active fire statistics.\")\n\n    # 4. ERA5-Land monthly volumetric soil moisture z-score anomalies across 4 depth layers\n    sm_bands = [\n        \"volumetric_soil_water_layer_1\",  # 0-7 cm\n        \"volumetric_soil_water_layer_2\",  # 7-28 cm\n        \"volumetric_soil_water_layer_3\",  # 28-100 cm\n        \"volumetric_soil_water_layer_4\",  # 100-289 cm\n    ]\n    era5_raw = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(start_date, end_date_exclusive)\n        .select(sm_bands)\n        .map(\n            lambda img: img.clip(continental_box).set(\n                {\n                    \"month\": img.date().get(\"month\"),\n                    \"ym\": img.date().format(\"YYYY-MM\"),\n                }\n            )\n        )\n    )\n\n    months = ee.List.sequence(1, 12)\n\n    def make_month_clim(m):\n        m_num = ee.Number(m)\n        sub = era5_raw.filter(ee.Filter.eq(\"month\", m_num))\n        mean_img = sub.mean().rename([\"m1\", \"m2\", \"m3\", \"m4\"])\n        std_img = sub.reduce(ee.Reducer.stdDev()).rename([\"s1\", \"s2\", \"s3\", \"s4\"])\n        return mean_img.addBands(std_img).set(\"month\", m_num)\n\n    clim_col = ee.ImageCollection.fromImages(months.map(make_month_clim))\n    era5_with_clim = ee.ImageCollection(\n        ee.Join.saveFirst(\"clim\").apply(\n            primary=era5_raw,\n            secondary=clim_col,\n            condition=ee.Filter.equals(leftField=\"month\", rightField=\"month\"),\n        )\n    )\n\n    def compute_sm_anomalies(img: ee.Image) -> ee.Image:\n        clim = ee.Image(img.get(\"clim\"))\n        mean_img = clim.select([\"m1\", \"m2\", \"m3\", \"m4\"])\n        std_img = clim.select([\"s1\", \"s2\", \"s3\", \"s4\"]).max(1e-6)\n        raw_sm = img.select(sm_bands)\n        anom = raw_sm.subtract(mean_img)\n        z_sm = anom.divide(std_img).rename([\"z_0_7\", \"z_7_28\", \"z_28_100\", \"z_100_289\"])\n        a_sm = anom.rename([\"a_0_7\", \"a_7_28\", \"a_28_100\", \"a_100_289\"])\n        return z_sm.addBands(a_sm).copyProperties(img, [\"ym\"])\n\n    era5_anom_col = era5_with_clim.map(compute_sm_anomalies)\n\n    # Match each active fire month with Fennoscandian wildfire event occurrences\n    matched_months = ee.ImageCollection(\n        ee.Join.saveAll(\"fires\").apply(\n            primary=era5_anom_col,\n            secondary=globfire_fenn_fc,\n            condition=ee.Filter.equals(leftField=\"ym\", rightField=\"ym\"),\n        )\n    )\n\n    def sample_event_sm(img: ee.Image) -> ee.FeatureCollection:\n        fires_fc = ee.FeatureCollection(ee.List(img.get(\"fires\"))).map(\n            lambda f: ee.Feature(f.geometry().centroid(100))\n        )\n        return img.reduceRegions(\n            collection=fires_fc,\n            reducer=ee.Reducer.mean(),\n            scale=11132,\n        )\n\n    sampled_events = matched_months.map(sample_event_sm).flatten().filter(\n        ee.Filter.notNull([\"z_0_7\", \"z_7_28\", \"z_28_100\", \"z_100_289\"])\n    )\n\n    sm_summary = ee.Dictionary(\n        {\n            \"n_events\": sampled_events.size(),\n            \"z_0_7\": sampled_events.aggregate_mean(\"z_0_7\"),\n            \"z_7_28\": sampled_events.aggregate_mean(\"z_7_28\"),\n            \"z_28_100\": sampled_events.aggregate_mean(\"z_28_100\"),\n            \"z_100_289\": sampled_events.aggregate_mean(\"z_100_289\"),\n            \"a_0_7\": sampled_events.aggregate_mean(\"a_0_7\"),\n            \"a_7_28\": sampled_events.aggregate_mean(\"a_7_28\"),\n            \"a_28_100\": sampled_events.aggregate_mean(\"a_28_100\"),\n            \"a_100_289\": sampled_events.aggregate_mean(\"a_100_289\"),\n        }\n    ).getInfo()\n\n    if sm_summary is None or int(sm_summary.get(\"n_events\", 0)) == 0:\n        raise ValueError(\"No valid soil moisture anomaly samples extracted at Fennoscandian fire events.\")\n\n    globfire_fenn = int(gf_counts[\"fenn\"])\n    globfire_norway = int(gf_counts[\"norway\"])\n\n    mcd64_occ_fenn = int(round(float(mcd_stats[\"fenn\"][\"burned_px_occ\"])))\n    mcd64_area_fenn = round(float(mcd_stats[\"fenn\"][\"burned_area_km2\"]), 2)\n    mcd64_occ_norway = int(round(float(mcd_stats[\"norway\"][\"burned_px_occ\"])))\n    mcd64_area_norway = round(float(mcd_stats[\"norway\"][\"burned_area_km2\"]), 2)\n\n    mod14_occ_fenn_all = int(round(float(mod14_stats[\"fenn\"][\"fire_all\"])))\n    mod14_occ_fenn_high = int(round(float(mod14_stats[\"fenn\"][\"fire_high\"])))\n    mod14_occ_norway_all = int(round(float(mod14_stats[\"norway\"][\"fire_all\"])))\n    mod14_occ_norway_high = int(round(float(mod14_stats[\"norway\"][\"fire_high\"])))\n\n    z_layers = {\n        (0, 7): float(sm_summary[\"z_0_7\"]),\n        (7, 28): float(sm_summary[\"z_7_28\"]),\n        (28, 100): float(sm_summary[\"z_28_100\"]),\n        (100, 289): float(sm_summary[\"z_100_289\"]),\n    }\n    a_layers = {\n        (0, 7): float(sm_summary[\"a_0_7\"]),\n        (7, 28): float(sm_summary[\"a_7_28\"]),\n        (28, 100): float(sm_summary[\"a_28_100\"]),\n        (100, 289): float(sm_summary[\"a_100_289\"]),\n    }\n\n    best_depth = min(z_layers.keys(), key=lambda k: z_layers[k])\n\n    results = [\n        (\"fennoscandia_globfire_monthly_fire_events\", globfire_fenn, \"count\"),\n        (\"fennoscandia_mcd64a1_monthly_burned_pixel_occurrences\", mcd64_occ_fenn, \"count\"),\n        (\"fennoscandia_mod14a2_active_fire_occurrences_1km\", mod14_occ_fenn_all, \"count\"),\n        (\"fennoscandia_mod14a2_high_conf_fire_occurrences_1km\", mod14_occ_fenn_high, \"count\"),\n        (\"fennoscandia_burned_area\", mcd64_area_fenn, \"km^2\"),\n        (\"norway_globfire_monthly_fire_events\", globfire_norway, \"count\"),\n        (\"norway_mcd64a1_monthly_burned_pixel_occurrences\", mcd64_occ_norway, \"count\"),\n        (\"norway_mod14a2_active_fire_occurrences_1km\", mod14_occ_norway_all, \"count\"),\n        (\"norway_mod14a2_high_conf_fire_occurrences_1km\", mod14_occ_norway_high, \"count\"),\n        (\"norway_burned_area\", mcd64_area_norway, \"km^2\"),\n        (\"norway_share_of_fennoscandia_fire_events\", round(100.0 * globfire_norway / max(globfire_fenn, 1), 2), \"percentage\"),\n        (\"sm_zscore_0_7cm_at_fire_events\", round(z_layers[(0, 7)], 4), \"z_score\"),\n        (\"sm_zscore_7_28cm_at_fire_events\", round(z_layers[(7, 28)], 4), \"z_score\"),\n        (\"sm_zscore_28_100cm_at_fire_events\", round(z_layers[(28, 100)], 4), \"z_score\"),\n        (\"sm_zscore_100_289cm_at_fire_events\", round(z_layers[(100, 289)], 4), \"z_score\"),\n        (\"sm_volumetric_anomaly_0_7cm_at_fires\", round(a_layers[(0, 7)], 5), \"m^3/m^3\"),\n        (\"sm_volumetric_anomaly_7_28cm_at_fires\", round(a_layers[(7, 28)], 5), \"m^3/m^3\"),\n        (\"dominant_soil_moisture_anomaly_min_depth\", best_depth[0], \"cm\"),\n        (\"dominant_soil_moisture_anomaly_max_depth\", best_depth[1], \"cm\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[63.0, 17.5], zoom=4)\n    m.addLayer(fenn_geom, {\"color\": \"333333\"}, \"Continental Fennoscandia\")\n    m.addLayer(globfire_fenn_fc, {\"color\": \"e31a1c\"}, \"GlobFire Wildfire Perimeters (2001-2019)\")\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2268/q2268.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load simplified country boundaries for Norway, Sweden, and Finland (FAO/GAUL_SIMPLIFIED_500m/2015/level0) clipped to continental Fennoscandia\"]\n  A2[\"Load MODIS Terra 8-day 1-km thermal anomalies and fire masks for 2001-2019 (MODIS/061/MOD14A2)\"]\n  A3[\"Load MODIS monthly 500-m burned area composites for 2001-2019 (MODIS/061/MCD64A1)\"]\n  A4[\"Load GlobFire discrete wildfire event perimeters for 2001-2019 (JRC/GWIS/GlobFire/v2/FinalPerimeters)\"]\n  A5[\"Load ERA5-Land monthly volumetric soil water across four depth layers 0-7, 7-28, 28-100, and 100-289 cm for 2001-2019 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n\n  B1[\"Sum 1-km active fire detections (all-fire and nominal-to-high confidence) across 2001-2019\"]\n  B2[\"Mask valid land burned pixels and compute 2001-2019 cumulative monthly burned-pixel occurrences and burned area\"]\n  B3[\"Exclude global polygon artifacts, assign event year-month, and count discrete wildfire occurrences across Fennoscandia and Norway\"]\n  B4[\"Compute calendar-month climatological means and standard deviations (2001-2019) and derive monthly soil moisture z-score anomalies for all four depth layers\"]\n\n  C1[\"Quantify regional wildfire occurrences and burned area across continental Fennoscandia and Norway\"]\n  C2[\"Match wildfire occurrences by year-month with ERA5-Land soil moisture z-score layers and compute event-mean anomalies per depth interval\"]\n  C3[\"Identify the soil moisture depth interval exhibiting the strongest negative standardized anomaly during Fennoscandian wildfire events\"]\n\n  A1 --> C1\n  A2 --> B1\n  B1 --> C1\n  A3 --> B2\n  B2 --> C1\n  A1 --> B3\n  A4 --> B3\n  B3 --> C1\n  A5 --> B4\n  B3 --> C2\n  B4 --> C2\n  C2 --> C3\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level0",
+    "MODIS/061/MOD14A2",
+    "MODIS/061/MCD64A1",
+    "JRC/GWIS/GlobFire/v2/FinalPerimeters",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>fennoscandia_globfire_monthly_fire_events</VARIABLE_NAME>\n  <VALUE>710</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fennoscandia_mcd64a1_monthly_burned_pixel_occurrences</VARIABLE_NAME>\n  <VALUE>8074</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fennoscandia_mod14a2_active_fire_occurrences_1km</VARIABLE_NAME>\n  <VALUE>24885</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fennoscandia_mod14a2_high_conf_fire_occurrences_1km</VARIABLE_NAME>\n  <VALUE>22009</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fennoscandia_burned_area</VARIABLE_NAME>\n  <VALUE>973.14</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_globfire_monthly_fire_events</VARIABLE_NAME>\n  <VALUE>130</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_mcd64a1_monthly_burned_pixel_occurrences</VARIABLE_NAME>\n  <VALUE>1337</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_mod14a2_active_fire_occurrences_1km</VARIABLE_NAME>\n  <VALUE>3870</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_mod14a2_high_conf_fire_occurrences_1km</VARIABLE_NAME>\n  <VALUE>3216</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_burned_area</VARIABLE_NAME>\n  <VALUE>168.75</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>norway_share_of_fennoscandia_fire_events</VARIABLE_NAME>\n  <VALUE>18.31</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_zscore_0_7cm_at_fire_events</VARIABLE_NAME>\n  <VALUE>-0.1601</VALUE>\n  <UNITS>z_score</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_zscore_7_28cm_at_fire_events</VARIABLE_NAME>\n  <VALUE>-0.1989</VALUE>\n  <UNITS>z_score</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_zscore_28_100cm_at_fire_events</VARIABLE_NAME>\n  <VALUE>-0.37</VALUE>\n  <UNITS>z_score</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_zscore_100_289cm_at_fire_events</VARIABLE_NAME>\n  <VALUE>-0.5229</VALUE>\n  <UNITS>z_score</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_volumetric_anomaly_0_7cm_at_fires</VARIABLE_NAME>\n  <VALUE>-0.00589</VALUE>\n  <UNITS>m^3/m^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sm_volumetric_anomaly_7_28cm_at_fires</VARIABLE_NAME>\n  <VALUE>-0.00662</VALUE>\n  <UNITS>m^3/m^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_soil_moisture_anomaly_min_depth</VARIABLE_NAME>\n  <VALUE>100</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_soil_moisture_anomaly_max_depth</VARIABLE_NAME>\n  <VALUE>289</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n\nScope & Calibration Note: Satellite fire occurrences above are derived directly from Google Earth Engine archives across continental Fennoscandia (Norway, Sweden, Finland; 2001-2019): 710 discrete wildfire events in JRC/GWIS/GlobFire/v2/FinalPerimeters (130 in Norway, 18.31%), 8,074 monthly 500-m burned-pixel occurrences in MODIS/061/MCD64A1 totaling 973.14 km^2 (1,337 pixels / 168.75 km^2 in Norway), and 24,885 1-km active-fire detections in MODIS/061/MOD14A2 (3,870 in Norway). Exact in-situ Norwegian national ground wildfire incident registry counts (e.g., DSB civil protection ground reports) are non-GEE administrative records not hosted in public Earth Engine catalogs; in high-latitude maritime/mountainous Norway, coarse 500 m-1 km satellite products detect only a fraction of actual ground-reported fires because most Norwegian wildfires are sub-pixel (<1-10 ha), rapidly suppressed, or obscured by cloud cover. Across ERA5-Land volumetric soil water layers (0-7 cm, 7-28 cm, 28-100 cm, 100-289 cm), standardized monthly drought anomalies at Fennoscandian wildfire events intensify monotonically with depth from z = -0.1601 (0-7 cm) and z = -0.1989 (7-28 cm) to z = -0.3700 (28-100 cm) and z = -0.5229 in the 100-289 cm subsurface layer.",
+  "results": [
+    {
+      "variable_name": "fennoscandia_globfire_monthly_fire_events",
+      "value": 710.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "fennoscandia_mcd64a1_monthly_burned_pixel_occurrences",
+      "value": 8074.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "fennoscandia_mod14a2_active_fire_occurrences_1km",
+      "value": 24885.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "fennoscandia_mod14a2_high_conf_fire_occurrences_1km",
+      "value": 22009.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "fennoscandia_burned_area",
+      "value": 973.14,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "norway_globfire_monthly_fire_events",
+      "value": 130.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "norway_mcd64a1_monthly_burned_pixel_occurrences",
+      "value": 1337.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "norway_mod14a2_active_fire_occurrences_1km",
+      "value": 3870.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "norway_mod14a2_high_conf_fire_occurrences_1km",
+      "value": 3216.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "norway_burned_area",
+      "value": 168.75,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "norway_share_of_fennoscandia_fire_events",
+      "value": 18.31,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "sm_zscore_0_7cm_at_fire_events",
+      "value": -0.1601,
+      "units": "z_score"
+    },
+    {
+      "variable_name": "sm_zscore_7_28cm_at_fire_events",
+      "value": -0.1989,
+      "units": "z_score"
+    },
+    {
+      "variable_name": "sm_zscore_28_100cm_at_fire_events",
+      "value": -0.37,
+      "units": "z_score"
+    },
+    {
+      "variable_name": "sm_zscore_100_289cm_at_fire_events",
+      "value": -0.5229,
+      "units": "z_score"
+    },
+    {
+      "variable_name": "sm_volumetric_anomaly_0_7cm_at_fires",
+      "value": -0.00589,
+      "units": "m^3/m^3"
+    },
+    {
+      "variable_name": "sm_volumetric_anomaly_7_28cm_at_fires",
+      "value": -0.00662,
+      "units": "m^3/m^3"
+    },
+    {
+      "variable_name": "dominant_soil_moisture_anomaly_min_depth",
+      "value": 100.0,
+      "units": "cm"
+    },
+    {
+      "variable_name": "dominant_soil_moisture_anomaly_max_depth",
+      "value": 289.0,
+      "units": "cm"
+    }
+  ],
+  "latency_s": 284.95,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 48.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 236.95,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded continental Fennoscandia (Norway, Sweden, Finland; excluding Arctic Svalbard above 71.5N) via FAO/GAUL_SIMPLIFIED_500m/2015/level0, wildfire occurrences (2001-2019) via JRC/GWIS/GlobFire/v2/FinalPerimeters (excluding global polygon artifacts >=1e11 m^2), MODIS/061/MCD64A1 (BurnDate > 0 with QA land bit), and MODIS/061/MOD14A2 (FireMask >= 7 and >= 8), and multi-depth soil moisture anomalies via ECMWF/ERA5_LAND/MONTHLY_AGGR (0-7, 7-28, 28-100, and 100-289 cm calendar-month z-scores). Attempt 1 hit GEE User memory limit exceeded due to unsimplified Norwegian fjord geometries and nested filterDate inside map; Attempt 2 simplified geometries (1 km), applied tileScale=8, and joined monthly ERA5-Land z-score anomalies with GlobFire event months via ee.Join.saveAll, succeeding cleanly. Included an honest calibration note for non-GEE Norwegian in-situ ground fire counts.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "fire / burned / ERA5 / soil moisture / GAUL"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC_GWIS_GlobFire_v2_FinalPerimeters, MODIS_061_MCD64A1, MODIS_061_MOD14A2, ECMWF_ERA5_LAND_MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2268.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2268.py"
+    }
+  ]
+}

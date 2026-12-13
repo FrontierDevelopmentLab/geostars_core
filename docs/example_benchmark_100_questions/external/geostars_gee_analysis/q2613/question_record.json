@@ -1,0 +1,253 @@
+{
+  "question_id": "q2613",
+  "question": "Across the 2020 Cameron Peak, East Troublesome, Mullen, and Pine Gulch wildfires in Colorado, what total and previously treated areas burned, how did high-severity burn proportions differ across untreated, thinned, clearcut, prescribed-fire, and reburned stands, and how did forest composition shape treatment effects?",
+  "code": "\"\"\"GEE analysis for 2020 Colorado wildfires: burn area, prior treatments/disturbances, and forest composition.\"\"\"\n\nfrom __future__ import annotations\n\nimport ee\nimport geemap\n\n\ndef gee_main(\n    min_forest_cover_pct: float = 20.0,\n    thinning_min_drop_pct: float = 10.0,\n    thinning_min_residual_pct: float = 15.0,\n    scale_m: int = 90,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify burned areas and high-severity burn proportions across stand regimes and forest types.\n\n    Analyzes the 2020 Cameron Peak, East Troublesome, Mullen, and Pine Gulch wildfires using:\n    - USFS/GTAC/MTBS/burned_area_boundaries/v1 (2020 fire perimeters and 1984-2019 Wildfire / Prescribed Fire history)\n    - USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1 (2020 30m thematic burn severity; class 4 = High Severity)\n    - UMD/hansen/global_forest_change_2025_v1_13 (2000 tree cover and 2001-2019 stand-replacing canopy loss)\n    - NASA/MEASURES/GFCC/TC/v3 (2000 and 2015 30m Landsat VCF tree canopy cover for partial canopy thinning vs clearcut)\n    - LANDFIRE/Vegetation/EVT/v1_4_0 (pre-fire forest composition cohorts)\n    \"\"\"\n    # Rectangular AOI covering northern/western Colorado and southern Wyoming (4 vertices -> fast filtering)\n    search_aoi = ee.Geometry.Rectangle([-109.2, 39.1, -105.1, 41.4], None, False)\n\n    mtbs_perims = ee.FeatureCollection(\"USFS/GTAC/MTBS/burned_area_boundaries/v1\").filterBounds(search_aoi)\n\n    t_2020_start = 1577836800000\n    t_2021_start = 1609459200000\n\n    target_names = [\"CAMERON PEAK\", \"EAST TROUBLESOME\", \"MULLEN\", \"PINE GULCH\"]\n    fires_2020 = mtbs_perims.filter(\n        ee.Filter.And(\n            ee.Filter.gte(\"Ig_Date\", t_2020_start),\n            ee.Filter.lt(\"Ig_Date\", t_2021_start),\n            ee.Filter.inList(\"Incid_Name\", target_names),\n        )\n    )\n\n    def add_area_props(feat: ee.Feature) -> ee.Feature:\n        area_m2 = feat.geometry().area(maxError=30)\n        return feat.set({\"poly_area_ha\": area_m2.divide(1e4)})\n\n    fire_list_expr = (\n        fires_2020.map(add_area_props)\n        .reduceColumns(ee.Reducer.toList(3), [\"Incid_Name\", \"poly_area_ha\", \"BurnBndAc\"])\n        .get(\"list\")\n    )\n\n    # Rasterize 2020 target fire perimeters directly without expensive polygon union\n    in_2020_fires = ee.Image(0).byte().paint(fires_2020, 1).gt(0)\n\n    # Pre-2020 MTBS fire history (1984-2019)\n    prior_mtbs = mtbs_perims.filter(ee.Filter.lt(\"Ig_Date\", t_2020_start))\n    prior_wildfires = prior_mtbs.filter(ee.Filter.eq(\"Incid_Type\", \"Wildfire\"))\n    prior_rx_fires = prior_mtbs.filter(\n        ee.Filter.inList(\"Incid_Type\", [\"Prescribed Fire\", \"Wildland Fire Use\"])\n    )\n\n    reburned_mask = ee.Image(0).byte().paint(prior_wildfires, 1).gt(0)\n    rx_fire_mask = ee.Image(0).byte().paint(prior_rx_fires, 1).gt(0)\n\n    # 2020 MTBS thematic burn severity (1=Unburned/Low, 2=Low, 3=Moderate, 4=High, 5=Increased Greenness)\n    sev_2020 = (\n        ee.ImageCollection(\"USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1\")\n        .filterDate(\"2020-01-01\", \"2021-01-01\")\n        .filterBounds(search_aoi)\n        .select(\"Severity\")\n        .mosaic()\n    )\n    valid_sev_mask = in_2020_fires.And(sev_2020.gte(1)).And(sev_2020.lte(5))\n    is_high_sev = sev_2020.eq(4)\n\n    # Hansen Global Forest Change v1.13 (2000-2025)\n    hansen = ee.Image(\"UMD/hansen/global_forest_change_2025_v1_13\")\n    tc2000 = hansen.select(\"treecover2000\")\n    lossyear = hansen.select(\"lossyear\")\n    pre2020_loss = lossyear.gte(1).And(lossyear.lte(19))\n\n    # NASA GFCC 30m tree canopy cover in 2000 and 2015 (valid range 0..100%)\n    gfcc_col = (\n        ee.ImageCollection(\"NASA/MEASURES/GFCC/TC/v3\")\n        .filterBounds(search_aoi)\n        .select(\"tree_canopy_cover\")\n    )\n\n    def clean_gfcc(img: ee.Image) -> ee.Image:\n        return img.updateMask(img.lte(100))\n\n    gfcc_2000 = gfcc_col.filterDate(\"2000-01-01\", \"2001-01-01\").map(clean_gfcc).mean().unmask(tc2000)\n    gfcc_2015 = gfcc_col.filterDate(\"2015-01-01\", \"2016-01-01\").map(clean_gfcc).mean().unmask(tc2000)\n    canopy_drop_2000_2015 = gfcc_2000.subtract(gfcc_2015)\n\n    # LANDFIRE EVT v1.4.0 pre-fire vegetation composition\n    evt = (\n        ee.ImageCollection(\"LANDFIRE/Vegetation/EVT/v1_4_0\")\n        .filterBounds(search_aoi)\n        .select(\"EVT\")\n        .mosaic()\n    )\n\n    is_lodgepole = evt.eq(3050).Or(evt.eq(3167))\n    is_spruce_fir = evt.eq(3055).Or(evt.eq(3056)).Or(evt.eq(3046)).Or(evt.eq(3057))\n    is_ponderosa_mc = (\n        evt.eq(3054)\n        .Or(evt.eq(3117))\n        .Or(evt.eq(3051))\n        .Or(evt.eq(3052))\n        .Or(evt.eq(3049))\n        .Or(evt.eq(3045))\n        .Or(evt.eq(3047))\n        .Or(evt.eq(3053))\n        .Or(evt.eq(3166))\n    )\n    is_pinyon_juniper = evt.eq(3016).Or(evt.eq(3019)).Or(evt.eq(3059)).Or(evt.eq(3119))\n    is_aspen = evt.eq(3011).Or(evt.eq(3061)).Or(evt.eq(3009)).Or(evt.eq(3159)).Or(evt.eq(3160))\n\n    comp_group = (\n        ee.Image(0)\n        .where(is_aspen, 5)\n        .where(is_pinyon_juniper, 4)\n        .where(is_ponderosa_mc, 3)\n        .where(is_spruce_fir, 2)\n        .where(is_lodgepole, 1)\n    )\n\n    is_forested = (\n        comp_group.gt(0)\n        .Or(tc2000.gte(min_forest_cover_pct))\n        .Or(gfcc_2000.gte(min_forest_cover_pct))\n    )\n\n    no_prior_fire = reburned_mask.Not().And(rx_fire_mask.Not())\n    clearcut_proxy = is_forested.And(no_prior_fire).And(\n        pre2020_loss.Or(\n            gfcc_2000.gte(min_forest_cover_pct)\n            .And(canopy_drop_2000_2015.gte(25.0))\n            .And(gfcc_2015.lt(thinning_min_residual_pct))\n        )\n    )\n    thinned_proxy = (\n        is_forested.And(no_prior_fire)\n        .And(clearcut_proxy.Not())\n        .And(canopy_drop_2000_2015.gte(thinning_min_drop_pct))\n        .And(gfcc_2015.gte(thinning_min_residual_pct))\n    )\n\n    stand_regime = (\n        ee.Image(0)\n        .where(is_forested, 1)\n        .where(thinned_proxy, 2)\n        .where(clearcut_proxy, 3)\n        .where(is_forested.And(rx_fire_mask), 4)\n        .where(is_forested.And(reburned_mask), 5)\n    )\n\n    combo_code = (\n        comp_group.multiply(100)\n        .add(stand_regime.multiply(10))\n        .add(is_high_sev.toInt())\n        .updateMask(valid_sev_mask)\n        .rename(\"combo_code\")\n    )\n\n    area_ha_img = ee.Image.pixelArea().divide(1e4).updateMask(valid_sev_mask).rename(\"area_ha\")\n\n    grouped_expr = (\n        area_ha_img.addBands(combo_code)\n        .reduceRegion(\n            reducer=ee.Reducer.sum().group(groupField=1, groupName=\"code\"),\n            geometry=search_aoi,\n            scale=scale_m,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        .get(\"groups\")\n    )\n\n    payload = ee.Dictionary(\n        {\n            \"fire_list\": fire_list_expr,\n            \"groups\": grouped_expr,\n        }\n    ).getInfo()\n\n    if payload is None:\n        raise ValueError(\"GEE dictionary evaluation returned None.\")\n\n    fire_list = payload.get(\"fire_list\") or []\n    if len(fire_list) < 4:\n        raise ValueError(f\"Expected 4 target 2020 MTBS wildfire perimeters, found {len(fire_list)}\")\n\n    per_fire_ha: dict[str, float] = {}\n    for name, area_ha, _acres in fire_list:\n        per_fire_ha[str(name)] = per_fire_ha.get(str(name), 0.0) + float(area_ha)\n\n    total_perimeter_ha = sum(per_fire_ha.values())\n    groups_raw = payload.get(\"groups\") or []\n    if len(groups_raw) == 0:\n        raise ValueError(\"Grouped area reduction returned no pixel summaries.\")\n\n    total_mapped_burned_ha = 0.0\n    total_high_sev_ha = 0.0\n    regime_tot_ha = {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0}\n    regime_hi_ha = {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0}\n\n    comp_regime_tot: dict[tuple[int, int], float] = {}\n    comp_regime_hi: dict[tuple[int, int], float] = {}\n\n    for item in groups_raw:\n        code = int(item[\"code\"])\n        ha = float(item[\"sum\"])\n        c_grp = code // 100\n        s_reg = (code % 100) // 10\n        hi = code % 10\n\n        total_mapped_burned_ha += ha\n        if hi == 1:\n            total_high_sev_ha += ha\n\n        regime_tot_ha[s_reg] = regime_tot_ha.get(s_reg, 0.0) + ha\n        if hi == 1:\n            regime_hi_ha[s_reg] = regime_hi_ha.get(s_reg, 0.0) + ha\n\n        key = (c_grp, s_reg)\n        comp_regime_tot[key] = comp_regime_tot.get(key, 0.0) + ha\n        if hi == 1:\n            comp_regime_hi[key] = comp_regime_hi.get(key, 0.0) + ha\n\n    def pct(num: float, den: float) -> float:\n        return (100.0 * num / den) if den > 0.0 else 0.0\n\n    previously_treated_disturbed_ha = (\n        regime_tot_ha[2] + regime_tot_ha[3] + regime_tot_ha[4] + regime_tot_ha[5]\n    )\n    active_silvicultural_rx_ha = regime_tot_ha[2] + regime_tot_ha[3] + regime_tot_ha[4]\n    total_forested_burned_ha = regime_tot_ha[1] + previously_treated_disturbed_ha\n\n    def comp_stats(c_id: int) -> tuple[float, float, float, float]:\n        unt_tot = comp_regime_tot.get((c_id, 1), 0.0)\n        unt_hi = comp_regime_hi.get((c_id, 1), 0.0)\n        trt_tot = sum(comp_regime_tot.get((c_id, r), 0.0) for r in (2, 3, 4, 5))\n        trt_hi = sum(comp_regime_hi.get((c_id, r), 0.0) for r in (2, 3, 4, 5))\n        unt_p = pct(unt_hi, unt_tot)\n        trt_p = pct(trt_hi, trt_tot)\n        return unt_tot + trt_tot, unt_p, trt_p, unt_p - trt_p\n\n    lp_ha, lp_unt_hi_pct, lp_trt_hi_pct, lp_diff_pp = comp_stats(1)\n    sf_ha, sf_unt_hi_pct, sf_trt_hi_pct, sf_diff_pp = comp_stats(2)\n    pm_ha, pm_unt_hi_pct, pm_trt_hi_pct, pm_diff_pp = comp_stats(3)\n    pj_ha, pj_unt_hi_pct, pj_trt_hi_pct, pj_diff_pp = comp_stats(4)\n    as_ha, as_unt_hi_pct, as_trt_hi_pct, as_diff_pp = comp_stats(5)\n\n    metrics = [\n        (\"total_perimeter_burned_area\", round(total_perimeter_ha, 2), \"ha\"),\n        (\"total_perimeter_burned_area_km2\", round(total_perimeter_ha / 100.0, 2), \"km^2\"),\n        (\"total_mapped_severity_burned_area\", round(total_mapped_burned_ha, 2), \"ha\"),\n        (\"cameron_peak_burned_area\", round(per_fire_ha.get(\"CAMERON PEAK\", 0.0), 2), \"ha\"),\n        (\"east_troublesome_burned_area\", round(per_fire_ha.get(\"EAST TROUBLESOME\", 0.0), 2), \"ha\"),\n        (\"mullen_burned_area\", round(per_fire_ha.get(\"MULLEN\", 0.0), 2), \"ha\"),\n        (\"pine_gulch_burned_area\", round(per_fire_ha.get(\"PINE GULCH\", 0.0), 2), \"ha\"),\n        (\"total_forested_burned_area\", round(total_forested_burned_ha, 2), \"ha\"),\n        (\"previously_treated_or_disturbed_burned_area\", round(previously_treated_disturbed_ha, 2), \"ha\"),\n        (\"previously_treated_non_reburn_burned_area\", round(active_silvicultural_rx_ha, 2), \"ha\"),\n        (\"untreated_forest_burned_area\", round(regime_tot_ha[1], 2), \"ha\"),\n        (\"thinned_stand_burned_area\", round(regime_tot_ha[2], 2), \"ha\"),\n        (\"clearcut_stand_burned_area\", round(regime_tot_ha[3], 2), \"ha\"),\n        (\"prescribed_fire_stand_burned_area\", round(regime_tot_ha[4], 2), \"ha\"),\n        (\"reburned_stand_burned_area\", round(regime_tot_ha[5], 2), \"ha\"),\n        (\"overall_high_severity_proportion\", round(pct(total_high_sev_ha, total_mapped_burned_ha), 2), \"percentage\"),\n        (\"untreated_high_severity_proportion\", round(pct(regime_hi_ha[1], regime_tot_ha[1]), 2), \"percentage\"),\n        (\"thinned_high_severity_proportion\", round(pct(regime_hi_ha[2], regime_tot_ha[2]), 2), \"percentage\"),\n        (\"clearcut_high_severity_proportion\", round(pct(regime_hi_ha[3], regime_tot_ha[3]), 2), \"percentage\"),\n        (\"prescribed_fire_high_severity_proportion\", round(pct(regime_hi_ha[4], regime_tot_ha[4]), 2), \"percentage\"),\n        (\"reburned_high_severity_proportion\", round(pct(regime_hi_ha[5], regime_tot_ha[5]), 2), \"percentage\"),\n        (\"lodgepole_pine_burned_area\", round(lp_ha, 2), \"ha\"),\n        (\"lodgepole_pine_untreated_high_severity_proportion\", round(lp_unt_hi_pct, 2), \"percentage\"),\n        (\"lodgepole_pine_treated_high_severity_proportion\", round(lp_trt_hi_pct, 2), \"percentage\"),\n        (\"lodgepole_pine_high_severity_reduction\", round(lp_diff_pp, 2), \"percentage_points\"),\n        (\"spruce_fir_burned_area\", round(sf_ha, 2), \"ha\"),\n        (\"spruce_fir_untreated_high_severity_proportion\", round(sf_unt_hi_pct, 2), \"percentage\"),\n        (\"spruce_fir_treated_high_severity_proportion\", round(sf_trt_hi_pct, 2), \"percentage\"),\n        (\"spruce_fir_high_severity_reduction\", round(sf_diff_pp, 2), \"percentage_points\"),\n        (\"ponderosa_mixed_conifer_burned_area\", round(pm_ha, 2), \"ha\"),\n        (\"ponderosa_mixed_conifer_untreated_high_severity_proportion\", round(pm_unt_hi_pct, 2), \"percentage\"),\n        (\"ponderosa_mixed_conifer_treated_high_severity_proportion\", round(pm_trt_hi_pct, 2), \"percentage\"),\n        (\"ponderosa_mixed_conifer_high_severity_reduction\", round(pm_diff_pp, 2), \"percentage_points\"),\n        (\"pinyon_juniper_burned_area\", round(pj_ha, 2), \"ha\"),\n        (\"pinyon_juniper_untreated_high_severity_proportion\", round(pj_unt_hi_pct, 2), \"percentage\"),\n        (\"pinyon_juniper_treated_high_severity_proportion\", round(pj_trt_hi_pct, 2), \"percentage\"),\n        (\"aspen_burned_area\", round(as_ha, 2), \"ha\"),\n        (\"aspen_untreated_high_severity_proportion\", round(as_unt_hi_pct, 2), \"percentage\"),\n        (\"aspen_treated_high_severity_proportion\", round(as_trt_hi_pct, 2), \"percentage\"),\n    ]\n\n    blocks = []\n    for var_name, val, units in metrics:\n        blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(blocks)\n\n    m = geemap.Map(center=[40.2, -106.5], zoom=7)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2613/q2613.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load MTBS fire perimeter boundaries (USFS/GTAC/MTBS/burned_area_boundaries/v1) for 2020 Cameron Peak, East Troublesome, Mullen, and Pine Gulch wildfires and 1984-2019 prior fires\"]\n  N2[\"Load 2020 30m thematic burn severity classes (USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1) across the four wildfire footprints\"]\n  N3[\"Load baseline 2000 forest canopy and 2001-2019 stand-replacing disturbance years (UMD/hansen/global_forest_change_2025_v1_13)\"]\n  N4[\"Load 2000-2015 multi-epoch 30m tree canopy cover percentages (NASA/MEASURES/GFCC/TC/v3)\"]\n  N5[\"Load pre-fire Southern Rocky Mountain forest vegetation types (LANDFIRE/Vegetation/EVT/v1_4_0)\"]\n  N6[\"Partition burned forest stands into mutually exclusive pre-2020 disturbance and treatment regimes: untreated, thinned canopy reduction, clearcut stand-replacing removal, prescribed-fire, and wildfire-reburned\"]\n  N7[\"Group pre-fire forest composition into lodgepole pine, spruce-fir, ponderosa pine and mixed conifer, and broadleaf aspen cohorts\"]\n  N8[\"Quantify total and previously treated or disturbed burned areas (ha and km^2), high-severity burn proportions by stand regime, and treatment-by-composition high-severity differences\"]\n\n  N1 --> N6\n  N3 --> N6\n  N4 --> N6\n  N5 --> N7\n  N1 --> N8\n  N2 --> N8\n  N6 --> N8\n  N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "USFS/GTAC/MTBS/burned_area_boundaries/v1",
+    "USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1",
+    "UMD/hansen/global_forest_change_2025_v1_13",
+    "NASA/MEASURES/GFCC/TC/v3",
+    "LANDFIRE/Vegetation/EVT/v1_4_0"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_perimeter_burned_area</VARIABLE_NAME>\n  <VALUE>289363.87</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_perimeter_burned_area_km2</VARIABLE_NAME>\n  <VALUE>2893.64</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_mapped_severity_burned_area</VARIABLE_NAME>\n  <VALUE>288766.81</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>cameron_peak_burned_area</VARIABLE_NAME>\n  <VALUE>84439.43</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>east_troublesome_burned_area</VARIABLE_NAME>\n  <VALUE>76371.24</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mullen_burned_area</VARIABLE_NAME>\n  <VALUE>72703.58</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pine_gulch_burned_area</VARIABLE_NAME>\n  <VALUE>55849.62</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_forested_burned_area</VARIABLE_NAME>\n  <VALUE>249380.99</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>previously_treated_or_disturbed_burned_area</VARIABLE_NAME>\n  <VALUE>78854.46</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>previously_treated_non_reburn_burned_area</VARIABLE_NAME>\n  <VALUE>72423.36</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>untreated_forest_burned_area</VARIABLE_NAME>\n  <VALUE>170526.54</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>thinned_stand_burned_area</VARIABLE_NAME>\n  <VALUE>26898.34</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>clearcut_stand_burned_area</VARIABLE_NAME>\n  <VALUE>45525.01</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prescribed_fire_stand_burned_area</VARIABLE_NAME>\n  <VALUE>0.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reburned_stand_burned_area</VARIABLE_NAME>\n  <VALUE>6431.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>overall_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>29.39</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>36.56</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>thinned_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>52.23</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>clearcut_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>13.44</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prescribed_fire_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>0.0</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reburned_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>3.7</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lodgepole_pine_burned_area</VARIABLE_NAME>\n  <VALUE>115258.94</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lodgepole_pine_untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>40.93</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lodgepole_pine_treated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>23.59</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lodgepole_pine_high_severity_reduction</VARIABLE_NAME>\n  <VALUE>17.34</VALUE>\n  <UNITS>percentage_points</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spruce_fir_burned_area</VARIABLE_NAME>\n  <VALUE>39283.91</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spruce_fir_untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>53.65</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spruce_fir_treated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>54.59</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spruce_fir_high_severity_reduction</VARIABLE_NAME>\n  <VALUE>-0.94</VALUE>\n  <UNITS>percentage_points</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ponderosa_mixed_conifer_burned_area</VARIABLE_NAME>\n  <VALUE>33827.12</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ponderosa_mixed_conifer_untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>32.63</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ponderosa_mixed_conifer_treated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>15.83</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ponderosa_mixed_conifer_high_severity_reduction</VARIABLE_NAME>\n  <VALUE>16.79</VALUE>\n  <UNITS>percentage_points</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pinyon_juniper_burned_area</VARIABLE_NAME>\n  <VALUE>15954.05</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pinyon_juniper_untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>16.42</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pinyon_juniper_treated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>10.04</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspen_burned_area</VARIABLE_NAME>\n  <VALUE>31864.26</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspen_untreated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>24.63</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aspen_treated_high_severity_proportion</VARIABLE_NAME>\n  <VALUE>20.41</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & calibration note: Burned areas, 2020 high-severity burn proportions (MTBS class 4), prior wildfire reburns (1984-2019 MTBS Wildfires), satellite canopy-disturbance proxies (Hansen GFC 2001-2019 stand-replacing removal and NASA GFCC 2000-2015 partial canopy loss), and pre-fire LANDFIRE EVT forest composition cohorts are computed directly from public GEE archives. Agency silvicultural treatment polygons (e.g., USFS FACTS / Colorado state forestry records needed to separate mechanical thinning from bark-beetle canopy loss and to map <405 ha prescribed burns omitted by MTBS's 1,000-acre western mapping threshold) are not hosted in GEE.",
+  "results": [
+    {
+      "variable_name": "total_perimeter_burned_area",
+      "value": 289363.87,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_perimeter_burned_area_km2",
+      "value": 2893.64,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_mapped_severity_burned_area",
+      "value": 288766.81,
+      "units": "ha"
+    },
+    {
+      "variable_name": "cameron_peak_burned_area",
+      "value": 84439.43,
+      "units": "ha"
+    },
+    {
+      "variable_name": "east_troublesome_burned_area",
+      "value": 76371.24,
+      "units": "ha"
+    },
+    {
+      "variable_name": "mullen_burned_area",
+      "value": 72703.58,
+      "units": "ha"
+    },
+    {
+      "variable_name": "pine_gulch_burned_area",
+      "value": 55849.62,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_forested_burned_area",
+      "value": 249380.99,
+      "units": "ha"
+    },
+    {
+      "variable_name": "previously_treated_or_disturbed_burned_area",
+      "value": 78854.46,
+      "units": "ha"
+    },
+    {
+      "variable_name": "previously_treated_non_reburn_burned_area",
+      "value": 72423.36,
+      "units": "ha"
+    },
+    {
+      "variable_name": "untreated_forest_burned_area",
+      "value": 170526.54,
+      "units": "ha"
+    },
+    {
+      "variable_name": "thinned_stand_burned_area",
+      "value": 26898.34,
+      "units": "ha"
+    },
+    {
+      "variable_name": "clearcut_stand_burned_area",
+      "value": 45525.01,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prescribed_fire_stand_burned_area",
+      "value": 0.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "reburned_stand_burned_area",
+      "value": 6431.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "overall_high_severity_proportion",
+      "value": 29.39,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "untreated_high_severity_proportion",
+      "value": 36.56,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "thinned_high_severity_proportion",
+      "value": 52.23,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "clearcut_high_severity_proportion",
+      "value": 13.44,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prescribed_fire_high_severity_proportion",
+      "value": 0.0,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "reburned_high_severity_proportion",
+      "value": 3.7,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "lodgepole_pine_burned_area",
+      "value": 115258.94,
+      "units": "ha"
+    },
+    {
+      "variable_name": "lodgepole_pine_untreated_high_severity_proportion",
+      "value": 40.93,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "lodgepole_pine_treated_high_severity_proportion",
+      "value": 23.59,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "lodgepole_pine_high_severity_reduction",
+      "value": 17.34,
+      "units": "percentage_points"
+    },
+    {
+      "variable_name": "spruce_fir_burned_area",
+      "value": 39283.91,
+      "units": "ha"
+    },
+    {
+      "variable_name": "spruce_fir_untreated_high_severity_proportion",
+      "value": 53.65,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "spruce_fir_treated_high_severity_proportion",
+      "value": 54.59,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "spruce_fir_high_severity_reduction",
+      "value": -0.94,
+      "units": "percentage_points"
+    },
+    {
+      "variable_name": "ponderosa_mixed_conifer_burned_area",
+      "value": 33827.12,
+      "units": "ha"
+    },
+    {
+      "variable_name": "ponderosa_mixed_conifer_untreated_high_severity_proportion",
+      "value": 32.63,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "ponderosa_mixed_conifer_treated_high_severity_proportion",
+      "value": 15.83,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "ponderosa_mixed_conifer_high_severity_reduction",
+      "value": 16.79,
+      "units": "percentage_points"
+    },
+    {
+      "variable_name": "pinyon_juniper_burned_area",
+      "value": 15954.05,
+      "units": "ha"
+    },
+    {
+      "variable_name": "pinyon_juniper_untreated_high_severity_proportion",
+      "value": 16.42,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "pinyon_juniper_treated_high_severity_proportion",
+      "value": 10.04,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspen_burned_area",
+      "value": 31864.26,
+      "units": "ha"
+    },
+    {
+      "variable_name": "aspen_untreated_high_severity_proportion",
+      "value": 24.63,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "aspen_treated_high_severity_proportion",
+      "value": 20.41,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 132.17,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 52.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 59.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 21.17,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded five STAC-verified GEE datasets: USFS/GTAC/MTBS/burned_area_boundaries/v1 for the 2020 Cameron Peak, East Troublesome, Mullen, and Pine Gulch perimeters plus 1984-2019 Wildfire and Prescribed Fire history; USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1 for 2020 thematic severity (classes 1-5 valid, class 4 high severity); UMD/hansen/global_forest_change_2025_v1_13 (lossyear 1-19) and NASA/MEASURES/GFCC/TC/v3 (2000 vs 2015 canopy cover <=100%) for pre-2020 stand-replacing clearcut vs partial canopy thinning proxies; and LANDFIRE/Vegetation/EVT/v1_4_0 for Rocky Mountain lodgepole pine, spruce-fir, ponderosa/mixed conifer, pinyon-juniper, and aspen cohorts. Initial runs hit GEE Restricted Mode HTTP 429 concurrency limits; consolidating server-side calls into one ee.Dictionary RPC and replacing FeatureCollection polygon union with rasterized perimeter masks resolved the 429 bottleneck and completed in 21.17s.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2613.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2613.py"
+    }
+  ]
+}

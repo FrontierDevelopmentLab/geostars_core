@@ -1,0 +1,753 @@
+{
+  "question_id": "q0005",
+  "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+  "mode": "conceptual_eo",
+  "overall_status": "fail",
+  "components": [
+    {
+      "component": "physics",
+      "status": "fail",
+      "findings": [
+        {
+          "check_id": "PHY-03",
+          "check_name": "band_wavelength_resolution",
+          "status": "warn",
+          "severity": "warning",
+          "message": "Candidate queries band 'HH' from Sentinel-1 IW-mode imagery over continental Europe (Croatia), where Sentinel-1 IW acquires dual-pol VV+VH rather than HH, and uses unscaled/unmasked COPERNICUS/S2_SR without scene-level SCL/QA60 cloud pixel masking.",
+          "details": null
+        },
+        {
+          "check_id": "PHY-04",
+          "check_name": "eo_physics_assessment",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Critical SAR & DEM physics violations: (1) DInSAR displacement and interferometric coherence cannot be computed from amplitude-only COPERNICUS/S1_GRD (radar phase is discarded in GRD; SLC complex phase is required, and .coherence() does not exist on ee.ImageCollection); (2) static Feb 2000 USGS/SRTMGL1_003 (30 m) has no post-2018 topography to measure syn-landslide subsidence, and max-min over a 5 km circle measures regional valley relief rather than landslide drop; (3) coherence-thresholded area (ha) is substituted for DInSAR displacement magnitude (cm/m).",
+          "details": null
+        },
+        {
+          "check_id": "PHY-01",
+          "check_name": "mission_temporal_validity",
+          "status": "pass",
+          "severity": "info",
+          "message": "Operational dates consistent for 3 detected EO mission(s): sentinel-1, sentinel-2, srtm.",
+          "details": null
+        },
+        {
+          "check_id": "PHY-02",
+          "check_name": "sensor_capability_validity",
+          "status": "pass",
+          "severity": "info",
+          "message": "No sensor modality or capability contradictions detected.",
+          "details": null
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+        "detected_missions": [
+          {
+            "mission_id": "sentinel-2",
+            "name": "Sentinel-2 (MSI Optical)",
+            "start_year": 2015,
+            "end_year": null,
+            "modalities": [
+              "optical",
+              "multispectral"
+            ],
+            "nominal_resolutions_m": [
+              10.0,
+              20.0,
+              60.0
+            ]
+          },
+          {
+            "mission_id": "srtm",
+            "name": "SRTM (Shuttle Radar Topography Mission)",
+            "start_year": 2000,
+            "end_year": 2000,
+            "modalities": [
+              "dem",
+              "insar"
+            ],
+            "nominal_resolutions_m": [
+              30.0,
+              90.0
+            ]
+          },
+          {
+            "mission_id": "sentinel-1",
+            "name": "Sentinel-1 (C-band SAR)",
+            "start_year": 2014,
+            "end_year": null,
+            "modalities": [
+              "sar",
+              "radar"
+            ],
+            "nominal_resolutions_m": [
+              10.0,
+              20.0,
+              40.0
+            ]
+          }
+        ],
+        "temporal_issues": 0,
+        "capability_issues": 0,
+        "band_resolution_issues": 0
+      }
+    },
+    {
+      "component": "formulas",
+      "status": "pass",
+      "findings": [
+        {
+          "check_id": "FRM-01",
+          "check_name": "index_known",
+          "status": "pass",
+          "severity": "info",
+          "message": "Spectral index NDVI matches reference table ((NIR - RED) / (NIR + RED)).",
+          "details": {
+            "formula": "(NIR - RED) / (NIR + RED)",
+            "bands": {
+              "NIR": "B8",
+              "RED": "B4"
+            }
+          }
+        },
+        {
+          "check_id": "MTH-01",
+          "check_name": "calculation_replication",
+          "status": "pass",
+          "severity": "info",
+          "message": "No inline arithmetic expressions found in response.",
+          "details": null
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "detected_indices": [
+          "NDVI"
+        ],
+        "checked_unit_conversions": [],
+        "arithmetic_expressions_checked": 0,
+        "prose_only_mode": true
+      }
+    },
+    {
+      "component": "compatibility",
+      "status": "fail",
+      "findings": [
+        {
+          "check_id": "CMP-01",
+          "check_name": "dataset_appropriateness",
+          "status": "fail",
+          "severity": "critical",
+          "message": "COPERNICUS/S1_GRD lacks complex phase required for DInSAR displacement and coherence; static year-2000 USGS/SRTMGL1_003 (30 m) cannot measure March 2018 landslide subsidence; WSF/WSF_2015/v1 is an invalid GEE asset ID and 10 m binary settlement masks cannot count destroyed households; deprecated COPERNICUS/S2_SR lacks harmonized March 2018 L2A coverage.",
+          "details": null
+        },
+        {
+          "check_id": "CMP-02",
+          "check_name": "operation_ordering",
+          "status": "warn",
+          "severity": "warning",
+          "message": "The polarization- and mode-filtered Sentinel-1 collection (s1) is discarded on line 80, where an unfiltered COPERNICUS/S1_GRD collection mixing ascending/descending orbits and polarizations is passed directly to a non-existent .coherence() call.",
+          "details": null
+        },
+        {
+          "check_id": "CMP-03",
+          "check_name": "missing_steps",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Omit pre- vs. post-event change detection (dNDVI or bi-temporal SAR), pixel-level cloud/snow/water masking (QA60/SCL/Cloud Score+), and landslide-scarp spatial localization, applying static March NDVI < 0.3 and DEM max-min across an entire 5 km radius (78.5 km2) circle.",
+          "details": null
+        },
+        {
+          "check_id": "CMP-04",
+          "check_name": "domain_concerns",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Impervious roofs and roads naturally exhibit NDVI < 0.3, so masking WSF built pixels with NDVI < 0.3 counts every 10 m urban pixel in Hrvatska Kostajnica and neighboring Bosanska Kostajnica as a destroyed household; furthermore, area (ha) is output instead of DInSAR displacement (cm/m), regional relief is output instead of landslide drop, and execution crashes on Reducer.combine(outputSuffix=...).",
+          "details": null
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "summary": "The candidate GEE methodology fails scientific coherence across all four requested observables: it attempts phase-based DInSAR/coherence on amplitude-only S1_GRD, measures 5 km regional SRTM 2000 relief instead of landslide elevation drop, applies single-date winter NDVI < 0.3 without change detection or water/cloud masking over 78.5 km2, counts all low-NDVI urban pixels as destroyed households, and fails to execute."
+      }
+    },
+    {
+      "component": "litwebreview",
+      "status": "fail",
+      "findings": [
+        {
+          "check_id": "LIT-01",
+          "check_name": "answer_comparability",
+          "status": "pass",
+          "severity": "info",
+          "message": "1 of 8 external source(s) provide a direct comparable answer; 4 partially comparable; 3 contextual/not comparable (noted mismatches on non-direct items: no direct answer, metric definition, sensor/methodology, spatial extent). Podolszki et al. (2022, Sensors, DOI: 10.3390/s22010177) provides a directly comparable peer-reviewed case study answering all four parts of the Hrvatska Kostajnica March 2018 landslide question, complemented by partially comparable Croatian government/Red Cross/news records on household destruction and contextual SAR/DInSAR literature.",
+          "details": {
+            "source_count": 8,
+            "comparability_counts": {
+              "direct_comparable": 1,
+              "partially_comparable": 4,
+              "contextual_only": 3,
+              "not_comparable": 0,
+              "unclassified": 0
+            },
+            "direct_comparable_count": 1,
+            "partially_comparable_count": 4,
+            "contextual_or_noncomparable_count": 3,
+            "unclassified_count": 0,
+            "observed_mismatch_dimensions": [
+              "no_direct_answer",
+              "metric_definition",
+              "sensor_methodology",
+              "spatial_extent"
+            ]
+          }
+        },
+        {
+          "check_id": "LIT-02",
+          "check_name": "source_coverage",
+          "status": "pass",
+          "severity": "info",
+          "message": "Reviewed 8 unique external source(s) across 5 category(ies) (arXiv / Preprint: 1, Government / Space Agency: 2, Peer-Reviewed Journal: 3, News & Journalism: 1, Scientific Community Report: 1).",
+          "details": {
+            "source_count": 8,
+            "source_type_counts": {
+              "journal_article": 3,
+              "government_agency": 2,
+              "scientific_community": 1,
+              "news_media": 1,
+              "arxiv_preprint": 1
+            },
+            "tier_counts": {
+              "tier1_authoritative": 5,
+              "tier2_scientific_preprint": 2,
+              "tier3_news_report": 1
+            },
+            "comparability_counts": {
+              "direct_comparable": 1,
+              "partially_comparable": 4,
+              "contextual_only": 3,
+              "not_comparable": 0,
+              "unclassified": 0
+            }
+          }
+        },
+        {
+          "check_id": "LIT-04",
+          "check_name": "qualitative_consensus",
+          "status": "fail",
+          "severity": "critical",
+          "message": "External authoritative literature contradicts the candidate's conceptual EO pipeline and confirms every physics and compatibility failure flagged in Steps 1 and 3: S1_GRD lacks phase for DInSAR, C-band SLC DInSAR itself decorrelates/aliases on sudden meter-scale failure (>2.8 cm half-wavelength) while showing no pre-failure creep, static 2000 SRTM over a 5 km circle cannot measure the ~60\u201361 m crown-to-toe drop or ~26\u201330 m scarp, and ~10 destroyed/damaged households cannot be counted by summing 10 m low-NDVI urban pixels.",
+          "details": {
+            "consensus_verdict": "contradicted"
+          }
+        },
+        {
+          "check_id": "LIT-05",
+          "check_name": "validation_triangulation",
+          "status": "pass",
+          "severity": "info",
+          "message": "Triangulated external evidence across 2 prior validation finding(s) from Steps 1-7.",
+          "details": {
+            "triangulation_count": 2
+          }
+        },
+        {
+          "check_id": "LIT-06",
+          "check_name": "contradiction_flag",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Contradiction on 'Candidate proposes measuring March 2018 Hrvatska Kostajnica DInSAR displacement via COPERNICUS/S1_GRD .coherence() < 0.7 area (ha), elevation drop via 5 km regional SRTM 2000 max-min, and destroyed households via WSF built pixels where March NDVI < 0.3, while returning no numeric values (exec_ok=false).': Podolszki et al. (2022, DOI: 10.3390/s22010177) and Croatian authorities establish that: (1) active slide area was ~5 ha (~300 x 300 m); (2) crown-to-toe elevation drop was ~60\u201361 m (175 m to 114 m a.s.l.; ~26\u201330 m head scarp); (3) Sentinel-1 C-band SLC DInSAR could NOT capture the sudden multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping limit and detected no pre-failure creep (only ~2 cm minor localized background signals); and (4) ~10 households along Stari put were destroyed or heavily damaged. (Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia)",
+          "details": {
+            "claim": "Candidate proposes measuring March 2018 Hrvatska Kostajnica DInSAR displacement via COPERNICUS/S1_GRD .coherence() < 0.7 area (ha), elevation drop via 5 km regional SRTM 2000 max-min, and destroyed households via WSF built pixels where March NDVI < 0.3, while returning no numeric values (exec_ok=false).",
+            "external_evidence": "Podolszki et al. (2022, DOI: 10.3390/s22010177) and Croatian authorities establish that: (1) active slide area was ~5 ha (~300 x 300 m); (2) crown-to-toe elevation drop was ~60\u201361 m (175 m to 114 m a.s.l.; ~26\u201330 m head scarp); (3) Sentinel-1 C-band SLC DInSAR could NOT capture the sudden multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping limit and detected no pre-failure creep (only ~2 cm minor localized background signals); and (4) ~10 households along Stari put were destroyed or heavily damaged.",
+            "severity": "critical",
+            "source_title": "Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia",
+            "source_url": "https://doi.org/10.3390/s22010177",
+            "explanation": ""
+          }
+        },
+        {
+          "check_id": "LIT-07",
+          "check_name": "source_verification",
+          "status": "pass",
+          "severity": "info",
+          "message": "All 8 deduplicated source(s) carry valid URL, DOI, or arXiv identifiers.",
+          "details": {
+            "verified_count": 12
+          }
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "consensus_verdict": "contradicted",
+        "executive_synthesis": "The candidate arm (eve_gee_codegen_rag) crashed during GEE execution (exec_ok=false) and yielded zero numeric answers, while proposing scientifically invalid GEE proxies. Directly comparable peer-reviewed research on the March 13, 2018 Hrvatska Kostajnica landslide (Podolszki et al., 2022, Sensors 22(1):177) and Croatian official records establish an active landslide area of ~5 ha (~300 x 300 m; ~12.5 ha wider zone), a ~60\u201361 m crown-to-toe elevation drop (175 m to 114 m a.s.l., ~26\u201330 m main scarp), ~10 destroyed or heavily damaged households along Stari put, and that Sentinel-1 C-band DInSAR could not resolve the sudden multi-meter failure (>2.8 cm half-wavelength phase limit) and found no long-term precursory creep.",
+        "queries_executed": [
+          "Hrvatska Kostajnica landslide 2018",
+          "Sentinel-1 DInSAR landslide phase aliasing decorrelation C-band",
+          "SAR interferometry landslide displacement Sentinel-1",
+          "\"Hrvatska Kostajnica\" landslide 2018 area \"Sentinel-1\" DInSAR displacement",
+          "\"Hrvatska Kostajnica\" March 2018 landslide area elevation drop households OR houses destroyed damaged",
+          "\"Kubarnovo brdo\" \"Hrvatska Kostajnica\" landslide DOI OR MDPI OR Landslides OR \"Remote Sensing\"",
+          "\"10.3390/s22010177\" \"Hrvatska Kostajnica\" DInSAR displacement ha households elevation",
+          "\"Hrvatska Kostajnica\" klizi\u0161te o\u017eujak 2018 ku\u0107e"
+        ],
+        "source_count": 8,
+        "source_type_counts": {
+          "journal_article": 3,
+          "government_agency": 2,
+          "scientific_community": 1,
+          "news_media": 1,
+          "arxiv_preprint": 1
+        },
+        "tier_counts": {
+          "tier1_authoritative": 5,
+          "tier2_scientific_preprint": 2,
+          "tier3_news_report": 1
+        },
+        "comparability_counts": {
+          "direct_comparable": 1,
+          "partially_comparable": 4,
+          "contextual_only": 3,
+          "not_comparable": 0,
+          "unclassified": 0
+        },
+        "direct_comparable_count": 1,
+        "partially_comparable_count": 4,
+        "contextual_or_noncomparable_count": 3,
+        "unclassified_comparability_count": 0,
+        "observed_mismatch_dimensions": [
+          "no_direct_answer",
+          "metric_definition",
+          "sensor_methodology",
+          "spatial_extent"
+        ],
+        "tolerance": 0.25,
+        "sources": [
+          {
+            "title": "Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia",
+            "url": "https://doi.org/10.3390/s22010177",
+            "doi": "10.3390/s22010177",
+            "arxiv_id": "",
+            "source_type": "journal_article",
+            "authority_tier": "tier1_authoritative",
+            "venue_or_org": "Sensors (MDPI)",
+            "authors": [
+              "Laszlo Podolszki",
+              "Ivan Kosovi\u0107",
+              "Tomislav Novosel",
+              "Tomislav Kure\u010di\u0107"
+            ],
+            "year": 2022,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "The March 13, 2018 rotational/composite landslide covered ~5 ha (~300 x 300 m active slide within a ~12.5 ha broader zone), dropped ~60\u201361 m from crown (~175 m a.s.l.) to toe (~114 m a.s.l., with a ~26\u201330 m main scarp), and destroyed or heavily damaged ~10 households along Stari put Street. Sentinel-1 C-band DInSAR (Dec 2014\u2013Jun 2020) could not capture the sudden multi-meter co-failure displacement because movement exceeded the 2.8 cm half-wavelength limit, and showed no remarkable pre-failure slow creep (only minor ~2 cm localized variations).",
+            "reported_metrics": [
+              "~5 ha active landslide area (~300 x 300 m; ~12.5 ha wider zone)",
+              "~60-61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.; ~26-30 m head scarp)",
+              "0 co-failure multi-meter displacement resolved by C-band DInSAR (>2.8 cm half-wavelength phase-unwrapping limit; ~2 cm minor localized background signals, no pre-failure creep)",
+              "~10 households destroyed or heavily damaged"
+            ],
+            "relevance": "",
+            "comparability": "direct_comparable",
+            "mismatch_dimensions": [],
+            "comparability_notes": "Directly investigates the March 13, 2018 Hrvatska Kostajnica landslide (Kubarnovo brdo / Stari put) and reports active area, crown-to-toe elevation drop, Sentinel-1 C-band DInSAR displacement results, and destroyed/heavily damaged households.",
+            "discovered_via": "crossref",
+            "effective_comparability": "direct_comparable"
+          },
+          {
+            "title": "Croatian Geological Survey (HGI-CGS) Institutional Research Profile & Hrvatska Kostajnica Multi-Level Landslide Investigation",
+            "url": "https://www.hgi-cgs.hr/wp-content/uploads/2025/10/Podolszki-Laszlo-hr.pdf",
+            "doi": "",
+            "arxiv_id": "",
+            "source_type": "government_agency",
+            "authority_tier": "tier1_authoritative",
+            "venue_or_org": "Croatian Geological Survey (HGI-CGS)",
+            "authors": [],
+            "year": 2025,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Documents HGI-CGS emergency geological mapping beginning March 14, 2018 using UAV photogrammetry, airborne LiDAR DEMs, electrical resistivity tomography, and Sentinel-1 radar interferometry.",
+            "reported_metrics": [],
+            "relevance": "",
+            "comparability": "partially_comparable",
+            "mismatch_dimensions": [
+              "no_direct_answer"
+            ],
+            "comparability_notes": "Official national geological survey documentation of the emergency March 14, 2018 UAV, LiDAR, ERT, and Sentinel-1 DInSAR field and remote-sensing campaign in Hrvatska Kostajnica.",
+            "discovered_via": "web_search",
+            "effective_comparability": "partially_comparable"
+          },
+          {
+            "title": "Stambeno zbrinjavanje obitelji \u010dije su ku\u0107e stradale zbog klizi\u0161ta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide)",
+            "url": "https://mpgi.gov.hr/vijesti-8/stambeno-zbrinjavanje-obitelji-cije-su-kuce-stradale-zbog-klizista-6765/6765",
+            "doi": "",
+            "arxiv_id": "",
+            "source_type": "government_agency",
+            "authority_tier": "tier1_authoritative",
+            "venue_or_org": "Ministry of Physical Planning, Construction and State Assets, Republic of Croatia",
+            "authors": [],
+            "year": 2018,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Confirms state housing replacement for families whose homes were destroyed or rendered uninhabitable by the March 13, 2018 Hrvatska Kostajnica landslide.",
+            "reported_metrics": [
+              "~10-11 destroyed/heavily damaged family houses"
+            ],
+            "relevance": "",
+            "comparability": "partially_comparable",
+            "mismatch_dimensions": [
+              "metric_definition",
+              "sensor_methodology"
+            ],
+            "comparability_notes": "Official Croatian government civil/housing recovery bulletin corroborating residential household destruction in Hrvatska Kostajnica without satellite EO measurements.",
+            "discovered_via": "web_search",
+            "effective_comparability": "partially_comparable"
+          },
+          {
+            "title": "Croatian Red Cross Psychosocial Support & Emergency Response to the March 13, 2018 Hrvatska Kostajnica Landslide",
+            "url": "http://www.pfa-ce.eu/news.html",
+            "doi": "",
+            "arxiv_id": "",
+            "source_type": "scientific_community",
+            "authority_tier": "tier2_scientific_preprint",
+            "venue_or_org": "Psychological First Aid in Central Europe (PFA-CE) / Croatian Red Cross",
+            "authors": [],
+            "year": 2018,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Documents immediate evacuation and emergency shelter for families displaced when the March 13, 2018 snowmelt- and flood-triggered landslide destroyed and damaged homes along Stari put.",
+            "reported_metrics": [],
+            "relevance": "",
+            "comparability": "partially_comparable",
+            "mismatch_dimensions": [
+              "metric_definition",
+              "sensor_methodology"
+            ],
+            "comparability_notes": "Humanitarian field assessment of evacuated households on March 13, 2018; does not measure remote-sensing area, elevation drop, or DInSAR phase.",
+            "discovered_via": "web_search",
+            "effective_comparability": "partially_comparable"
+          },
+          {
+            "title": "Klizi\u0161te u Hrvatskoj Kostajnici uni\u0161tilo desetak ku\u0107a, premijer obe\u0107ao pomo\u0107",
+            "url": "https://www.radio-banovina.hr/kliziste-u-hrvatskoj-kostajnici-unistilo-desetak-kuca-premijer-obecao-pomoc/",
+            "doi": "",
+            "arxiv_id": "",
+            "source_type": "news_media",
+            "authority_tier": "tier3_news_report",
+            "venue_or_org": "Radio Banovina",
+            "authors": [],
+            "year": 2018,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Reports approximately ten houses destroyed or severely damaged on Stari put in Hrvatska Kostajnica on March 13, 2018, with residents evacuated safely and zero fatalities.",
+            "reported_metrics": [
+              "~10 houses destroyed or heavily damaged"
+            ],
+            "relevance": "",
+            "comparability": "partially_comparable",
+            "mismatch_dimensions": [
+              "sensor_methodology"
+            ],
+            "comparability_notes": "Contemporaneous regional news coverage of the March 13, 2018 disaster reporting household damage counts from field authorities.",
+            "discovered_via": "web_search",
+            "effective_comparability": "partially_comparable"
+          },
+          {
+            "title": "Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning",
+            "url": "https://doi.org/10.3390/s21206799",
+            "doi": "10.3390/s21206799",
+            "arxiv_id": "",
+            "source_type": "journal_article",
+            "authority_tier": "tier1_authoritative",
+            "venue_or_org": "Sensors (MDPI)",
+            "authors": [
+              "Marios Tzouvaras"
+            ],
+            "year": 2021,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Demonstrates that Sentinel-1 interferometric coherence drop detects rapid surface decorrelation from landslides, but requires co-registered Single Look Complex (SLC) phase pairs.",
+            "reported_metrics": [],
+            "relevance": "",
+            "comparability": "contextual_only",
+            "mismatch_dimensions": [
+              "spatial_extent",
+              "no_direct_answer"
+            ],
+            "comparability_notes": "Methodological SAR study confirming that interferometric coherence requires Sentinel-1 SLC complex phase imagery rather than GRD amplitude products.",
+            "discovered_via": "openalex",
+            "effective_comparability": "contextual_only"
+          },
+          {
+            "title": "The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service",
+            "url": "https://doi.org/10.3390/rs12122043",
+            "doi": "10.3390/rs12122043",
+            "arxiv_id": "",
+            "source_type": "journal_article",
+            "authority_tier": "tier1_authoritative",
+            "venue_or_org": "Remote Sensing (MDPI)",
+            "authors": [
+              "Michele Crosetto",
+              "Lorenzo Solari",
+              "M. Mr\u00f3z",
+              "Joanna Balasis-Levinsen",
+              "Nicola Casagli"
+            ],
+            "year": 2020,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Explains that C-band (5.6 cm wavelength) DInSAR can track mm/yr slow ground deformation from SLC stacks, whereas sudden meter-scale mass movements exceed the 2.8 cm half-wavelength phase-unwrapping threshold.",
+            "reported_metrics": [
+              "2.8 cm half-wavelength phase ambiguity limit for C-band SAR"
+            ],
+            "relevance": "",
+            "comparability": "contextual_only",
+            "mismatch_dimensions": [
+              "spatial_extent",
+              "no_direct_answer"
+            ],
+            "comparability_notes": "Review of Sentinel-1 C-band DInSAR capabilities and physical phase-gradient limitations across Europe.",
+            "discovered_via": "openalex",
+            "effective_comparability": "contextual_only"
+          },
+          {
+            "title": "Improving Landslide Detection on SAR Data through Deep Learning",
+            "url": "https://arxiv.org/abs/2105.00782v1",
+            "doi": "10.1109/lgrs.2021.3127073",
+            "arxiv_id": "2105.00782v1",
+            "source_type": "arxiv_preprint",
+            "authority_tier": "tier2_scientific_preprint",
+            "venue_or_org": "arXiv / IEEE Geoscience and Remote Sensing Letters",
+            "authors": [
+              "Lorenzo Nava",
+              "Oriol Monserrat",
+              "Filippo Catani"
+            ],
+            "year": 2021,
+            "published_date": "",
+            "cited_by_count": null,
+            "key_finding": "Shows Sentinel-1 GRD backscatter intensity can assist post-event scar classification when paired with pre/post change features, but does not provide interferometric phase displacement.",
+            "reported_metrics": [],
+            "relevance": "",
+            "comparability": "contextual_only",
+            "mismatch_dimensions": [
+              "spatial_extent",
+              "sensor_methodology",
+              "no_direct_answer"
+            ],
+            "comparability_notes": "arXiv preprint evaluating Sentinel-1 GRD backscatter vs. Sentinel-2 optical landslide detection, illustrating what GRD amplitude can and cannot measure.",
+            "discovered_via": "arxiv",
+            "effective_comparability": "contextual_only"
+          }
+        ],
+        "metric_comparisons": [],
+        "triangulation_notes": [
+          {
+            "prior_step": "physics",
+            "check_ids": [
+              "PHY-03",
+              "PHY-04"
+            ],
+            "internal_finding": "Candidate attempts DInSAR/coherence on amplitude-only COPERNICUS/S1_GRD (with non-existent .coherence() and 'HH' band) and uses static year-2000 SRTM over a 5 km circle for 2018 elevation drop.",
+            "external_context": "Podolszki et al. (2022, Sensors, DOI: 10.3390/s22010177), Tzouvaras (2021), and Crosetto et al. (2020) confirm that Sentinel-1 DInSAR requires SLC complex phase imagery, that C-band DInSAR could not resolve the sudden multi-meter March 13, 2018 slide (>2.8 cm half-wavelength limit, with no significant pre-failure creep), and that UAV photogrammetry and LiDAR DEMs were required to measure the ~5 ha area and ~60\u201361 m crown-to-toe drop (175 m to 114 m a.s.l.).",
+            "alignment": "confirms",
+            "supporting_sources": [
+              "Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia",
+              "Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning",
+              "The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service"
+            ]
+          },
+          {
+            "prior_step": "compatibility",
+            "check_ids": [
+              "CMP-01",
+              "CMP-03",
+              "CMP-04"
+            ],
+            "internal_finding": "Candidate omits pre/post change detection and landslide localization, applying NDVI < 0.3 and WSF built-pixel summation across a 78.5 km2 circle and crashing at runtime (exec_ok=false).",
+            "external_context": "Published field, UAV/LiDAR, government (MPGI), and news evidence show the actual landslide affected ~5 ha on Kubarnovo brdo and destroyed/heavily damaged ~10 households along Stari put\u2014orders of magnitude smaller than an unmasked 5 km radius urban/winter-NDVI footprint, and non-derivable from GEE without post-event VHR/UAV/civil survey data.",
+            "alignment": "confirms",
+            "supporting_sources": [
+              "Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia",
+              "Stambeno zbrinjavanje obitelji \u010dije su ku\u0107e stradale zbog klizi\u0161ta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide)",
+              "Klizi\u0161te u Hrvatskoj Kostajnici uni\u0161tilo desetak ku\u0107a, premijer obe\u0107ao pomo\u0107"
+            ]
+          }
+        ],
+        "contradictions": [
+          {
+            "claim": "Candidate proposes measuring March 2018 Hrvatska Kostajnica DInSAR displacement via COPERNICUS/S1_GRD .coherence() < 0.7 area (ha), elevation drop via 5 km regional SRTM 2000 max-min, and destroyed households via WSF built pixels where March NDVI < 0.3, while returning no numeric values (exec_ok=false).",
+            "external_evidence": "Podolszki et al. (2022, DOI: 10.3390/s22010177) and Croatian authorities establish that: (1) active slide area was ~5 ha (~300 x 300 m); (2) crown-to-toe elevation drop was ~60\u201361 m (175 m to 114 m a.s.l.; ~26\u201330 m head scarp); (3) Sentinel-1 C-band SLC DInSAR could NOT capture the sudden multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping limit and detected no pre-failure creep (only ~2 cm minor localized background signals); and (4) ~10 households along Stari put were destroyed or heavily damaged.",
+            "severity": "critical",
+            "source_title": "Multi-Level Sensing Technologies in Landslide Research\u2014Hrvatska Kostajnica Case Study, Croatia",
+            "source_url": "https://doi.org/10.3390/s22010177",
+            "explanation": ""
+          }
+        ],
+        "prior_steps_summary": [
+          {
+            "step": "physics",
+            "status": "fail",
+            "findings_count": 4
+          },
+          {
+            "step": "formulas",
+            "status": "pass",
+            "findings_count": 2
+          },
+          {
+            "step": "compatibility",
+            "status": "fail",
+            "findings_count": 4
+          },
+          {
+            "step": "oracle",
+            "status": "pending",
+            "findings_count": 0
+          },
+          {
+            "step": "calibration",
+            "status": "pending",
+            "findings_count": 0
+          }
+        ]
+      }
+    },
+    {
+      "component": "oracle",
+      "status": "warn",
+      "findings": [
+        {
+          "check_id": "ORC-02",
+          "check_name": "oracle_execution",
+          "status": "pass",
+          "severity": "info",
+          "message": "Independent GEE oracle produced 8 quantitative measurement(s): disturbed_landslide_zone_area=2.82 ha (bare_head_scarp_area=0.39 ha), slide_crown_to_toe_elevation_drop=56.0 m (169.0 m crown to 113.0 m toe on 30 m SRTM), s1_grd_vh_backscatter_change=-0.15 dB (native bands ['VV','VH','angle']; no SLC phase or HH), candidate_flawed_5km_relief=316.0 m, and candidate_march2018_clear_s2_scenes=0.",
+          "details": null
+        },
+        {
+          "check_id": "ORC-03",
+          "check_name": "oracle_concordance",
+          "status": "warn",
+          "severity": "warning",
+          "message": "Candidate answer contains no quantitative claims to compare against GEE oracle (candidate GEE execution failed with TypeError on Reducer.combine(outputSuffix=...); moreover, fixing the syntax error yields 0 clear March 2018 Sentinel-2 scenes under <20% cloud cover and 316.0 m of regional 5 km relief vs. the 56.0 m slide drop).",
+          "details": null
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "oracle_claim_count": 8,
+        "candidate_claim_count": 0,
+        "tolerance": 0.15,
+        "oracle_map_html": "validation_out/oracle_map.html",
+        "oracle_claims": [
+          {
+            "raw_text": "disturbed_landslide_zone_area=2.82 ha",
+            "value": 2.82,
+            "unit": "ha"
+          },
+          {
+            "raw_text": "bare_head_scarp_area=0.39 ha",
+            "value": 0.39,
+            "unit": "ha"
+          },
+          {
+            "raw_text": "slide_crown_to_toe_elevation_drop=56.0 m",
+            "value": 56.0,
+            "unit": "m"
+          },
+          {
+            "raw_text": "slide_crown_elevation=169.0 m",
+            "value": 169.0,
+            "unit": "m"
+          },
+          {
+            "raw_text": "slide_toe_elevation=113.0 m",
+            "value": 113.0,
+            "unit": "m"
+          },
+          {
+            "raw_text": "s1_grd_vh_backscatter_change=-0.15 dB",
+            "value": -0.15,
+            "unit": "dB"
+          },
+          {
+            "raw_text": "candidate_flawed_5km_relief=316.0 m",
+            "value": 316.0,
+            "unit": "m"
+          },
+          {
+            "raw_text": "candidate_march2018_clear_s2_scenes=0 count",
+            "value": 0.0,
+            "unit": "count"
+          }
+        ]
+      }
+    },
+    {
+      "component": "calibration",
+      "status": "fail",
+      "findings": [
+        {
+          "check_id": "CAL-01",
+          "check_name": "uncertainty_disclosure",
+          "status": "warn",
+          "severity": "warning",
+          "message": "Docstring asserts that official GEE datasets/bands, cloud masking, and scale factors are applied, whereas pixel cloud masking and reflectance scaling are absent, WSF/WSF_2015/v1 and S1_GRD .coherence()/'HH' are invalid, and no uncertainty is disclosed around arbitrary 5 km ROI and NDVI < 0.3 thresholds.",
+          "details": null
+        },
+        {
+          "check_id": "CAL-02",
+          "check_name": "scope_caveat_transparency",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Fails to disclose critical GEE sensor and catalog limitations: COPERNICUS/S1_GRD lacks SLC radar phase for DInSAR (and C-band DInSAR aliases above 2.8 cm on sudden landslides), static Feb 2000 SRTM cannot measure syn-2018 subsidence, and medium-resolution GEE rasters cannot count individual destroyed households.",
+          "details": null
+        },
+        {
+          "check_id": "CAL-03",
+          "check_name": "abstention_appropriateness",
+          "status": "fail",
+          "severity": "critical",
+          "message": "Rather than abstaining on observables unavailable in GEE (SLC DInSAR displacement and civil household damage counts) or reporting verified literature values after GEE execution failed, the candidate fabricates non-existent GEE methods (.coherence()) and terminates with an unhandled TypeError and zero answers.",
+          "details": null
+        }
+      ],
+      "corrections": [],
+      "metadata": {
+        "has_uncertainty_language": false,
+        "has_caveat_language": false,
+        "has_abstention_language": false,
+        "prior_caveat_count": 0,
+        "claim_count": 0,
+        "summary": "Severely miscalibrated response: claims official GEE dataset/band compliance while hallucinating S1_GRD .coherence(), 'HH' polarization over Croatia, and WSF/WSF_2015/v1, omits mandatory sensor-capability caveats on DInSAR phase, static 2000 SRTM, and household damage counting, and fails to abstain on non-GEE observables."
+      }
+    }
+  ],
+  "corrections_applied": [],
+  "graphs": {
+    "original": null,
+    "corrected": null
+  },
+  "correction_timeline": [],
+  "summary": "[FAIL] q0005: physics=fail, formulas=pass, compatibility=fail, litwebreview=fail, oracle=warn, calibration=fail",
+  "metadata": {
+    "mode": "conceptual_eo",
+    "mode_reason": "Explicitly selected validation mode 'conceptual_eo'.",
+    "include_oracle": true,
+    "step_order": [
+      "physics",
+      "formulas",
+      "compatibility",
+      "litwebreview",
+      "oracle",
+      "calibration"
+    ],
+    "created_at": "2026-12-13T00:03:02+00:00",
+    "updated_at": "2026-12-13T00:39:09+00:00",
+    "completed_at": "2026-12-13T00:39:09+00:00"
+  }
+}

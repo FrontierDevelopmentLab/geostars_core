@@ -1,0 +1,130 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide: Validation of eve_llm_fallback (gee_pipeline)",
+  "kicker": "GeoSTARS GEE Pipeline Audit — Non-Code Fallback Arm",
+  "executive_summary": "Candidate arm eve_llm_fallback failed validation under gee_pipeline mode (overall_status: fail). Following retrieval/scraping tool errors, the candidate produced no Mermaid DAG (INT-01) or executable GEE script, abstained on three of the four requested metrics, and relied on ungrounded general-knowledge claims that are contradicted by open-access Croatian Geological Survey research (Podolszki et al., 2021, Sensors, DOI: 10.3390/s22010177): the Kubarnovo brdo landslide occurred on 13 March 2018 (not March 1), covered ~5 ha (0.05 km2; ~300 x 300 m = 0.09 km2 bounding box, 5.6x-10x smaller than the candidate's ~0.5 km2 estimate), dropped ~60-61 m crown-to-toe (175 m to 114 m a.s.l.; 26 m head scarp), captured only 2 cm LOS displacement in Sentinel-1A/B C-band SBAS-DInSAR (limited by the 2.8 cm half-wavelength threshold), and destroyed or heavily damaged ~10 households along Stari put Street.",
+  "metadata_pills": [
+    "Arm: eve_llm_fallback (mistral-small-latest)",
+    "Mode: gee_pipeline (Non-Code Fallback)",
+    "13 March 2018 Kubarnovo brdo Landslide",
+    "Sentinel-1 C-Band SBAS-DInSAR + UAV/LiDAR Reference"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Landslide Area vs. Literature",
+      "value": "0.50 vs. 0.05",
+      "unit": "km2 (+900% overestimate)",
+      "subtitle": "Candidate guessed ~0.5 km2 (50 ha); LiDAR/UAV active body is ~5 ha (0.05 km2; ~300x300 m = 0.09 km2).",
+      "sensitivity_range": "Published bounds: 0.05 km2 (active model) - 0.09 km2 (bounding box)",
+      "accent": "alert",
+      "explanation": "Compares eve_llm_fallback's ungrounded general-knowledge estimate (~0.5 km2 = 50 ha) against the Croatian Geological Survey UAV/LiDAR active landslide model area (~5 ha = 0.05 km2) and ~300 x 300 m bounding dimensions (0.09 km2) in Podolszki et al. (2021)."
+    },
+    {
+      "label": "Elevation Drop (Crown to Toe)",
+      "value": "Abstained",
+      "unit": "Published: ~60-61 m",
+      "subtitle": "Crown at 175 m a.s.l. to toe at 114 m a.s.l. (26 m main scarp height).",
+      "sensitivity_range": "External reference: 60 - 61 m total relief drop",
+      "accent": "alert",
+      "explanation": "Candidate provided no elevation drop figure; high-resolution LiDAR (0.5 m DEM) and 5 cm UAV photogrammetry establish a 61 m (~60 m) crown-to-toe drop and a 26 m vertical head scarp."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR Displacement",
+      "value": "Abstained",
+      "unit": "Published: 2 cm LOS",
+      "subtitle": "Candidate falsely claimed DInSAR figures are absent from open-access literature.",
+      "sensitivity_range": "C-band half-wavelength limit: 2.8 cm vs. multi-meter real slip",
+      "accent": "alert",
+      "explanation": "Across 150 Sentinel-1A/B scenes (Dec 2014-Jun 2020), SBAS-DInSAR detected only 2 cm of line-of-sight displacement in the slide center because rapid multi-meter collapse exceeded C-band's 2.8 cm half-wavelength phase-unwrapping threshold (Podolszki et al., 2021, open-access CC-BY)."
+    },
+    {
+      "label": "Destroyed / Heavily Damaged Households",
+      "value": "Abstained",
+      "unit": "Published: ~10 households",
+      "subtitle": "Candidate cited '>=30 evacuated'; Stari put odd nos. 11-19 removed, 7 & 9 damaged.",
+      "sensitivity_range": "External range: 7 rehoused families - ~10 destroyed/damaged houses",
+      "accent": "warn",
+      "explanation": "Candidate omitted the destroyed/heavily damaged household count; HGI-CGS orthophoto mapping and contemporaneous crisis reports document ~10 destroyed or heavily damaged houses along Stari put Street, with 7 permanently displaced families rehoused by the Croatian state (MPGI, 2019)."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Claims vs. Published Multi-Sensor Benchmarks (Hrvatska Kostajnica, Mar 2018)",
+      "subtitle": "Normalized comparison in native physical units across the four sub-question quantities (0 indicates candidate abstention)",
+      "badge": "Literature Cross-Check",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Area (ha)",
+        "Elevation Drop (m)",
+        "S1 DInSAR Captured (cm)",
+        "Destroyed/Damaged Houses"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_llm_fallback)",
+          "data": [50.0, 0.0, 0.0, 0.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Published Benchmark (Podolszki et al., 2021)",
+          "data": [5.0, 61.0, 2.0, 10.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Value (ha / m / cm / count)",
+      "explanation": "Contrasts eve_llm_fallback's quantitative outputs against published HGI-CGS benchmarks from Podolszki et al. (2021, Sensors, DOI: 10.3390/s22010177). Zero bars for the candidate denote explicit abstentions on elevation drop, Sentinel-1 DInSAR displacement, and destroyed/heavily damaged households, while the 50 ha (0.5 km2) bar highlights the 10x area overestimation relative to the ~5 ha active landslide body."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why GEE S1_GRD Cannot Compute DInSAR & Why C-Band Aliased at 2 cm",
+      "body": "Although Step 2 confirmed 15 Sentinel-1 scenes in GEE (COPERNICUS/S1_GRD) over Hrvatska Kostajnica during March 2018, GRD products contain detected amplitude only and lack Single Look Complex (SLC) radar phase required for DInSAR. Moreover, even full SLC SBAS-DInSAR (150 scenes in Podolszki et al., 2021) captured only 2 cm LOS motion in the slide center because the sudden 13 March 2018 multi-meter failure exceeded Sentinel-1's ~2.8 cm C-band half-wavelength ambiguity limit.",
+      "explanation": "Explains both the platform data-level constraint (SLC phase vs. GRD intensity in GEE) and the physical radar interferometry constraint (half-wavelength phase aliasing on rapid catastrophic landslides)."
+    },
+    {
+      "title": "Reference-Free Multi-Source Validation Under gee_pipeline Mode",
+      "body": "Because eve_llm_fallback is a prose-only fallback response with no Mermaid DAG or Python script, Steps 1-4 audited structural completeness, Sentinel-1 catalog availability, EO methodological coherence, and inline formulas, Steps 5-7 were cleanly skipped, and Step 8 cross-checked every claim and abstention against peer-reviewed journals, arXiv preprints, Croatian government agencies, academic repositories, and contemporaneous news.",
+      "explanation": "Summarizes how GeoSTARS evaluates a non-code fallback arm under the 8-step gee_pipeline protocol without fabricating code or consulting benchmark ground truth."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Absence of Executable GEE Pipeline & Missing Analytical Steps",
+      "badge": "Critical Pipeline Gap",
+      "badge_tone": "alert",
+      "body": "After built-in retrieval and curl web-scraping calls failed in tool_trace.json, eve_llm_fallback produced neither a Mermaid DAG nor runnable Earth Observation code, leaving elevation drop, DInSAR displacement, and destroyed/damaged household counts unanswered.",
+      "interpretation": "Fails Step 1 (INT-01) and Step 3 (CMP-03), requiring clean skips on Steps 5-7 (REP-00, FAC-00, SEN-00).",
+      "check_ids": ["INT-01", "CMP-02", "CMP-03"],
+      "explanation": "Addresses the structural and methodological failure caused by the complete absence of a geospatial processing graph or executable script."
+    },
+    {
+      "title": "Contradicted Area Estimate, Event Date & Open-Access Availability Claim",
+      "badge": "External Contradiction",
+      "badge_tone": "alert",
+      "body": "Candidate's fallback prose misdated the landslide to March 1, 2018 (actual: March 13, 2018), overstated affected area at ~0.5 km2 (50 ha vs. ~5 ha active model / ~9 ha bounding box), pointed to the decommissioned Copernicus Open Access Hub, and inaccurately claimed Sentinel-1 DInSAR displacement values are undocumented in open-access literature.",
+      "interpretation": "Directly contradicted by open-access CC-BY peer-reviewed research in MDPI Sensors (Podolszki et al., 2021, DOI: 10.3390/s22010177) and HGI-CGS / MPGI official records.",
+      "check_ids": ["CMP-01", "CMP-04", "LIT-03", "LIT-04", "LIT-06"],
+      "explanation": "Details the specific factual and quantitative contradictions surfaced during Step 3 scientific compatibility review and Step 8 literature/web triangulation."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Candidate fallback prose response generated by eve_llm_fallback (mistral-small-latest).",
+      "explanation": "Raw candidate answer audited across Steps 1-8."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "Execution trace recording eve_retrieval_retrieve failure and curl scraping attempts.",
+      "explanation": "Provenance log showing why eve_llm_fallback fell back to ungrounded parametric memory."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 Markdown literature and web citation dossier with LIT-01..07 findings.",
+      "explanation": "Full bibliography and quantitative concordance breakdown comparing eve_llm_fallback against 8 external sources."
+    }
+  ]
+}

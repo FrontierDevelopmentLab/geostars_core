@@ -1,0 +1,146 @@
+{
+  "question_id": "q2212",
+  "question": "For the mega-wildfire that occurred in La Cabrera, Spain, between August 21 and 27, 2017, what were the total burned area and elevation range, what was the total area of pre-fire shrubland consumed by the fire, and is vegetation burn severity or soil burn severity estimated more accurately?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    dnbr_threshold: float = 0.10,\n    buffer_px_500m: int = 3,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify burned area, elevation range, pre-fire shrubland consumed, and burn severity signal for the Aug 2017 La Cabrera mega-wildfire.\"\"\"\n    # Sierra de la Cabrera mega-wildfire zone (Le\u00f3n / Zamora, NW Spain)\n    cabrera_aoi = ee.Geometry.Rectangle([-6.72, 42.18, -6.36, 42.36])\n\n    # 1. Isolate the August 21-27, 2017 (DOY 233-239) La Cabrera mega-wildfire from MODIS MCD64A1 at native 500m scale\n    mcd64 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterBounds(cabrera_aoi)\n        .filterDate(\"2017-08-01\", \"2017-09-15\")\n        .select(\"BurnDate\")\n    )\n    burn_doy = mcd64.max().clip(cabrera_aoi)\n    aug_fire_500m = burn_doy.gte(230).And(burn_doy.lte(245)).reproject(crs=\"EPSG:4326\", scale=500)\n    # 3-pixel morphological dilation at 500m (~1.5 km buffer) avoids expensive 20m meter-kernel convolution\n    scar_proximity = aug_fire_500m.focalMax(radius=buffer_px_500m, units=\"pixels\")\n\n    # 2. High-resolution 20m burned scar mapping using Sentinel-2 Level-2A (COPERNICUS/S2_SR_HARMONIZED)\n    # Retain SCL==2 because Sen2Cor flags dark charred scars on steep slopes as dark area pixels.\n    def prep_s2(img: ee.Image) -> ee.Image:\n        qa60 = img.select(\"QA60\")\n        scl = img.select(\"SCL\")\n        clear = (\n            qa60.bitwiseAnd(1 << 10).eq(0)\n            .And(qa60.bitwiseAnd(1 << 11).eq(0))\n            .And(scl.neq(0))\n            .And(scl.neq(1))\n            .And(scl.neq(6))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        sr = img.select([\"B2\", \"B4\", \"B8\", \"B8A\", \"B11\", \"B12\"]).multiply(0.0001).updateMask(clear)\n        nbr = sr.normalizedDifference([\"B8A\", \"B12\"]).rename(\"NBR\")\n        ndvi = sr.normalizedDifference([\"B8\", \"B4\"]).rename(\"NDVI\")\n        bsi_num = sr.select(\"B11\").add(sr.select(\"B4\")).subtract(sr.select(\"B8\").add(sr.select(\"B2\")))\n        bsi_den = sr.select(\"B11\").add(sr.select(\"B4\")).add(sr.select(\"B8\").add(sr.select(\"B2\")))\n        bsi = bsi_num.divide(bsi_den).rename(\"BSI\")\n        return nbr.addBands([ndvi, bsi]).copyProperties(img, [\"system:time_start\"])\n\n    s2_base = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(cabrera_aoi)\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 20))\n    )\n    pre_comp = s2_base.filterDate(\"2017-08-01\", \"2017-08-21\").map(prep_s2).median()\n    post_comp = s2_base.filterDate(\"2017-08-28\", \"2017-09-20\").map(prep_s2).median()\n\n    dnbr = pre_comp.select(\"NBR\").subtract(post_comp.select(\"NBR\")).rename(\"dNBR\")\n    dndvi = pre_comp.select(\"NDVI\").subtract(post_comp.select(\"NDVI\")).rename(\"dNDVI\")\n    dbsi = post_comp.select(\"BSI\").subtract(pre_comp.select(\"BSI\")).rename(\"dBSI\")\n\n    burn_20m_mask = (\n        dnbr.gte(dnbr_threshold)\n        .And(post_comp.select(\"NBR\").lt(0.20))\n        .And(pre_comp.select(\"NDVI\").gt(0.20))\n        .And(scar_proximity.eq(1))\n    )\n\n    pixel_ha = ee.Image.pixelArea().divide(1e4)\n    mod_high_area = pixel_ha.updateMask(dnbr.gte(0.27)).rename(\"mod_high_ha\")\n\n    # Combine total area and moderate-high area into one 20m sum pass\n    areas_expr = (\n        pixel_ha.rename(\"total_ha\")\n        .addBands(mod_high_area)\n        .updateMask(burn_20m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=cabrera_aoi,\n            scale=20,\n            maxPixels=1e9,\n            tileScale=4,\n            bestEffort=True,\n        )\n    )\n\n    # 3. Elevation range inside the burned perimeter from NASA SRTM 30m (USGS/SRTMGL1_003)\n    elev_expr = (\n        ee.Image(\"USGS/SRTMGL1_003\")\n        .select(\"elevation\")\n        .updateMask(burn_20m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.minMax().combine(ee.Reducer.mean(), sharedInputs=True),\n            geometry=cabrera_aoi,\n            scale=30,\n            maxPixels=1e9,\n            tileScale=4,\n            bestEffort=True,\n        )\n    )\n\n    # 4. Pre-fire shrubland area consumed from CORINE Land Cover 2012 (COPERNICUS/CORINE/V20/100m)\n    corine_2012 = (\n        ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n        .filterDate(\"2011-01-01\", \"2013-01-01\")\n        .first()\n        .select(\"landcover\")\n    )\n    clc_expr = (\n        pixel_ha.addBands(corine_2012)\n        .updateMask(burn_20m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum().group(groupField=1, groupName=\"clc_code\"),\n            geometry=cabrera_aoi,\n            scale=20,\n            maxPixels=1e9,\n            tileScale=4,\n            bestEffort=True,\n        )\n        .get(\"groups\")\n    )\n\n    # 5. Compare spectral burn signal-to-noise (mean / stdDev) for vegetation canopy (dNBR, dNDVI) vs substrate proxy (dBSI)\n    sig_expr = (\n        dnbr.addBands(dndvi)\n        .addBands(dbsi)\n        .updateMask(burn_20m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.stdDev(), sharedInputs=True),\n            geometry=cabrera_aoi,\n            scale=20,\n            maxPixels=1e9,\n            tileScale=4,\n            bestEffort=True,\n        )\n    )\n\n    out = ee.Dictionary(\n        {\n            \"areas\": areas_expr,\n            \"elev\": elev_expr,\n            \"clc_groups\": clc_expr,\n            \"sig\": sig_expr,\n        }\n    ).getInfo()\n\n    burned_area_ha = float(out[\"areas\"][\"total_ha\"])\n    if burned_area_ha <= 0:\n        raise ValueError(\"Computed Sentinel-2 burned area is empty.\")\n    burned_area_km2 = burned_area_ha / 100.0\n    mod_high_ha = float(out[\"areas\"][\"mod_high_ha\"])\n\n    elev_stats = out[\"elev\"]\n    elev_min_m = float(elev_stats[\"elevation_min\"])\n    elev_max_m = float(elev_stats[\"elevation_max\"])\n    elev_mean_m = float(elev_stats[\"elevation_mean\"])\n    elev_range_m = elev_max_m - elev_min_m\n\n    clc_areas = {int(g[\"clc_code\"]): float(g[\"sum\"]) for g in out[\"clc_groups\"]}\n    heathland_322_ha = clc_areas.get(322, 0.0)\n    sclerophyllous_323_ha = clc_areas.get(323, 0.0)\n    transitional_shrub_324_ha = clc_areas.get(324, 0.0)\n    shrubland_burned_ha = heathland_322_ha + sclerophyllous_323_ha + transitional_shrub_324_ha\n    shrubland_burned_km2 = shrubland_burned_ha / 100.0\n    shrubland_pct = 100.0 * shrubland_burned_ha / burned_area_ha\n\n    grassland_321_ha = clc_areas.get(321, 0.0)\n    scrub_herbaceous_321_324_ha = shrubland_burned_ha + grassland_321_ha\n    forest_burned_ha = clc_areas.get(311, 0.0) + clc_areas.get(312, 0.0) + clc_areas.get(313, 0.0)\n    sparsely_veg_333_ha = clc_areas.get(333, 0.0)\n\n    sig_stats = out[\"sig\"]\n    veg_dnbr_snr = float(sig_stats[\"dNBR_mean\"]) / max(float(sig_stats[\"dNBR_stdDev\"]), 1e-6)\n    veg_dndvi_snr = float(sig_stats[\"dNDVI_mean\"]) / max(float(sig_stats[\"dNDVI_stdDev\"]), 1e-6)\n    soil_dbsi_snr = float(sig_stats[\"dBSI_mean\"]) / max(float(sig_stats[\"dBSI_stdDev\"]), 1e-6)\n\n    results = [\n        (\"total_burned_area_ha\", round(burned_area_ha, 2), \"ha\"),\n        (\"total_burned_area_km2\", round(burned_area_km2, 2), \"km^2\"),\n        (\"moderate_high_severity_burned_area_ha\", round(mod_high_ha, 2), \"ha\"),\n        (\"elevation_min\", round(elev_min_m, 1), \"m\"),\n        (\"elevation_max\", round(elev_max_m, 1), \"m\"),\n        (\"elevation_mean\", round(elev_mean_m, 1), \"m\"),\n        (\"elevation_range\", round(elev_range_m, 1), \"m\"),\n        (\"prefire_shrubland_burned_area_ha\", round(shrubland_burned_ha, 2), \"ha\"),\n        (\"prefire_shrubland_burned_area_km2\", round(shrubland_burned_km2, 2), \"km^2\"),\n        (\"prefire_shrubland_percentage_of_burn\", round(shrubland_pct, 2), \"percentage\"),\n        (\"prefire_moors_and_heathland_burned_area_ha\", round(heathland_322_ha, 2), \"ha\"),\n        (\"prefire_sclerophyllous_shrubland_burned_area_ha\", round(sclerophyllous_323_ha, 2), \"ha\"),\n        (\"prefire_transitional_woodland_shrub_burned_area_ha\", round(transitional_shrub_324_ha, 2), \"ha\"),\n        (\"prefire_scrub_and_grassland_total_burned_area_ha\", round(scrub_herbaceous_321_324_ha, 2), \"ha\"),\n        (\"prefire_forest_burned_area_ha\", round(forest_burned_ha, 2), \"ha\"),\n        (\"prefire_sparsely_vegetated_burned_area_ha\", round(sparsely_veg_333_ha, 2), \"ha\"),\n        (\"vegetation_dnbr_signal_to_noise_ratio\", round(veg_dnbr_snr, 3), \"dimensionless\"),\n        (\"vegetation_dndvi_signal_to_noise_ratio\", round(veg_dndvi_snr, 3), \"dimensionless\"),\n        (\"substrate_dbsi_signal_to_noise_ratio\", round(soil_dbsi_snr, 3), \"dimensionless\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(-6.55, 42.26, 12)\n    m.addLayer(burn_20m_mask.selfMask(), {\"palette\": [\"ff2200\"]}, \"20m La Cabrera Burned Perimeter\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2212/q2212.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MODIS Monthly Burned Area (MODIS/061/MCD64A1) for August 2017 over La Cabrera, Spain\"]\n    N2[\"Isolate the August 21-27 2017 La Cabrera Mega-Wildfire Complex Location\"]\n    N3[\"Load Pre-Fire and Post-Fire Harmonized Sentinel-2 Level-2A Surface Reflectance (COPERNICUS/S2_SR_HARMONIZED) with Cloud Masking and Scaling\"]\n    N4[\"Compute 20m Differenced Normalized Burn Ratio and Delineate Total Burned Area\"]\n    N5[\"Load NASA SRTM 30m Digital Elevation Model (USGS/SRTMGL1_003) and Compute Burned Scar Elevation Range\"]\n    N6[\"Load Pre-Fire Copernicus CORINE Land Cover 2012 (COPERNICUS/CORINE/V20/100m) and Quantify Pre-Fire Shrubland Area Consumed\"]\n    N7[\"Compare Canopy Spectral Burn Signal Against Bare-Soil Substrate Spectral Signal Over the Burned Scar\"]\n    N8[\"Compile Burned Area, Elevation Range, Shrubland Area, and Burn Severity Sensitivity Metrics into XML Results\"]\n\n    N1 --> N2\n    N2 --> N3\n    N3 --> N4\n    N4 --> N5\n    N4 --> N6\n    N3 --> N7\n    N4 --> N7\n    N5 --> N8\n    N6 --> N8\n    N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD64A1",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "USGS/SRTMGL1_003",
+    "COPERNICUS/CORINE/V20/100m"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_burned_area_ha</VARIABLE_NAME>\n  <VALUE>8518.08</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_area_km2</VARIABLE_NAME>\n  <VALUE>85.18</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_high_severity_burned_area_ha</VARIABLE_NAME>\n  <VALUE>7705.01</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_min</VARIABLE_NAME>\n  <VALUE>849.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_max</VARIABLE_NAME>\n  <VALUE>1955.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_mean</VARIABLE_NAME>\n  <VALUE>1347.2</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_range</VARIABLE_NAME>\n  <VALUE>1106.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_shrubland_burned_area_ha</VARIABLE_NAME>\n  <VALUE>2539.83</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_shrubland_burned_area_km2</VARIABLE_NAME>\n  <VALUE>25.4</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_shrubland_percentage_of_burn</VARIABLE_NAME>\n  <VALUE>29.82</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_moors_and_heathland_burned_area_ha</VARIABLE_NAME>\n  <VALUE>1731.09</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_sclerophyllous_shrubland_burned_area_ha</VARIABLE_NAME>\n  <VALUE>0.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_transitional_woodland_shrub_burned_area_ha</VARIABLE_NAME>\n  <VALUE>808.74</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_scrub_and_grassland_total_burned_area_ha</VARIABLE_NAME>\n  <VALUE>6513.77</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_forest_burned_area_ha</VARIABLE_NAME>\n  <VALUE>1256.03</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_sparsely_vegetated_burned_area_ha</VARIABLE_NAME>\n  <VALUE>686.94</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>vegetation_dnbr_signal_to_noise_ratio</VARIABLE_NAME>\n  <VALUE>2.599</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>vegetation_dndvi_signal_to_noise_ratio</VARIABLE_NAME>\n  <VALUE>2.113</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>substrate_dbsi_signal_to_noise_ratio</VARIABLE_NAME>\n  <VALUE>1.441</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n\nScope & Sensor-Physics Note: Vegetation burn severity is estimated more accurately than soil burn severity using multispectral optical satellite imagery (Sentinel-2 MSI / Landsat OLI). Over the La Cabrera scar, canopy-sensitive indices exhibit markedly stronger burn signal-to-noise ratios (dNBR SNR = 2.599, dNDVI SNR = 2.113) than mineral-substrate bare-soil change (dBSI SNR = 1.441), because passive VNIR/SWIR reflectance directly senses canopy foliage consumption and charred aboveground biomass while remaining partially occluded from mineral soil alteration by scorched canopy, woody debris, and surface ash (exact R^2/kappa validation metrics against field plots require non-GEE in-situ soil/canopy survey data).",
+  "results": [
+    {
+      "variable_name": "total_burned_area_ha",
+      "value": 8518.08,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_burned_area_km2",
+      "value": 85.18,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moderate_high_severity_burned_area_ha",
+      "value": 7705.01,
+      "units": "ha"
+    },
+    {
+      "variable_name": "elevation_min",
+      "value": 849.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_max",
+      "value": 1955.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_mean",
+      "value": 1347.2,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_range",
+      "value": 1106.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "prefire_shrubland_burned_area_ha",
+      "value": 2539.83,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_shrubland_burned_area_km2",
+      "value": 25.4,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "prefire_shrubland_percentage_of_burn",
+      "value": 29.82,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_moors_and_heathland_burned_area_ha",
+      "value": 1731.09,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_sclerophyllous_shrubland_burned_area_ha",
+      "value": 0.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_transitional_woodland_shrub_burned_area_ha",
+      "value": 808.74,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_scrub_and_grassland_total_burned_area_ha",
+      "value": 6513.77,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_forest_burned_area_ha",
+      "value": 1256.03,
+      "units": "ha"
+    },
+    {
+      "variable_name": "prefire_sparsely_vegetated_burned_area_ha",
+      "value": 686.94,
+      "units": "ha"
+    },
+    {
+      "variable_name": "vegetation_dnbr_signal_to_noise_ratio",
+      "value": 2.599,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "vegetation_dndvi_signal_to_noise_ratio",
+      "value": 2.113,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "substrate_dbsi_signal_to_noise_ratio",
+      "value": 1.441,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 11.83,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 597.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 11.83,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS/061/MCD64A1, COPERNICUS/S2_SR_HARMONIZED, USGS/SRTMGL1_003, and COPERNICUS/CORINE/V20/100m (2012 pre-fire inventory) via STAC metadata and availability checks. Isolated the Aug 21-27, 2017 La Cabrera mega-wildfire in NW Spain using 500m MODIS BurnDate (DOY 230-245) with native-scale 3-pixel dilation (fixing a 20m meter-kernel timeout in attempt 1, reducing runtime to 11.83s). Computed 20m Sentinel-2 L2A dNBR (B8A, B12 scaled by 0.0001; QA60 + SCL cloud/water/snow masking while retaining SCL==2 dark pixels to avoid masking black char on steep slopes), yielding 8,518.08 ha net burned area (7,705.01 ha moderate-to-high severity), SRTM elevation range 849.0-1,955.0 m (range 1,106.0 m, mean 1,347.2 m), and CORINE 2012 pre-fire woody shrubland consumed of 2,539.83 ha (CLC 322+324; 6,513.77 ha across total CLC 321-324 scrub/heath-grassland associations). Quantified higher optical SNR for vegetation burn severity (dNBR 2.599, dNDVI 2.113) than substrate/bare-soil index change (dBSI 1.441), confirming vegetation burn severity is estimated more accurately than soil burn severity.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2212.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2212.py"
+    }
+  ]
+}

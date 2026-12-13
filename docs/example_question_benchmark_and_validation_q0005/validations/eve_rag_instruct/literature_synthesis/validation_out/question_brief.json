@@ -1,0 +1,169 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide: Literature Synthesis & Satellite Audit",
+  "kicker": "GeoSTARS Literature Synthesis + GEE Oracle Validation (eve_rag_instruct)",
+  "executive_summary": "The candidate RAG answer (eve_rag_instruct), grounded in Podolszki et al. (2021, Sensors, DOI:10.3390/s22010177), accurately captures the March 13, 2018 Kubarnovo Brdo / Stari Put landslide's ~61 m elevation drop (175 m crown to 114 m toe; independently confirmed at 63.0 m [174.0 m to 111.0 m] via Google Earth Engine NASADEM) and correctly explains why Sentinel-1 C-band DInSAR failed to resolve rapid multi-meter collapse (>2.8 cm half-wavelength phase decorrelation). However, partial RAG passage retrieval introduced three material warnings: multiplying rough '~300 × 300 m' bounding dimensions into ~90,000 m² overestimates the ~5 ha (~50,000 m²) LiDAR-mapped landslide body by ~80%, omitting the 2 cm residual LOS displacement recorded at the landslide center (Section 3.1), and reporting household losses as unquantified whereas Section 5 and Croatian authorities report ~10 destroyed or heavily damaged households (6–7 destroyed, 7 inhabited families rehoused).",
+  "metadata_pills": [
+    "Event: March 13, 2018 (Hrvatska Kostajnica, Croatia)",
+    "Cited Study: Podolszki et al. 2021 (DOI:10.3390/s22010177)",
+    "GEE Oracle: Sentinel-2 (10 m) + NASADEM (30 m) + S1 GRD",
+    "Mode: literature_synthesis (--include-oracle)"
+  ],
+  "kpis": [
+    {
+      "label": "Total Landslide Area",
+      "value": "~90,000",
+      "unit": "m² (vs. ~50,000 m² mapped)",
+      "subtitle": "Candidate 300 × 300 m rectangle vs. ~5 ha LiDAR polygon in cited paper.",
+      "sensitivity_range": "Bare-soil scar: 14,897 m² | Mapped body: ~50,000 m² | Endangered: 125,000 m²",
+      "accent": "warn",
+      "explanation": "Podolszki et al. (2021) mention '~300 × 300 m' approximate dimensions in Section 2.1, which the candidate multiplied into ~90,000 m² (9 ha), whereas Section 4 explicitly reports ~5 ha (~50,000 m²) for the mapped irregular rotational landslide body."
+    },
+    {
+      "label": "Maximum Elevation Drop",
+      "value": "~61",
+      "unit": "m (175 m → 114 m a.s.l.)",
+      "subtitle": "Exact match to cited LiDAR/topographic profile; 3.2% median GEE error.",
+      "sensitivity_range": "GEE NASADEM oracle: 63.0 m drop (174.0 m crown to 111.0 m toe)",
+      "accent": "robust",
+      "explanation": "Height difference between the head scarp crown (175 m a.s.l.) on Kubarnovo Brdo and the landslide toe (114 m a.s.l.) above the Una River floodplain, corroborated within 1–3 m by independent 30 m NASADEM terrain analysis."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR",
+      "value": ">2.8 cm",
+      "unit": "aliased (2 cm center omitted)",
+      "subtitle": "Correctly explains λ/2 phase decorrelation; misses 2 cm center LOS figure.",
+      "sensitivity_range": "SBAS-DInSAR center LOS: 2.0 cm vs. >2–5 m actual ground displacement",
+      "accent": "warn",
+      "explanation": "Sentinel-1 C-band radar (λ ≈ 5.55 cm) loses interferometric phase coherence when single-pass ground motion exceeds λ/2 ≈ 2.8 cm; Podolszki et al. (Section 3.1) report that SBAS-DInSAR detected only 2 cm at the landslide center despite multi-meter actual slip."
+    },
+    {
+      "label": "Households Destroyed / Damaged",
+      "value": "Abstained",
+      "unit": "in RAG (~10 in full text)",
+      "subtitle": "Scoped abstention ('in retrieved sources'); full paper & MPGI quantify ~10.",
+      "sensitivity_range": "6–7 destroyed, 7 families rehoused (MPGI), ~10–12 total affected houses",
+      "accent": "alert",
+      "explanation": "Because RAG retrieval only surfaced 4 chunks missing Sections 3.2 and 5, the candidate honestly abstained rather than hallucinating; however, the full cited paper explicitly states '~10' destroyed/heavily damaged households (houses 11–19 removed, 7 & 9 damaged on Stari put)."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Hrvatska Kostajnica Landslide Area Across Definitions",
+      "subtitle": "Comparison of bare optical scar, LiDAR mapped polygon, planimetric bounding boxes, and hazard buffer (m²)",
+      "badge": "Scope & Geometry Audit",
+      "badge_tone": "moderate",
+      "chart_type": "bar",
+      "labels": [
+        "GEE S2 Bare Scar (10m)",
+        "Podolszki LiDAR Body (~5 ha)",
+        "GFOS UNIOS Box (260×240m)",
+        "Candidate Box (300×300m)",
+        "Endangered Zone (~12.5 ha)"
+      ],
+      "datasets": [
+        {
+          "label": "Area (m²)",
+          "data": [14897.4, 50000.0, 62400.0, 90000.0, 125000.0],
+          "color": "#d97706"
+        }
+      ],
+      "y_axis_label": "Area (m²)",
+      "explanation": "Illustrates why multiplying rough 300 × 300 m dimensions (90,000 m²) overstates the actual ~50,000 m² (~5 ha) irregular landslide polygon mapped via 1 m LiDAR/UAV, while 10 m Sentinel-2 optical dNDVI isolates the ~14,897 m² vegetation-stripped scarp and earthflow exposure."
+    },
+    {
+      "title": "Topographic Elevation Profile Cross-Check",
+      "subtitle": "Candidate claims vs. Podolszki et al. (2021) LiDAR/DEM vs. Independent GEE NASADEM Oracle (m)",
+      "badge": "3.2% Median Error",
+      "badge_tone": "robust",
+      "chart_type": "bar",
+      "labels": [
+        "Crown Elevation (m a.s.l.)",
+        "Toe Elevation (m a.s.l.)",
+        "Max Elevation Drop (m)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_rag_instruct)",
+          "data": [175.0, 114.0, 61.0],
+          "color": "#0284c7"
+        },
+        {
+          "label": "Podolszki et al. (2021)",
+          "data": [175.0, 114.0, 61.0],
+          "color": "#0f766e"
+        },
+        {
+          "label": "GEE NASADEM Oracle (30 m)",
+          "data": [174.0, 111.0, 63.0],
+          "color": "#4f46e5"
+        }
+      ],
+      "y_axis_label": "Meters (m)",
+      "explanation": "Demonstrates tight three-way agreement across candidate prose, published 1 m LiDAR/topographic survey values, and independent 30 m NASADEM extraction over the detected Stari put landslide scar."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Chunk-Level Grounding vs. Document-Level Completeness",
+      "body": "Inspection of sources.json and tool_trace.json shows eve_rag_instruct retrieved four passages (S1–S4) centered on Section 2.1 ('Study Area') and Section 4 DInSAR bullets of DOI:10.3390/s22010177. Every factual statement in the response is faithful to those retrieved snippets, but missing Sections 3.1, 3.2, 4 (model summary), and 5 caused omissions of the 2 cm center DInSAR value, the ~5 ha mapped area, and the ~10 household count.",
+      "explanation": "Distinguishes retrieval recall limitations from model hallucination: the generator avoided fabricating missing numbers, yet incomplete passage coverage degraded answer completeness."
+    },
+    {
+      "title": "Independent GEE Optical + DEM + SAR Amplitude Oracle",
+      "body": "Using OpenStreetMap-verified coordinates for Stari put Street (45.2274°N, 16.5607°E), the GEE oracle compared Summer 2017 vs. Apr–Jul 2018 Sentinel-2 L1C composites (dNDVI <= -0.15, dBSI >= 0.05 on hillslopes >= 4° and 110–190 m elevation), locating the active scar at 45.22835°N, 16.56049°E with crown 174.0 m, toe 111.0 m, drop 63.0 m, and +1.09 dB Sentinel-1 VV backscatter increase.",
+      "explanation": "GEE hosts Sentinel-1 GRD amplitude rather than complex SLC phase, so DInSAR centimeter phase aliasing is validated physically/bibliographically while scar location, bare-soil area, and elevation drop are verified empirically."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Bounding-Box Multiplication Overstates Irregular Landslide Area (+80%)",
+      "badge": "Area Scope Drift",
+      "badge_tone": "moderate",
+      "body": "The candidate converts 'approximately 300 × 300 meters' into '~90,000 m²', treating approximate orthogonal bounding dimensions as a full square. Section 4 of the same cited paper reports the mapped landslide model area as ~5 ha (~50,000 m²).",
+      "interpretation": "Readers should use ~5 ha (~50,000 m²) for the physical landslide body and ~12.5 ha (~125,000 m²) for the wider hazard/endangered buffer zone.",
+      "check_ids": ["ENT-02", "LIT-03", "LIT-06", "CAL-02"],
+      "explanation": "Irregular rotational-translational landslides typically occupy 50–65% of their length × width bounding box; multiplying 300 m × 300 m inflates the true affected polygon."
+    },
+    {
+      "title": "Omission of Explicit Published Figures (2 cm DInSAR & ~10 Households)",
+      "badge": "RAG Recall Gap",
+      "badge_tone": "alert",
+      "body": "Although the candidate states household counts were not quantified in retrieved sources and only gives qualitative DInSAR conclusions, Podolszki et al. (2021) explicitly report 'Only 2 cm displacement was detected in the center of landslide area' (Section 3.1) and 'multiple households (~10)' destroyed or heavily damaged (Section 5; corroborated by 7 rehoused inhabited families in Croatian MPGI records and 6–12 affected houses in civil protection reports).",
+      "interpretation": "The candidate's abstention is honest with respect to its retrieved chunks (CAL-03 PASS) but incomplete relative to the cited source of record (ENT-01 / LIT-06 WARN).",
+      "check_ids": ["ENT-01", "LIT-06"],
+      "explanation": "Highlights a classic RAG failure mode where citing a paper's DOI implies whole-paper authority even when only a subset of sections entered the LLM context window."
+    },
+    {
+      "title": "Optical Bare-Soil Scar vs. Vegetated Rotational Block Footprint",
+      "badge": "Sensor Modality",
+      "badge_tone": "ice",
+      "body": "10 m Sentinel-2 dNDVI/dBSI thresholding maps 14,897.4 m² (~1.5 ha) of vegetation-stripped head scarp and earthflow lobes, smaller than the ~50,000 m² (~5 ha) LiDAR-mapped landslide body because rotational slumping rafts intact grass and trees atop coherent displaced blocks.",
+      "interpretation": "Optical bare-soil change provides a conservative lower bound on total rotational slide area while accurately pinning crown-to-toe relief (63.0 m vs. 61 m).",
+      "check_ids": ["ORC-03"],
+      "explanation": "Explains why airborne 1 m LiDAR hillshade/contour mapping and ERT were essential in Podolszki et al. (2021) to delineate vegetated coherent slump blocks below the bare 26–30 m head scarp."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "../oracle_map.html",
+      "description": "Interactive geemap Leaflet map over Hrvatska Kostajnica (Stari put / Kubarnovo brdo) with 2017 vs. 2018 Sentinel-2 RGB, dNDVI, NASADEM 30 m elevation, and detected landslide scar.",
+      "is_map": true,
+      "explanation": "Toggle between pre-event Summer 2017 and post-event Spring/Summer 2018 10 m Sentinel-2 imagery to inspect the bare marl scarp along Stari put above the Una River."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "litwebreview_report.md",
+      "description": "External literature and web triangulation dossier across 7 verified sources (journals, arXiv, Croatian MPGI & HGI-CGS, GFOS UNIOS, Al Jazeera Balkans).",
+      "is_map": false,
+      "explanation": "Full source-by-source comparability classification (LIT-01), metric concordance table (LIT-03), and triangulation notes (LIT-05)."
+    },
+    {
+      "title": "oracle_check.py",
+      "href": "../oracle_check.py",
+      "description": "Reproducible Google Earth Engine Python script computing Sentinel-2 scar geometry, NASADEM crown/toe elevation drop, and Sentinel-1 VV amplitude change.",
+      "is_map": false,
+      "explanation": "Standalone gee_main() script adhering to the GeoSTARS XML <RESULT> contract."
+    }
+  ]
+}

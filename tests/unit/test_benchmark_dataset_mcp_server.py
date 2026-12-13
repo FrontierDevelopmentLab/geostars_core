@@ -21,6 +21,7 @@ if str(_MCP_SRC) not in sys.path:
     sys.path.insert(0, str(_MCP_SRC))
 
 from geostars_benchmark_dataset_mcp.logic import (  # noqa: E402
+    check_output_path_mounted,
     count_benchmark_questions,
     estimate_benchmark_token_budget,
     get_benchmark_question,
@@ -333,3 +334,91 @@ async def test_mcp_server_exposes_all_eight_tools() -> None:
         "search_questions",
         "estimate_benchmark_tokens",
     }
+
+
+def test_check_output_path_mounted_guards_unmounted_container_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Outside container: always writable
+    ok_host, warn_host = check_output_path_mounted(tmp_path / "out.json", in_container=False)
+    assert ok_host is True
+    assert warn_host is None
+
+    unmounted_proc = (
+        "overlay / overlay rw,relatime 0 0\n"
+        "/dev/sda1 /etc/hosts ext4 rw,relatime 0 0\n"
+        "tmpfs /tmp tmpfs rw,nosuid 0 0\n"
+    )
+    ok_unmounted, warn_unmounted = check_output_path_mounted(
+        Path("/workspace/split.json"),
+        in_container=True,
+        proc_mounts_text=unmounted_proc,
+    )
+    assert ok_unmounted is False
+    assert warn_unmounted is not None
+    assert "--workspace-dir" in warn_unmounted
+
+    ok_tmp, warn_tmp = check_output_path_mounted(
+        Path("/tmp/ephemeral.json"),
+        in_container=True,
+        proc_mounts_text=unmounted_proc,
+    )
+    assert ok_tmp is False
+    assert warn_tmp is not None
+
+    mounted_rw_proc = unmounted_proc + "/dev/sda1 /workspace ext4 rw,relatime 0 0\n"
+    ok_rw, warn_rw = check_output_path_mounted(
+        Path("/workspace/bench_out/split.json"),
+        in_container=True,
+        proc_mounts_text=mounted_rw_proc,
+    )
+    assert ok_rw is True
+    assert warn_rw is None
+
+    mounted_ro_proc = unmounted_proc + "/dev/sda1 /workspace ext4 ro,relatime 0 0\n"
+    ok_ro, warn_ro = check_output_path_mounted(
+        Path("/workspace/bench_out/split.json"),
+        in_container=True,
+        proc_mounts_text=mounted_ro_proc,
+    )
+    assert ok_ro is False
+    assert warn_ro is not None
+    assert "read-only" in warn_ro
+
+    # End-to-end tool behavior: refuse trapped writes but still return split_manifest cleanly
+    ds_file = _write_synthetic_dataset(tmp_path / "mini.json")
+    store = DatasetStore()
+    trapped_target = tmp_path / "should_not_exist.json"
+    monkeypatch.setattr(
+        "geostars_benchmark_dataset_mcp.logic.check_output_path_mounted",
+        lambda _p: (False, "Refused: /workspace is not bind-mounted."),
+    )
+
+    s_res = sample_benchmark_questions(
+        preset="custom",
+        n=2,
+        seed=1,
+        output_path=trapped_target,
+        dataset_path=ds_file,
+        store=store,
+    )
+    assert s_res["ok"] is True
+    assert s_res["output_path"] is None
+    assert s_res["output_written"] is False
+    assert "not bind-mounted" in s_res["output_warning"]
+    assert len(s_res["split_manifest"]["questions"]) == 2
+    assert not trapped_target.exists()
+
+    g_res = get_benchmark_questions(
+        ["q0001", "q0002"],
+        as_split_manifest=True,
+        output_path=trapped_target,
+        dataset_path=ds_file,
+        store=store,
+    )
+    assert g_res["ok"] is True
+    assert g_res["output_path"] is None
+    assert g_res["output_written"] is False
+    assert "not bind-mounted" in g_res["output_warning"]
+    assert not trapped_target.exists()

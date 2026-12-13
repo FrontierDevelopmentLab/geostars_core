@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from geostars_core.core.errors import ContainerError
 from geostars_core.installer import (
     AGENT_CHOICES,
+    CONTAINER_HOME,
     ComponentKind,
+    ContainerManifest,
     InstallScope,
     MCPConfigFormat,
     MountSpec,
@@ -27,6 +32,7 @@ from geostars_core.installer import (
     prompt_install_targets,
     render_skill_command_wrapper,
     resolve_agent_targets,
+    run_docker_command,
 )
 from geostars_core.installer.cli import build_parser
 
@@ -86,8 +92,18 @@ def test_render_skill_wrapper_is_valid_bash(sample_component_repo: Path, tmp_pat
     script = render_skill_command_wrapper(manifest, "compute", manifest.commands["compute"])
 
     assert script.startswith("#!/usr/bin/env bash")
+    assert 'docker_args+=(--user "$(id -u):$(id -g)")' in script
+    assert f"docker_args+=(-e HOME={CONTAINER_HOME})" in script
+    assert f"docker_args+=(-e XDG_CONFIG_HOME={CONTAINER_HOME}/.config)" in script
+    assert "docker_args+=(-e XDG_CACHE_HOME=/tmp/geostars_cache)" in script
+    assert "docker_args+=(-e MPLCONFIGDIR=/tmp/geostars_mpl)" in script
     assert 'docker_args+=(-v "${PWD}:/workspace")' in script
     assert 'if [ -e "${HOME}/.config/earthengine" ]; then' in script
+    expected_mount = (
+        f'"${{HOME}}/.config/earthengine:{CONTAINER_HOME}/.config/earthengine:ro"'
+    )
+    assert expected_mount in script
+    assert "/root/.config/earthengine" not in script
     assert 'if [ -n "${EARTHENGINE_PROJECT+x}" ]; then' in script
     assert 'exec docker "${docker_args[@]}"' in script
 
@@ -95,6 +111,134 @@ def test_render_skill_wrapper_is_valid_bash(sample_component_repo: Path, tmp_pat
     script_file.write_text(script, encoding="utf-8")
     proc = subprocess.run(["bash", "-n", str(script_file)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_skill_wrapper_rewrites_pwd_absolute_paths_and_handles_edge_cases(
+    sample_component_repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Execute the rendered wrapper with a fake docker shim to verify runtime arg rewriting."""
+    manifest = load_container_manifest(sample_component_repo / "skills" / "ndvi-demo")
+    script = render_skill_command_wrapper(manifest, "compute", manifest.commands["compute"])
+
+    wrapper = tmp_path / "compute"
+    wrapper.write_text(script, encoding="utf-8")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "print(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+
+    real_ws = tmp_path / "real ws"
+    real_ws.mkdir()
+    link_ws = tmp_path / "link_ws"
+    link_ws.symlink_to(real_ws)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+    env["HOME"] = str(tmp_path / "empty_home")
+
+    # 1. Zero args under set -euo pipefail
+    p_empty = subprocess.run(
+        [str(wrapper)],
+        cwd=real_ws,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    empty_argv = json.loads(p_empty.stdout)
+    assert "--user" in empty_argv
+    assert f"{os.getuid()}:{os.getgid()}" in empty_argv
+    assert empty_argv[-3:] == ["geostars-skill-ndvi-demo:latest", "python", "/app/src/main.py"]
+
+    # 2. Mixed relative, logical/physical absolute, --flag=path, boundary prefix, multiline
+    sibling_path = f"{real_ws}_other/file.py"
+    multiline = "What was mean NDVI?\n"
+    test_args = [
+        "rel/input.py",
+        str(real_ws),
+        f"{real_ws}/",
+        str(real_ws / "sub dir" / "script.py"),
+        f"--output-dir={real_ws / 'val_out'}",
+        f"--phys={link_ws / 'linked.json'}",
+        sibling_path,
+        multiline,
+    ]
+    # Run with logical PWD set to the symlink to test both logical and physical rewriting
+    p_link = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'cd "$1" && shift && exec "$0" "$@"',
+            str(wrapper),
+            str(link_ws),
+            *test_args,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    passed = json.loads(p_link.stdout)
+    tail = passed[passed.index("/app/src/main.py") + 1 :]
+    assert tail == [
+        "rel/input.py",
+        "/workspace",
+        "/workspace",
+        "/workspace/sub dir/script.py",
+        "--output-dir=/workspace/val_out",
+        "--phys=/workspace/linked.json",
+        sibling_path,
+        multiline,
+    ]
+
+    # 3. mount_cwd = False does not rewrite host PWD paths
+    no_mount = ContainerManifest(
+        kind=ComponentKind.SKILL,
+        name="no-mount",
+        source_dir=tmp_path,
+        image="img:latest",
+        mount_cwd=False,
+        commands={"run": ("python", "/app/run.py")},
+    )
+    no_mount_script = render_skill_command_wrapper(no_mount, "run", no_mount.commands["run"])
+    assert "_geostars_rewrite_arg" not in no_mount_script
+
+
+def test_run_docker_command_defaults_buildkit_for_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _fake_run(cmd: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
+        captured["cmd"] = cmd
+        captured["check"] = check
+        captured["env"] = env
+
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
+    monkeypatch.setattr("subprocess.run", _fake_run)
+    monkeypatch.delenv("DOCKER_BUILDKIT", raising=False)
+
+    run_docker_command(["docker", "build", "-t", "demo:latest", "."])
+    assert captured["env"] is not None
+    assert captured["env"]["DOCKER_BUILDKIT"] == "1"
+
+    # Explicit user DOCKER_BUILDKIT=0 is respected
+    monkeypatch.setenv("DOCKER_BUILDKIT", "0")
+    run_docker_command(["docker", "build", "-t", "demo:latest", "."])
+    assert captured["env"]["DOCKER_BUILDKIT"] == "0"
+
+    # Non-build docker commands leave env as None
+    run_docker_command(["docker", "run", "--rm", "demo:latest"])
+    assert captured["env"] is None
 
 
 def test_merge_mcp_config_preserves_existing_entries(tmp_path: Path) -> None:

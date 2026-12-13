@@ -520,8 +520,9 @@ def prepare_oracle_brief(question: str, answer_text: str) -> dict[str, Any]:
         "1. Decide whether this EO question can be measured independently from satellite data "
         "in Google Earth Engine (if purely conceptual/policy/non-satellite, call "
         "`evaluate_oracle(unavailable_reason=...)` to record a clean ORC-00 SKIP).\n"
-        "2. Otherwise, write and execute an independent `gee_main()` script via `gee-analysis` "
-        "(`./scripts/gee exec run`) printing `<RESULT>metric: value unit</RESULT>`.\n"
+        "2. Otherwise, write and execute an independent `gee_main()` script via "
+        "`geostars-gee-analysis` (`./scripts/gee exec run`) printing "
+        "`<RESULT>metric: value unit</RESULT>`.\n"
         "3. Submit the captured stdout to `evaluate_oracle(answer_text=..., oracle_output=...)`."
     )
     return {

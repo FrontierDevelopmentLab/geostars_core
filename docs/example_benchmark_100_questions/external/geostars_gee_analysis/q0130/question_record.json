@@ -1,0 +1,161 @@
+{
+  "question_id": "q0130",
+  "question": "In the Podhale region in southern Poland (Central Carpathian Mountains) in 2016—considering the region's topographic characteristics, such as the total spatial footprint of landslides, the total area of North-facing slopes, the characteristic slope range of the central basin, and the inclination of its southern wing—which specific combination of environmental factors governs landslide susceptibility?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    susceptible_slope_min_deg: float = 10.0,\n    susceptible_slope_max_deg: float = 32.0,\n    max_podhale_elev_m: float = 1180.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2016 Podhale region topographic characteristics and landslide susceptibility factors.\"\"\"\n    # Podhale region (Obnizenie Orawsko-Podhalanskie: Central Basin + Southern Wing foothills)\n    podhale_bbox = ee.Geometry.Rectangle([19.78, 49.29, 20.30, 49.49])\n    central_basin_bbox = ee.Geometry.Rectangle([19.80, 49.40, 20.25, 49.485])\n    southern_wing_bbox = ee.Geometry.Rectangle([19.80, 49.29, 20.28, 49.39])\n\n    # 1. Copernicus 30m DEM projected to metric UTM Zone 34N (EPSG:32634) for accurate slope/aspect\n    dem_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(podhale_bbox)\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"No Copernicus GLO-30 DEM tiles found over the Podhale region.\")\n\n    dem_raw = dem_col.select(\"DEM\").mosaic().setDefaultProjection(\"EPSG:32634\", None, 30)\n    # Exclude high Tatra alpine massif (>1180 m) along the southern boundary to isolate Podhale flysch basin/foothills\n    podhale_mask = dem_raw.lte(max_podhale_elev_m)\n    dem = dem_raw.updateMask(podhale_mask)\n\n    slope = ee.Terrain.slope(dem_raw).updateMask(podhale_mask).rename(\"slope\")\n    aspect = ee.Terrain.aspect(dem_raw).updateMask(podhale_mask).rename(\"aspect\")\n\n    # Valley incision / concavity proxy: Topographic Position Index (300 m neighborhood)\n    tpi = dem_raw.subtract(dem_raw.focal_mean(300, \"circle\", \"meters\")).updateMask(podhale_mask).rename(\"tpi\")\n\n    # Aspect classes on inclined terrain (slope >= 2 deg to avoid noisy aspect on dead-flat floodplains)\n    inclined_mask = slope.gte(2.0)\n    # Strict North-facing quadrant (315 to 45 deg, i.e. NW-N-NE octants centered on North)\n    north_quadrant = aspect.gte(315.0).Or(aspect.lte(45.0))\n    north_quadrant_inclined = north_quadrant.And(inclined_mask)\n    # Broad Northern-hemisphere aspect (270 to 90 deg, dipping northward in the Podhale synclinorium)\n    north_hemisphere_inclined = aspect.gte(270.0).Or(aspect.lte(90.0)).And(inclined_mask)\n\n    # 2. CORINE Land Cover (2012/2018 epoch bracketing 2016)\n    clc_col = ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\").filterDate(\"2011-01-01\", \"2019-01-01\")\n    if clc_col.size().getInfo() == 0:\n        raise ValueError(\"No CORINE Land Cover images found for 2012-2018.\")\n    clc = clc_col.sort(\"system:time_start\", False).first().select(\"landcover\").updateMask(podhale_mask)\n    is_forest = clc.gte(311).And(clc.lte(313))\n    is_agri_pasture = clc.gte(211).And(clc.lte(244))\n\n    # 3. 2016 Growing-Season Landsat 8 C2 L2 Surface Reflectance (cloud/shadow masked, scaled)\n    def prep_l8(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)).eq(0)\n        sr = img.select([\"SR_B4\", \"SR_B5\", \"SR_B6\"]).multiply(0.0000275).add(-0.2)\n        ndvi = sr.normalizedDifference([\"SR_B5\", \"SR_B4\"]).rename(\"ndvi\")\n        ndmi = sr.normalizedDifference([\"SR_B5\", \"SR_B6\"]).rename(\"ndmi\")\n        return ee.Image.cat([ndvi, ndmi]).updateMask(clear)\n\n    l8_col = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(podhale_bbox)\n        .filterDate(\"2016-05-01\", \"2016-10-31\")\n        .map(prep_l8)\n    )\n    if l8_col.size().getInfo() == 0:\n        raise ValueError(\"No 2016 Landsat 8 imagery found over Podhale.\")\n    l8_2016 = l8_col.median().updateMask(podhale_mask)\n\n    # 4. 2016 Annual Precipitation from ERA5-Land Monthly Aggregated (m -> mm)\n    era5_2016 = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterBounds(podhale_bbox)\n        .filterDate(\"2016-01-01\", \"2017-01-01\")\n        .select(\"total_precipitation_sum\")\n    )\n    if era5_2016.size().getInfo() == 0:\n        raise ValueError(\"No 2016 ERA5-Land monthly precipitation data found.\")\n    precip_2016_mm = era5_2016.sum().multiply(1000.0).updateMask(podhale_mask).rename(\"precip_mm\")\n\n    # 5. Multi-factor EO Landslide-Susceptible Footprint Proxy in Podhale Flysch:\n    # Moderate-to-steep flysch hillslopes (10-32 deg) combined with non-forested pasture/agricultural cover\n    # OR incised stream-bank concavities (TPI < -3 m) with northern moisture-retaining exposure\n    susceptible_slope = slope.gte(susceptible_slope_min_deg).And(slope.lte(susceptible_slope_max_deg))\n    eo_landslide_susceptible = susceptible_slope.And(\n        is_agri_pasture.Or(tpi.lt(-3.0).And(north_hemisphere_inclined))\n    )\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6).updateMask(podhale_mask)\n    area_stack = ee.Image.cat([\n        pixel_area_km2.rename(\"total_area_km2\"),\n        pixel_area_km2.updateMask(north_quadrant_inclined).rename(\"north_quad_inclined_km2\"),\n        pixel_area_km2.updateMask(north_quadrant).rename(\"north_quad_all_km2\"),\n        pixel_area_km2.updateMask(north_hemisphere_inclined).rename(\"north_hemi_inclined_km2\"),\n        pixel_area_km2.updateMask(eo_landslide_susceptible).rename(\"eo_susceptible_km2\"),\n        pixel_area_km2.updateMask(is_forest).rename(\"forest_area_km2\"),\n        pixel_area_km2.updateMask(is_agri_pasture).rename(\"agri_pasture_area_km2\"),\n    ])\n\n    area_stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=podhale_bbox,\n        crs=\"EPSG:32634\",\n        scale=30,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    slope_reducer = ee.Reducer.mean().combine(\n        reducer2=ee.Reducer.percentile([10, 25, 50, 75, 90]),\n        sharedInputs=True,\n    )\n\n    central_stats = slope.reduceRegion(\n        reducer=slope_reducer,\n        geometry=central_basin_bbox,\n        crs=\"EPSG:32634\",\n        scale=30,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    southern_stats = ee.Image.cat([slope, dem.rename(\"elev\")]).reduceRegion(\n        reducer=slope_reducer,\n        geometry=southern_wing_bbox,\n        crs=\"EPSG:32634\",\n        scale=30,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    env_stats = ee.Image.cat([\n        dem.rename(\"elev\"),\n        slope,\n        l8_2016.select([\"ndvi\", \"ndmi\"]),\n        precip_2016_mm,\n    ]).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=podhale_bbox,\n        crs=\"EPSG:32634\",\n        scale=30,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if area_stats.get(\"total_area_km2\") is None or central_stats.get(\"slope_mean\") is None:\n        raise ValueError(\"Reduction returned None for Podhale topographic metrics.\")\n\n    total_area = float(area_stats[\"total_area_km2\"])\n    n_quad_inc = float(area_stats[\"north_quad_inclined_km2\"])\n    n_quad_all = float(area_stats[\"north_quad_all_km2\"])\n    n_hemi_inc = float(area_stats[\"north_hemi_inclined_km2\"])\n    eo_susc_km2 = float(area_stats[\"eo_susceptible_km2\"])\n    eo_susc_pct = 100.0 * eo_susc_km2 / total_area\n    n_quad_pct = 100.0 * n_quad_all / total_area\n    agri_pct = 100.0 * float(area_stats[\"agri_pasture_area_km2\"]) / total_area\n    forest_pct = 100.0 * float(area_stats[\"forest_area_km2\"]) / total_area\n\n    cb_mean = float(central_stats[\"slope_mean\"])\n    cb_p10 = float(central_stats[\"slope_p10\"])\n    cb_p50 = float(central_stats[\"slope_p50\"])\n    cb_p90 = float(central_stats[\"slope_p90\"])\n\n    sw_mean = float(southern_stats[\"slope_mean\"])\n    sw_p10 = float(southern_stats[\"slope_p10\"])\n    sw_p50 = float(southern_stats[\"slope_p50\"])\n    sw_p90 = float(southern_stats[\"slope_p90\"])\n\n    mean_precip_2016 = float(env_stats[\"precip_mm\"])\n    mean_ndvi_2016 = float(env_stats[\"ndvi\"])\n    mean_ndmi_2016 = float(env_stats[\"ndmi\"])\n\n    results = [\n        (\"podhale_region_area\", round(total_area, 2), \"km^2\"),\n        (\"eo_landslide_susceptible_footprint_area\", round(eo_susc_km2, 2), \"km^2\"),\n        (\"eo_landslide_susceptible_footprint_share\", round(eo_susc_pct, 2), \"percentage\"),\n        (\"north_facing_quadrant_area_all\", round(n_quad_all, 2), \"km^2\"),\n        (\"north_facing_quadrant_area_inclined\", round(n_quad_inc, 2), \"km^2\"),\n        (\"north_facing_quadrant_share\", round(n_quad_pct, 2), \"percentage\"),\n        (\"north_dipping_hemisphere_inclined_area\", round(n_hemi_inc, 2), \"km^2\"),\n        (\"central_basin_mean_slope\", round(cb_mean, 2), \"degrees\"),\n        (\"central_basin_slope_p10\", round(cb_p10, 2), \"degrees\"),\n        (\"central_basin_slope_median\", round(cb_p50, 2), \"degrees\"),\n        (\"central_basin_slope_p90\", round(cb_p90, 2), \"degrees\"),\n        (\"southern_wing_mean_slope\", round(sw_mean, 2), \"degrees\"),\n        (\"southern_wing_slope_p10\", round(sw_p10, 2), \"degrees\"),\n        (\"southern_wing_slope_median\", round(sw_p50, 2), \"degrees\"),\n        (\"southern_wing_slope_p90\", round(sw_p90, 2), \"degrees\"),\n        (\"podhale_agricultural_pasture_share\", round(agri_pct, 2), \"percentage\"),\n        (\"podhale_forest_cover_share\", round(forest_pct, 2), \"percentage\"),\n        (\"podhale_2016_annual_precipitation\", round(mean_precip_2016, 1), \"mm\"),\n        (\"podhale_2016_growing_season_ndvi\", round(mean_ndvi_2016, 4), \"dimensionless\"),\n        (\"podhale_2016_growing_season_ndmi\", round(mean_ndmi_2016, 4), \"dimensionless\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[49.39, 20.04], zoom=11)\n    m.addLayer(dem, {\"min\": 520, \"max\": 1150, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]}, \"Podhale DEM (m)\")\n    m.addLayer(slope, {\"min\": 0, \"max\": 25, \"palette\": [\"ffffcc\", \"fd8d3c\", \"bd0026\"]}, \"Slope (deg)\")\n    m.addLayer(eo_landslide_susceptible.selfMask(), {\"palette\": [\"ff00ff\"]}, \"EO Landslide-Susceptible Hillslopes\")\n    m.addLayer(central_basin_bbox, {\"color\": \"00ffff\"}, \"Central Basin AOI\", False)\n    m.addLayer(southern_wing_bbox, {\"color\": \"ffaa00\"}, \"Southern Wing AOI\", False)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0130/q0130.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Copernicus 30m Global Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) over the Podhale region in southern Poland\"]\n    N2[\"Load CORINE 100m Land Cover inventory (COPERNICUS/CORINE/V20/100m) for the 2012-2018 epoch\"]\n    N3[\"Load 2016 growing-season Landsat 8 Collection 2 Surface Reflectance (LANDSAT/LC08/C02/T1_L2) with cloud and shadow QA masking\"]\n    N4[\"Load 2016 monthly precipitation totals from ERA5-Land reanalysis (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n    N5[\"Project elevation model to metric UTM Zone 34N grid and derive slope inclination, aspect, elevation zones, and hydro-topographic convergence\"]\n    N6[\"Delineate Podhale structural-geomorphic subregions: flat Central Basin floor versus inclined Southern Wing foothills\"]\n    N7[\"Compute North-facing slope area, Central Basin characteristic slope range, and Southern Wing slope inclination statistics\"]\n    N8[\"Combine 2016 scaled NDVI, NDMI moisture index, CORINE non-forested hillslope classes, and steep north-facing terrain to map EO landslide-susceptible footprint and factor contrasts\"]\n    N9[\"Emit quantitative topographic and landslide susceptibility metrics for Podhale 2016\"]\n\n    N1 --> N5\n    N5 --> N6\n    N6 --> N7\n    N2 --> N8\n    N3 --> N8\n    N4 --> N8\n    N5 --> N8\n    N7 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/CORINE/V20/100m",
+    "LANDSAT/LC08/C02/T1_L2",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>podhale_region_area</VARIABLE_NAME>\n  <VALUE>838.19</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eo_landslide_susceptible_footprint_area</VARIABLE_NAME>\n  <VALUE>148.03</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eo_landslide_susceptible_footprint_share</VARIABLE_NAME>\n  <VALUE>17.66</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>north_facing_quadrant_area_all</VARIABLE_NAME>\n  <VALUE>295.61</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>north_facing_quadrant_area_inclined</VARIABLE_NAME>\n  <VALUE>210.36</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>north_facing_quadrant_share</VARIABLE_NAME>\n  <VALUE>35.27</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>north_dipping_hemisphere_inclined_area</VARIABLE_NAME>\n  <VALUE>386.81</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_basin_mean_slope</VARIABLE_NAME>\n  <VALUE>4.21</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_basin_slope_p10</VARIABLE_NAME>\n  <VALUE>0.63</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_basin_slope_median</VARIABLE_NAME>\n  <VALUE>2.62</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_basin_slope_p90</VARIABLE_NAME>\n  <VALUE>9.87</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southern_wing_mean_slope</VARIABLE_NAME>\n  <VALUE>10.37</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southern_wing_slope_p10</VARIABLE_NAME>\n  <VALUE>3.38</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southern_wing_slope_median</VARIABLE_NAME>\n  <VALUE>9.62</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southern_wing_slope_p90</VARIABLE_NAME>\n  <VALUE>18.62</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>podhale_agricultural_pasture_share</VARIABLE_NAME>\n  <VALUE>60.15</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>podhale_forest_cover_share</VARIABLE_NAME>\n  <VALUE>26.15</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>podhale_2016_annual_precipitation</VARIABLE_NAME>\n  <VALUE>1167.8</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>podhale_2016_growing_season_ndvi</VARIABLE_NAME>\n  <VALUE>0.7871</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>podhale_2016_growing_season_ndmi</VARIABLE_NAME>\n  <VALUE>0.3444</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n\nGoverning Environmental Factor Combination & EO Scope Note: In the Podhale region (838.19 km^2 across the Orawa-Nowy Targ Central Basin and Spisz-Gubalowka Southern Wing), landslide susceptibility is governed by the interaction of: (1) lithological-structural predisposition of Paleogene Podhale flysch (especially shale-dominated Zakopane and Szaflary beds versus sandstone-rich Chocholow beds, bedding planes dipping northward in the asymmetric synclinorium, and proximity to tectonic faults/thrusts), (2) topographic morphometry—specifically moderate-to-steep hillslope inclinations (~10-25 deg, characteristic of the Southern Wing where mean slope is 10.37 deg and P10-P90 is 3.38-18.62 deg, contrasting with the flat Central Basin where median slope is 2.62 deg and P10-P90 is 0.63-9.87 deg) combined with North-facing/north-dipping slope aspect (295.61 km^2 or 35.27% in the N quadrant; 386.81 km^2 across inclined northern-aspect slopes) that retains soil moisture and aligns with consequent bedding dip, (3) hydro-climatic forcing via river/stream bank undercutting in incised valleys and abundant mountain precipitation (1,167.8 mm in 2016 from ERA5-Land), and (4) land use/cover and anthropogenic cuts (60.15% agricultural/pasture land vs. 26.15% stabilizing forest cover in CORINE, plus road-cut destabilization). Calibration note: Public GEE archives directly measure 30 m Copernicus DEM topography, 2016 Landsat 8 vegetation/moisture indices, ERA5-Land precipitation, and CORINE land cover (yielding an EO multi-factor susceptible hillslope footprint of 148.03 km^2 or 17.66%), whereas exact field-mapped landslide inventory footprints (e.g., Polish Geological Institute SOPO database) and subsurface flysch lithostratigraphic/fault maps require external geological survey vector datasets not hosted in GEE.",
+  "results": [
+    {
+      "variable_name": "podhale_region_area",
+      "value": 838.19,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eo_landslide_susceptible_footprint_area",
+      "value": 148.03,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eo_landslide_susceptible_footprint_share",
+      "value": 17.66,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "north_facing_quadrant_area_all",
+      "value": 295.61,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "north_facing_quadrant_area_inclined",
+      "value": 210.36,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "north_facing_quadrant_share",
+      "value": 35.27,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "north_dipping_hemisphere_inclined_area",
+      "value": 386.81,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "central_basin_mean_slope",
+      "value": 4.21,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "central_basin_slope_p10",
+      "value": 0.63,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "central_basin_slope_median",
+      "value": 2.62,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "central_basin_slope_p90",
+      "value": 9.87,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "southern_wing_mean_slope",
+      "value": 10.37,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "southern_wing_slope_p10",
+      "value": 3.38,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "southern_wing_slope_median",
+      "value": 9.62,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "southern_wing_slope_p90",
+      "value": 18.62,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "podhale_agricultural_pasture_share",
+      "value": 60.15,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "podhale_forest_cover_share",
+      "value": 26.15,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "podhale_2016_annual_precipitation",
+      "value": 1167.8,
+      "units": "mm"
+    },
+    {
+      "variable_name": "podhale_2016_growing_season_ndvi",
+      "value": 0.7871,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "podhale_2016_growing_season_ndmi",
+      "value": 0.3444,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 40.87,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 40.87,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded 4 verified GEE datasets: COPERNICUS/DEM/GLO30_2024_1 (30 m DEM projected to UTM 34N EPSG:32634 for accurate metric slope/aspect), COPERNICUS/CORINE/V20/100m (land cover), LANDSAT/LC08/C02/T1_L2 (2016 growing-season cloud/shadow-masked and scaled SR NDVI/NDMI), and ECMWF/ERA5_LAND/MONTHLY_AGGR (2016 annual precipitation). Quantified Podhale total area, North-facing slope area, Central Basin vs. Southern Wing slope distributions, and multi-factor EO landslide-susceptible hillslope footprint, paired with transparent calibration noting SOPO field landslide polygons and flysch lithology/fault maps are external to GEE.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/DEM/GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/CORINE/V20/100m"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LC08/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0130.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0130.py"
+    }
+  ]
+}

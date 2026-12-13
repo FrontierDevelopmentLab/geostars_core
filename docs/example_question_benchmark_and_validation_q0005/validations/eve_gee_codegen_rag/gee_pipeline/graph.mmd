@@ -1,0 +1,29 @@
+flowchart TD
+    S2["Load Sentinel-2 Surface Reflectance imagery (COPERNICUS/S2_SR) within 5 km buffer of Hrvatska Kostajnica (16.5333 E, 45.2167 N) for 2018-03-01 to 2018-03-31 with cloudy pixel percentage below 20%"]
+    S2_MED["Compute temporal median composite across March 2018 Sentinel-2 scenes within the 5 km buffer"]
+    NDVI["Calculate Normalized Difference Vegetation Index (NDVI) using NIR band B8 and Red band B4: (B8 - B4) / (B8 + B4)"]
+    LS_MASK["Threshold NDVI below 0.3 to identify bare-soil and landslide scar pixels"]
+    LS_AREA["Multiply binary landslide mask by pixel area in hectares (m2 / 10000) and sum nd band over the 5 km buffer at 10 m resolution"]
+
+    SRTM["Load SRTM 30 m Digital Elevation Model (USGS/SRTMGL1_003) elevation band within the 5 km buffer of Hrvatska Kostajnica (16.5333 E, 45.2167 N)"]
+    ELEV_STATS["Compute maximum and minimum elevation statistics across the 5 km buffer at 30 m resolution"]
+    ELEV_DROP["Subtract minimum elevation from maximum elevation to obtain elevation drop in meters"]
+
+    S1["Load Sentinel-1 SAR Ground Range Detected imagery (COPERNICUS/S1_GRD) within the 5 km buffer of Hrvatska Kostajnica (16.5333 E, 45.2167 N) for 2018-03-01 to 2018-03-31"]
+    S1_COH["Compute interferometric coherence across March 2018 Sentinel-1 scenes and take temporal median within the 5 km buffer"]
+    DISP_MASK["Threshold median coherence below 0.7 to classify surface displacement proxy pixels"]
+    DISP_AREA["Multiply binary displacement mask by pixel area in hectares (m2 / 10000) and sum HH band over the 5 km buffer at 10 m resolution"]
+
+    WSF["Load World Settlement Footprint 2015 dataset (WSF/WSF_2015/v1) built band within the 5 km buffer of Hrvatska Kostajnica (16.5333 E, 45.2167 N)"]
+    BLDG["Threshold built band greater than 0 to identify pre-landslide settlement pixels"]
+    AFF_BLDG["Mask binary settlement pixels using the NDVI below 0.3 landslide mask"]
+    HH_COUNT["Sum masked settlement pixel values over the 5 km buffer at 10 m resolution to estimate affected households"]
+
+    SUMMARY["Compile final outputs: landslide area (ha), elevation drop (m), displacement area (ha), and affected households"]
+
+    S2 --> S2_MED --> NDVI --> LS_MASK --> LS_AREA --> SUMMARY
+    SRTM --> ELEV_STATS --> ELEV_DROP --> SUMMARY
+    S1 --> S1_COH --> DISP_MASK --> DISP_AREA --> SUMMARY
+    WSF --> BLDG --> AFF_BLDG
+    LS_MASK --> AFF_BLDG
+    AFF_BLDG --> HH_COUNT --> SUMMARY

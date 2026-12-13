@@ -1,0 +1,167 @@
+{
+  "question_id": "q0270",
+  "question": "Over Europe during the 2018 drought, in the Leaf Area Index (LAI) record from 2000 to 2018, which specific month in 2018 recorded the lowest LAI value relative to the same month in the historical baseline (since 2000), and what was the prevailing sign of the LAI anomalies observed from June to October 2018?",
+  "code": "import ee\nimport geemap\n\n\nMONTH_NAMES = {\n    1: \"January\",\n    2: \"February\",\n    3: \"March\",\n    4: \"April\",\n    5: \"May\",\n    6: \"June\",\n    7: \"July\",\n    8: \"August\",\n    9: \"September\",\n    10: \"October\",\n    11: \"November\",\n    12: \"December\",\n}\n\n\ndef _prep_modis_lai(img: ee.Image) -> ee.Image:\n    \"\"\"Scale valid MODIS/061/MOD15A2H Lai_500m (valid domain 0-100, scale 0.1 m^2/m^2).\"\"\"\n    raw_lai = img.select(\"Lai_500m\")\n    lai = raw_lai.updateMask(raw_lai.lte(100)).multiply(0.1).rename(\"LAI\")\n    return lai.copyProperties(img, [\"system:time_start\"])\n\n\ndef gee_main(\n    reduction_scale_m: int = 30000,\n    west_lon: float = -10.5,\n    south_lat: float = 35.5,\n    east_lon: float = 32.0,\n    north_lat: float = 71.2,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Identify the 2018 month with the lowest LAI relative to the 2000-2018 baseline over Europe and the Jun-Oct 2018 anomaly sign.\"\"\"\n    europe_bbox = ee.Geometry.Rectangle([west_lon, south_lat, east_lon, north_lat])\n    lsib_europe = (\n        ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\")\n        .filter(ee.Filter.eq(\"wld_rgn\", \"Europe\"))\n        .filter(ee.Filter.neq(\"country_na\", \"Russia\"))\n        .filterBounds(europe_bbox)\n    )\n    europe_land_mask = ee.Image.constant(1).clipToCollection(lsib_europe).selfMask()\n\n    lai_col = (\n        ee.ImageCollection(\"MODIS/061/MOD15A2H\")\n        .filterDate(\"2000-01-01\", \"2019-01-01\")\n        .map(_prep_modis_lai)\n    )\n\n    # Full 2000-2018 climatological baseline per calendar month (\"historical baseline since 2000\")\n    drought_col = lai_col.filterDate(\"2018-01-01\", \"2019-01-01\")\n\n    band_images = []\n    for m_idx in range(1, 13):\n        m_filter = ee.Filter.calendarRange(m_idx, m_idx, \"month\")\n        b_img = lai_col.filter(m_filter).mean().rename(f\"base_m{m_idx:02d}\")\n        y_img = drought_col.filter(m_filter).mean().rename(f\"y2018_m{m_idx:02d}\")\n        band_images.extend([b_img, y_img])\n\n    multi_band_lai = ee.Image.cat(band_images).updateMask(europe_land_mask)\n    stats = multi_band_lai.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=europe_bbox,\n        scale=reduction_scale_m,\n        crs=\"EPSG:4326\",\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    monthly_rows = []\n    for m_idx in range(1, 13):\n        base_v = stats.get(f\"base_m{m_idx:02d}\")\n        y18_v = stats.get(f\"y2018_m{m_idx:02d}\")\n        if base_v is None or y18_v is None:\n            raise ValueError(f\"Missing LAI value for month {m_idx}: base={base_v}, y2018={y18_v}\")\n        base_f = float(base_v)\n        y18_f = float(y18_v)\n        abs_anom = y18_f - base_f\n        pct_anom = ((y18_f - base_f) / base_f) * 100.0 if base_f > 0 else 0.0\n        monthly_rows.append(\n            {\n                \"month\": m_idx,\n                \"name\": MONTH_NAMES[m_idx],\n                \"base_lai\": base_f,\n                \"y2018_lai\": y18_f,\n                \"abs_anom\": abs_anom,\n                \"pct_anom\": pct_anom,\n            }\n        )\n\n    lowest_abs_row = min(monthly_rows, key=lambda r: r[\"abs_anom\"])\n    lowest_pct_row = min(monthly_rows, key=lambda r: r[\"pct_anom\"])\n\n    jun_oct_rows = [r for r in monthly_rows if 6 <= r[\"month\"] <= 10]\n    neg_count = sum(1 for r in jun_oct_rows if r[\"abs_anom\"] < 0.0)\n    pos_count = sum(1 for r in jun_oct_rows if r[\"abs_anom\"] > 0.0)\n    jun_oct_mean_anom = sum(r[\"abs_anom\"] for r in jun_oct_rows) / len(jun_oct_rows)\n    prevailing_sign = (\n        \"negative\" if neg_count > pos_count else (\"positive\" if pos_count > neg_count else \"mixed\")\n    )\n\n    blocks = [\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>lowest_relative_lai_month_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{lowest_abs_row['name']}</VALUE>\\n\"\n        f\"  <UNITS>month_name</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>lowest_relative_lai_month_number_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{lowest_abs_row['month']}</VALUE>\\n\"\n        f\"  <UNITS>month_index</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>lowest_month_lai_anomaly_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{lowest_abs_row['abs_anom']:.4f}</VALUE>\\n\"\n        f\"  <UNITS>m^2/m^2</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>lowest_percentage_lai_month_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{lowest_pct_row['name']}</VALUE>\\n\"\n        f\"  <UNITS>month_name</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>lowest_month_lai_percentage_anomaly_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{lowest_pct_row['pct_anom']:.2f}</VALUE>\\n\"\n        f\"  <UNITS>percentage</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>prevailing_lai_anomaly_sign_june_to_october_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{prevailing_sign}</VALUE>\\n\"\n        f\"  <UNITS>categorical_sign</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>negative_anomaly_months_count_june_to_october_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{neg_count}</VALUE>\\n\"\n        f\"  <UNITS>months</UNITS>\\n\"\n        f\"</RESULT>\",\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_lai_anomaly_june_to_october_2018</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{jun_oct_mean_anom:.4f}</VALUE>\\n\"\n        f\"  <UNITS>m^2/m^2</UNITS>\\n\"\n        f\"</RESULT>\",\n    ]\n    for r in monthly_rows:\n        m_low = r[\"name\"].lower()\n        blocks.append(\n            f\"<RESULT>\\n\"\n            f\"  <VARIABLE_NAME>lai_anomaly_{m_low}_2018</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{r['abs_anom']:.4f}</VALUE>\\n\"\n            f\"  <UNITS>m^2/m^2</UNITS>\\n\"\n            f\"</RESULT>\"\n        )\n\n    result_xml = \"\\n\".join(blocks)\n    m = geemap.Map(center=[51.0, 12.0], zoom=4)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0270/q0270.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load European international land boundary polygons (USDOS/LSIB_SIMPLE/2017)\"]\n  N2[\"Load Terra MODIS 8-day 500m Leaf Area Index time series from 2000 to 2018 (MODIS/061/MOD15A2H)\"]\n  N3[\"Exclude non-vegetated fill values and apply 0.1 Leaf Area Index scale factor\"]\n  N4[\"Construct European continental land domain across mainland and island Europe\"]\n  N5[\"Aggregate multi-year monthly historical baseline Leaf Area Index for 2000 to 2018 and monthly 2018 Leaf Area Index for all twelve calendar months\"]\n  N6[\"Compute monthly absolute and percentage Leaf Area Index anomalies over Europe for 2018 relative to the historical baseline\"]\n  N7[\"Identify the 2018 drought month with the lowest Leaf Area Index relative to its historical baseline and determine the prevailing anomaly sign from June to October 2018\"]\n\n  N1 --> N4\n  N2 --> N3\n  N3 --> N5\n  N4 --> N6\n  N5 --> N6\n  N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "USDOS/LSIB_SIMPLE/2017",
+    "MODIS/061/MOD15A2H"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>lowest_relative_lai_month_2018</VARIABLE_NAME>\n  <VALUE>March</VALUE>\n  <UNITS>month_name</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lowest_relative_lai_month_number_2018</VARIABLE_NAME>\n  <VALUE>3</VALUE>\n  <UNITS>month_index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lowest_month_lai_anomaly_2018</VARIABLE_NAME>\n  <VALUE>-0.0757</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lowest_percentage_lai_month_2018</VARIABLE_NAME>\n  <VALUE>March</VALUE>\n  <UNITS>month_name</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lowest_month_lai_percentage_anomaly_2018</VARIABLE_NAME>\n  <VALUE>-11.93</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prevailing_lai_anomaly_sign_june_to_october_2018</VARIABLE_NAME>\n  <VALUE>positive</VALUE>\n  <UNITS>categorical_sign</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>negative_anomaly_months_count_june_to_october_2018</VARIABLE_NAME>\n  <VALUE>0</VALUE>\n  <UNITS>months</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_lai_anomaly_june_to_october_2018</VARIABLE_NAME>\n  <VALUE>0.0773</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_january_2018</VARIABLE_NAME>\n  <VALUE>0.0619</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_february_2018</VARIABLE_NAME>\n  <VALUE>-0.0028</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_march_2018</VARIABLE_NAME>\n  <VALUE>-0.0757</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_april_2018</VARIABLE_NAME>\n  <VALUE>0.0664</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_may_2018</VARIABLE_NAME>\n  <VALUE>0.3430</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_june_2018</VARIABLE_NAME>\n  <VALUE>0.0213</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_july_2018</VARIABLE_NAME>\n  <VALUE>0.0763</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_august_2018</VARIABLE_NAME>\n  <VALUE>0.0559</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_september_2018</VARIABLE_NAME>\n  <VALUE>0.0581</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_october_2018</VARIABLE_NAME>\n  <VALUE>0.1747</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_november_2018</VARIABLE_NAME>\n  <VALUE>0.0813</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lai_anomaly_december_2018</VARIABLE_NAME>\n  <VALUE>-0.0235</VALUE>\n  <UNITS>m^2/m^2</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "lowest_relative_lai_month_2018",
+      "value": "March",
+      "units": "month_name"
+    },
+    {
+      "variable_name": "lowest_relative_lai_month_number_2018",
+      "value": 3.0,
+      "units": "month_index"
+    },
+    {
+      "variable_name": "lowest_month_lai_anomaly_2018",
+      "value": -0.0757,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lowest_percentage_lai_month_2018",
+      "value": "March",
+      "units": "month_name"
+    },
+    {
+      "variable_name": "lowest_month_lai_percentage_anomaly_2018",
+      "value": -11.93,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prevailing_lai_anomaly_sign_june_to_october_2018",
+      "value": "positive",
+      "units": "categorical_sign"
+    },
+    {
+      "variable_name": "negative_anomaly_months_count_june_to_october_2018",
+      "value": 0.0,
+      "units": "months"
+    },
+    {
+      "variable_name": "mean_lai_anomaly_june_to_october_2018",
+      "value": 0.0773,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_january_2018",
+      "value": 0.0619,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_february_2018",
+      "value": -0.0028,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_march_2018",
+      "value": -0.0757,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_april_2018",
+      "value": 0.0664,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_may_2018",
+      "value": 0.343,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_june_2018",
+      "value": 0.0213,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_july_2018",
+      "value": 0.0763,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_august_2018",
+      "value": 0.0559,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_september_2018",
+      "value": 0.0581,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_october_2018",
+      "value": 0.1747,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_november_2018",
+      "value": 0.0813,
+      "units": "m^2/m^2"
+    },
+    {
+      "variable_name": "lai_anomaly_december_2018",
+      "value": -0.0235,
+      "units": "m^2/m^2"
+    }
+  ],
+  "latency_s": 10.46,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 36.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 34.6,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 10.46,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS/061/MOD15A2H (Terra 8-day 500m LAI starting 2000-02-18; valid Lai_500m <= 100 scaled by 0.1 m^2/m^2) and USDOS/LSIB_SIMPLE/2017 European land boundaries (-10.5 to 32.0 E, 35.5 to 71.2 N, excluding Russia). Attempt 1 hit a transient HTTP 429 concurrency limit during ee.Initialize() under project Restricted Mode; Attempt 2 succeeded at 50 km scale (March = -0.0308 m^2/m^2, June-October prevailing positive); Attempt 3 removed pyramid bit-averaging on FparLai_QC and evaluated the full 2000-2018 monthly climatological baseline at 30 km scale in a single 24-band reduceRegion().getInfo() call (10.46 s). March 2018 recorded the lowest LAI relative to its historical baseline (-0.0757 m^2/m^2, -11.93%, following the late-Feb/March European cold spell), surged to +0.3430 m^2/m^2 in May 2018, and collapsed sharply during the summer drought while remaining net positive (+0.0213 to +0.1747 m^2/m^2, mean +0.0773 m^2/m^2) across continental Europe relative to the non-detrended 2000-2018 MODIS C6.1 baseline due to multi-decadal greening and wet Southern/Southeastern Europe.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD15A2H"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "MODIS/061/MOD15A2H"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "USDOS_LSIB_SIMPLE_2017"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0270.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0270.py"
+    }
+  ]
+}

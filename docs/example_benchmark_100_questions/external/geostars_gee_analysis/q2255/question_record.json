@@ -1,0 +1,104 @@
+{
+  "question_id": "q2255",
+  "question": "During the extreme transcontinental transport of Canadian wildfire smoke to central Europe on August 21–22, 2017, what were the maximum 550 nm AOT values observed over the Leipzig area, the maximum particle extinction coefficients, and the altitude range where the stratospheric smoke accumulated?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    local_radius_km: float = 25.0,\n    regional_radius_km: float = 60.0,\n    leipzig_elev_m: float = 125.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze August 21-22, 2017 Canadian wildfire smoke event over Leipzig, Germany\n    using MODIS MAIAC 1km 550 nm AOD (MODIS/061/MCD19A2_GRANULES), hourly MERRA-2 550 nm\n    AOT (NASA/GSFC/MERRA/aer/2), and 3-hourly 72-level MERRA-2 vertical aerosol profiles\n    (NASA/GSFC/MERRA/aer_nv/2).\n    \"\"\"\n    # Leipzig TROPOS / AERONET coordinates (51.352 N, 12.434 E)\n    leipzig_pt = ee.Geometry.Point([12.434, 51.352])\n    local_aoi = leipzig_pt.buffer(local_radius_km * 1000.0)\n    regional_aoi = leipzig_pt.buffer(regional_radius_km * 1000.0)\n\n    start_date = \"2017-08-21\"\n    end_date = \"2017-08-23\"  # exclusive end covers full UTC days Aug 21 and Aug 22, 2017\n\n    # 1. MODIS MAIAC 1km 550 nm AOT (scale factor = 0.001)\n    maiac_col = (\n        ee.ImageCollection(\"MODIS/061/MCD19A2_GRANULES\")\n        .filterDate(start_date, end_date)\n        .filterBounds(regional_aoi)\n    )\n    if maiac_col.size().getInfo() == 0:\n        raise ValueError(\"No MODIS MCD19A2 granules found over Leipzig for Aug 21-22, 2017.\")\n\n    def prep_maiac(img: ee.Image) -> ee.Image:\n        qa = img.select(\"AOD_QA\")\n        # Bits 8-11: QA for AOD (0=best, 3=1 neighbor cloud, 4=>1 neighbor cloud, 11=research quality thick smoke)\n        qa_aod = qa.rightShift(8).bitwiseAnd(15)\n        best_mask = qa_aod.eq(0)\n        valid_smoke_mask = (\n            qa_aod.eq(0).Or(qa_aod.eq(3)).Or(qa_aod.eq(4)).Or(qa_aod.eq(11))\n        )\n        aot550 = img.select(\"Optical_Depth_055\").multiply(0.001)\n        valid_pos = aot550.gt(0)\n        return ee.Image.cat(\n            [\n                aot550.updateMask(valid_pos.And(best_mask)).rename(\"aot550_best\"),\n                aot550.updateMask(valid_pos.And(valid_smoke_mask)).rename(\"aot550_all_valid\"),\n            ]\n        ).copyProperties(img, [\"system:time_start\"])\n\n    maiac_prep = maiac_col.map(prep_maiac)\n    maiac_max_img = maiac_prep.max()\n    maiac_mean_img = maiac_prep.mean()\n\n    maiac_aug22_max = (\n        maiac_prep.filterDate(\"2017-08-22\", \"2017-08-23\").max()\n    )\n\n    local_maiac = maiac_max_img.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=local_aoi,\n        scale=1000,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n    local_maiac_mean = maiac_mean_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=local_aoi,\n        scale=1000,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n    regional_maiac = maiac_max_img.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=regional_aoi,\n        scale=1000,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n    local_aug22 = maiac_aug22_max.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=local_aoi,\n        scale=1000,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n\n    # 2. Hourly MERRA-2 550 nm Aerosol Optical Thickness diagnostics over Leipzig\n    merra_aer = (\n        ee.ImageCollection(\"NASA/GSFC/MERRA/aer/2\")\n        .filterDate(start_date, end_date)\n        .filterBounds(local_aoi)\n        .select([\"TOTEXTTAU\", \"OCEXTTAU\", \"BCEXTTAU\"])\n    )\n    if merra_aer.size().getInfo() == 0:\n        raise ValueError(\"No MERRA-2 aerosol diagnostics found for Aug 21-22, 2017.\")\n\n    merra_aer_max = merra_aer.max().reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=local_aoi,\n        scale=50000,\n        maxPixels=1e8,\n    )\n\n    # 3. 3-hourly 72-level MERRA-2 vertical aerosol profile at Leipzig point\n    merra_nv = (\n        ee.ImageCollection(\"NASA/GSFC/MERRA/aer_nv/2\")\n        .filterDate(start_date, end_date)\n        .filterBounds(leipzig_pt)\n    )\n    if merra_nv.size().getInfo() == 0:\n        raise ValueError(\"No MERRA-2 72-level aerosol data found for Aug 21-22, 2017.\")\n\n    # Select needed bands for all 72 levels\n    needed_bands = []\n    for k in range(1, 73):\n        needed_bands.extend(\n            [\n                f\"DELP_{k}\",\n                f\"AIRDENS_{k}\",\n                f\"OCPHILIC_{k}\",\n                f\"OCPHOBIC_{k}\",\n                f\"BCPHILIC_{k}\",\n                f\"BCPHOBIC_{k}\",\n            ]\n        )\n\n    def sample_leipzig_profile(img: ee.Image) -> ee.Feature:\n        vals = img.select(needed_bands).reduceRegion(\n            reducer=ee.Reducer.first(),\n            geometry=leipzig_pt,\n            scale=50000,\n        )\n        return ee.Feature(None, vals).set(\n            \"time_utc\", ee.Date(img.get(\"system:time_start\")).format(\"YYYY-MM-dd HH:mm\")\n        )\n\n    all_info = ee.Dictionary(\n        {\n            \"local_maiac\": local_maiac,\n            \"local_maiac_mean\": local_maiac_mean,\n            \"regional_maiac\": regional_maiac,\n            \"local_aug22\": local_aug22,\n            \"merra_aer_max\": merra_aer_max,\n            \"profiles\": merra_nv.map(sample_leipzig_profile).getInfo(),\n        }\n    ).getInfo()\n\n    loc_m = all_info[\"local_maiac\"]\n    loc_m_mean = all_info[\"local_maiac_mean\"]\n    reg_m = all_info[\"regional_maiac\"]\n    aug22_m = all_info[\"local_aug22\"]\n    merra_m = all_info[\"merra_aer_max\"]\n    prof_feats = all_info[\"profiles\"][\"features\"]\n\n    if not prof_feats:\n        raise ValueError(\"Empty vertical profile features extracted over Leipzig.\")\n\n    maiac_local_all = loc_m.get(\"aot550_all_valid\")\n    maiac_local_best = loc_m.get(\"aot550_best\")\n    maiac_reg_all = reg_m.get(\"aot550_all_valid\")\n    maiac_reg_best = reg_m.get(\"aot550_best\")\n\n    if maiac_local_all is None and maiac_reg_all is None:\n        raise ValueError(\"No valid MAIAC 550 nm AOD pixels retrieved over Leipzig.\")\n\n    merra_tot_aot_max = float(merra_m[\"TOTEXTTAU\"])\n    merra_smoke_aot_max = float(merra_m[\"OCEXTTAU\"]) + float(merra_m[\"BCEXTTAU\"])\n\n    # Reconstruct hydrostatic geometric altitude z (km ASL) from k=72 (surface) to k=1 (TOA)\n    g0 = 9.80665\n    max_total_ext_mm1 = 0.0\n    max_strat_ext_mm1 = 0.0\n    best_strat_profile = []\n\n    for feat in prof_feats:\n        p = feat[\"properties\"]\n        z_bot = leipzig_elev_m  # meters ASL\n        layers = []\n        col_smoke_od_unscaled = 0.0\n        for k in range(72, 0, -1):\n            delp = float(p[f\"DELP_{k}\"])\n            rho = float(p[f\"AIRDENS_{k}\"])\n            oc = float(p[f\"OCPHILIC_{k}\"]) + float(p[f\"OCPHOBIC_{k}\"])\n            bc = float(p[f\"BCPHILIC_{k}\"]) + float(p[f\"BCPHOBIC_{k}\"])\n            dz = delp / max(rho * g0, 1e-9)  # layer thickness in meters\n            z_top = z_bot + dz\n            z_mid_km = 0.5 * (z_bot + z_top) / 1000.0\n            # Aged biomass-burning 550 nm mass extinction efficiency: ~4.5 m^2/g OC, ~10.0 m^2/g BC\n            # Convert kg/m^3 * (m^2/kg) -> m^-1, then * 1e6 -> Mm^-1\n            # 4.5 m^2/g = 4500 m^2/kg; 10.0 m^2/g = 10000 m^2/kg\n            b_ext_m1 = rho * (4500.0 * oc + 10000.0 * bc)\n            b_ext_mm1 = b_ext_m1 * 1e6\n            col_smoke_od_unscaled += b_ext_m1 * dz\n            layers.append(\n                {\n                    \"k\": k,\n                    \"z_bot_km\": z_bot / 1000.0,\n                    \"z_top_km\": z_top / 1000.0,\n                    \"z_mid_km\": z_mid_km,\n                    \"b_ext_mm1\": b_ext_mm1,\n                    \"smoke_ug_m3\": rho * (oc + bc) * 1e9,\n                }\n            )\n            z_bot = z_top\n\n        for lyr in layers:\n            if lyr[\"b_ext_mm1\"] > max_total_ext_mm1:\n                max_total_ext_mm1 = lyr[\"b_ext_mm1\"]\n            if lyr[\"z_mid_km\"] >= 11.0 and lyr[\"b_ext_mm1\"] > max_strat_ext_mm1:\n                max_strat_ext_mm1 = lyr[\"b_ext_mm1\"]\n                best_strat_profile = layers\n\n    # Determine UTLS / lower-stratospheric smoke layer bounds (z >= 10 km where extinction >= 25% of stratospheric peak)\n    strat_layers = [\n        lyr\n        for lyr in best_strat_profile\n        if lyr[\"z_mid_km\"] >= 10.0 and lyr[\"b_ext_mm1\"] >= 0.25 * max_strat_ext_mm1\n    ]\n    if strat_layers:\n        merra_strat_base_km = min(lyr[\"z_bot_km\"] for lyr in strat_layers)\n        merra_strat_top_km = max(lyr[\"z_top_km\"] for lyr in strat_layers)\n        merra_strat_peak_km = max(strat_layers, key=lambda x: x[\"b_ext_mm1\"])[\"z_mid_km\"]\n    else:\n        merra_strat_base_km = 0.0\n        merra_strat_top_km = 0.0\n        merra_strat_peak_km = 0.0\n\n    results = [\n        (\n            \"leipzig_local_25km_max_aot_550nm_maiac_all_valid\",\n            round(float(maiac_local_all if maiac_local_all is not None else maiac_reg_all), 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_local_25km_max_aot_550nm_maiac_best_qa\",\n            round(float(maiac_local_best if maiac_local_best is not None else maiac_local_all), 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_local_25km_mean_aot_550nm_maiac\",\n            round(float(loc_m_mean.get(\"aot550_all_valid\") or 0.0), 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_local_25km_aug22_max_aot_550nm_maiac\",\n            round(float(aug22_m.get(\"aot550_all_valid\") or maiac_local_all), 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_regional_60km_max_aot_550nm_maiac_all_valid\",\n            round(float(maiac_reg_all), 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_merra2_max_total_aot_550nm\",\n            round(merra_tot_aot_max, 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_merra2_max_carbonaceous_smoke_aot_550nm\",\n            round(merra_smoke_aot_max, 3),\n            \"dimensionless\",\n        ),\n        (\n            \"leipzig_merra2_modeled_max_column_smoke_extinction_550nm\",\n            round(max_total_ext_mm1, 2),\n            \"Mm^-1\",\n        ),\n        (\n            \"leipzig_merra2_modeled_max_stratospheric_smoke_extinction_550nm\",\n            round(max_strat_ext_mm1, 2),\n            \"Mm^-1\",\n        ),\n        (\n            \"leipzig_merra2_modeled_utls_smoke_layer_base_altitude\",\n            round(merra_strat_base_km, 2),\n            \"km\",\n        ),\n        (\n            \"leipzig_merra2_modeled_utls_smoke_layer_top_altitude\",\n            round(merra_strat_top_km, 2),\n            \"km\",\n        ),\n        (\n            \"leipzig_merra2_modeled_utls_smoke_peak_altitude\",\n            round(merra_strat_peak_km, 2),\n            \"km\",\n        ),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(leipzig_pt, 8)\n    m.addLayer(\n        maiac_max_img.select(\"aot550_all_valid\").clip(regional_aoi),\n        {\"min\": 0.0, \"max\": 1.5, \"palette\": [\"blue\", \"cyan\", \"yellow\", \"orange\", \"red\", \"maroon\"]},\n        \"MAIAC Max 550 nm AOT (Aug 21-22, 2017)\",\n    )\n    m.addLayer(local_aoi, {\"color\": \"white\"}, \"Leipzig 25 km AOI\")\n    m.addLayer(regional_aoi, {\"color\": \"gray\"}, \"Leipzig 60 km Regional AOI\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2255/q2255.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Define Leipzig atmospheric observation region in central Germany\"]\n    N2[\"Load daily 1km MODIS Terra and Aqua MAIAC 550 nm Aerosol Optical Depth for August 21-22 2017 (MODIS/061/MCD19A2_GRANULES)\"]\n    N3[\"Load hourly MERRA-2 550 nm total and carbonaceous aerosol optical thickness diagnostics for August 21-22 2017 (NASA/GSFC/MERRA/aer/2)\"]\n    N4[\"Load 3-hourly 72-level MERRA-2 vertical aerosol mixing ratios, air density, and pressure thickness for August 21-22 2017 (NASA/GSFC/MERRA/aer_nv/2)\"]\n    N5[\"Apply MAIAC quality screening and compute maximum 550 nm AOT over the Leipzig area across satellite and reanalysis products\"]\n    N6[\"Reconstruct hydrostatic layer altitudes from surface to stratosphere and compute vertical smoke mass concentration and extinction profile\"]\n    N7[\"Extract peak 550 nm AOT, peak modeled extinction coefficient, and stratospheric smoke accumulation altitude range over Leipzig\"]\n\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N2 --> N5\n    N3 --> N5\n    N3 --> N6\n    N4 --> N6\n    N5 --> N7\n    N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD19A2_GRANULES",
+    "NASA/GSFC/MERRA/aer/2",
+    "NASA/GSFC/MERRA/aer_nv/2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>leipzig_local_25km_max_aot_550nm_maiac_all_valid</VARIABLE_NAME>\n  <VALUE>0.755</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_local_25km_max_aot_550nm_maiac_best_qa</VARIABLE_NAME>\n  <VALUE>0.751</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_local_25km_mean_aot_550nm_maiac</VARIABLE_NAME>\n  <VALUE>0.661</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_local_25km_aug22_max_aot_550nm_maiac</VARIABLE_NAME>\n  <VALUE>0.755</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_regional_60km_max_aot_550nm_maiac_all_valid</VARIABLE_NAME>\n  <VALUE>0.916</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_max_total_aot_550nm</VARIABLE_NAME>\n  <VALUE>0.384</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_max_carbonaceous_smoke_aot_550nm</VARIABLE_NAME>\n  <VALUE>0.27</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_modeled_max_column_smoke_extinction_550nm</VARIABLE_NAME>\n  <VALUE>50.78</VALUE>\n  <UNITS>Mm^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_modeled_max_stratospheric_smoke_extinction_550nm</VARIABLE_NAME>\n  <VALUE>1.61</VALUE>\n  <UNITS>Mm^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_modeled_utls_smoke_layer_base_altitude</VARIABLE_NAME>\n  <VALUE>9.62</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_modeled_utls_smoke_layer_top_altitude</VARIABLE_NAME>\n  <VALUE>13.87</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>leipzig_merra2_modeled_utls_smoke_peak_altitude</VARIABLE_NAME>\n  <VALUE>10.15</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n\nEO Sensor Calibration & Vertical Lidar Scope Note:\n1. Satellite & reanalysis 550 nm AOT in GEE: During the August 21-22, 2017 Canadian wildfire smoke transport over central Europe, MODIS Terra/Aqua MAIAC 1 km retrievals (MODIS/061/MCD19A2_GRANULES, scale 0.001) observed a maximum 550 nm AOT of 0.755 within 25 km of Leipzig (0.751 strict best-QA; mean 0.661) on August 22, 2017 and up to 0.916 within the 60 km regional Leipzig plume corridor during polar-orbiting satellite overpass windows. Coarse-grid hourly MERRA-2 reanalysis (NASA/GSFC/MERRA/aer/2) underestimated the concentrated plume peak (0.384 total 550 nm AOT; 0.270 carbonaceous smoke AOT).\n2. Particle extinction coefficients & stratospheric accumulation altitude scope boundary: In 3-hourly 72-level MERRA-2 vertical aerosol fields (NASA/GSFC/MERRA/aer_nv/2), hydrostatic layer reconstruction places an upper-tropospheric/lower-stratospheric (UTLS) smoke enhancement between 9.62 km and 13.87 km ASL, but coarse model grid boxes (~55x69 km horizontal, ~1 km UTLS vertical spacing) and absence of explicit pyrocumulonimbus (pyroCb) stratospheric injection dilute peak stratospheric extinction to 1.61 Mm^-1 (50.78 Mm^-1 full-column max). Direct observation of the sub-kilometer stratospheric smoke filament's true peak particle extinction coefficients (hundreds of Mm^-1 at 355-532 nm) and exact stratospheric accumulation boundaries (above the ~11.5-12 km tropopause, typically ~12-16 km ASL over Leipzig) requires ground-based multiwavelength Raman/polarization lidar (TROPOS PollyXT / EARLINET) and sun-photometer (AERONET) profile datasets or spaceborne CALIOP Level-2 vertical extinction profiles, which are not hosted in public Google Earth Engine catalogs.",
+  "results": [
+    {
+      "variable_name": "leipzig_local_25km_max_aot_550nm_maiac_all_valid",
+      "value": 0.755,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_local_25km_max_aot_550nm_maiac_best_qa",
+      "value": 0.751,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_local_25km_mean_aot_550nm_maiac",
+      "value": 0.661,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_local_25km_aug22_max_aot_550nm_maiac",
+      "value": 0.755,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_regional_60km_max_aot_550nm_maiac_all_valid",
+      "value": 0.916,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_merra2_max_total_aot_550nm",
+      "value": 0.384,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_merra2_max_carbonaceous_smoke_aot_550nm",
+      "value": 0.27,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "leipzig_merra2_modeled_max_column_smoke_extinction_550nm",
+      "value": 50.78,
+      "units": "Mm^-1"
+    },
+    {
+      "variable_name": "leipzig_merra2_modeled_max_stratospheric_smoke_extinction_550nm",
+      "value": 1.61,
+      "units": "Mm^-1"
+    },
+    {
+      "variable_name": "leipzig_merra2_modeled_utls_smoke_layer_base_altitude",
+      "value": 9.62,
+      "units": "km"
+    },
+    {
+      "variable_name": "leipzig_merra2_modeled_utls_smoke_layer_top_altitude",
+      "value": 13.87,
+      "units": "km"
+    },
+    {
+      "variable_name": "leipzig_merra2_modeled_utls_smoke_peak_altitude",
+      "value": 10.15,
+      "units": "km"
+    }
+  ],
+  "latency_s": 28.56,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 28.56,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded 1 km 550 nm satellite AOD in MODIS/061/MCD19A2_GRANULES (Optical_Depth_055 * 0.001, inspecting both strict AOD_QA best-quality bits 8-11 == 0 and research-quality thick-smoke retrievals bits 8-11 in {0,3,4,11}), hourly 550 nm AOT diagnostics in NASA/GSFC/MERRA/aer/2 (TOTEXTTAU, OCEXTTAU, BCEXTTAU), and 3-hourly 72-level vertical aerosol mixing ratios in NASA/GSFC/MERRA/aer_nv/2 over TROPOS Leipzig (51.352 N, 12.434 E) on August 21-22, 2017. Reconstructed geometric altitude layers via hydrostatic balance (dz = DELP / (AIRDENS * g)) and added a transparent calibration note explaining why ground-based EARLINET/PollyXT Raman lidar and AERONET measurements (not available in GEE, alongside absent CALIOP Level-2 profiles) are required to resolve fine-scale stratospheric pyroCb filament peak extinction coefficients and exact lidar altitude boundaries.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2255.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2255.py"
+    }
+  ]
+}

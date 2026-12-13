@@ -1,0 +1,136 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide — Multi-Sensor & DInSAR Audit (eve_retrieve / conceptual_eo)",
+  "kicker": "GeoSTARS Reference-Free Validation · Geohazards & SAR Interferometry",
+  "executive_summary": "Candidate `eve_retrieve` returns verbatim retrieved excerpts from Podolszki et al. (2022, Sensors, DOI 10.3390/s22010177) on the 13 March 2018 Kubarnovo brdo – Stari put landslide in Hrvatska Kostajnica, Croatia. The excerpts accurately report a ~60 m elevation drop (corroborated by published 61 m crown-to-toe drop and 58.40 m independent GEE Copernicus DEM measurement), ~10 destroyed or heavily damaged households, and Sentinel-1 C-band DInSAR phase decorrelation above its 2.8 cm half-wavelength limit. However, because `eve_retrieve` concatenates raw chunks without synthesis, it omits the full study's ~5 ha active-polygon area (stating only ~300 x 300 m bounding dimensions and triggering ORC-03 unit mismatch against GEE's 2.63 ha optical scar) and omits the ~2 cm nominal LOS shift detected in the active center.",
+  "metadata_pills": [
+    "13 March 2018 Landslide (Kubarnovo brdo – Stari put)",
+    "Sentinel-1 C-Band SBAS-DInSAR (lambda/2 = 2.8 cm)",
+    "UAV (5 cm) + LiDAR (0.5 m DEM) + ERT",
+    "Independent GEE Cross-Check: S2 + Copernicus DEM GLO-30"
+  ],
+  "kpis": [
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "~60",
+      "unit": "m (GEE: 58.40 m | Lit: 61 m)",
+      "subtitle": "Crown ~175 m to toe ~114 m a.s.l. (~26-30 m main head scarp).",
+      "sensitivity_range": "Oracle DEM concordance: 2.7% diff (58.40 m)",
+      "accent": "robust",
+      "explanation": "Vertical elevation difference from the landslide crown (~175 m a.s.l.; GEE 176.36 m) on Kubarnovo brdo down to the landslide toe (~114 m a.s.l.; GEE 117.96 m) ~400 m north of the Una River."
+    },
+    {
+      "label": "Planar Footprint vs. Active Area",
+      "value": "~300x300",
+      "unit": "m (~9 ha box vs. ~5 ha active)",
+      "subtitle": "No consolidated ha/m² area stated; GEE optical scar: 2.63 ha.",
+      "sensitivity_range": "External active body: ~5 ha | GEE bare/dNDVI scar: 2.63 ha",
+      "accent": "alert",
+      "explanation": "Candidate Conclusions state '~300 x 300 m' planar bounding dimensions (9.0 ha) without retrieving the ~5 ha active geotechnical landslide area; GEE Sentinel-2 dNDVI isolates 2.63 ha of denuded marl/canopy loss, while ORC-03 fails because no area-unit figure (ha/m²) appears in answer.txt."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Displacement",
+      "value": ">2.8 cm",
+      "unit": "aliased (~2 cm nominal LOS in lit)",
+      "subtitle": "Rapid multi-meter failure exceeded C-band half-wavelength.",
+      "sensitivity_range": "Rhythmic pre-failure seasonal signal; ~2 cm omitted in chunk",
+      "accent": "warn",
+      "explanation": "Sentinel-1 C-band SAR (wavelength 5.55 cm) cannot unwrap sudden single-interval phase jumps exceeding lambda/2 = 2.8 cm; rapid multi-meter collapse decorrelated, registering only ~2 cm apparent LOS shift in the full study (omitted in retrieved chunks)."
+    },
+    {
+      "label": "Households Destroyed / Damaged",
+      "value": "~10",
+      "unit": "households",
+      "subtitle": "Destroyed and heavily damaged along Stari put on 13 Mar 2018.",
+      "sensitivity_range": "External range: 10 - 12 affected houses (6 flattened)",
+      "accent": "primary",
+      "explanation": "Number of residential households along Stari put completely destroyed or heavily damaged during the 13 March 2018 landslide, corroborated by HGI-CGS, Croatian Red Cross, and Al Jazeera Balkans."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Cross-Source Triangulation of Hrvatska Kostajnica Landslide Metrics",
+      "subtitle": "Candidate retrieved values vs. full published study (Podolszki et al., 2019/2022) and independent GEE Oracle",
+      "badge": "Triangulation",
+      "badge_tone": "ice",
+      "chart_type": "bar",
+      "labels": [
+        "Elevation Drop (m)",
+        "Landslide Area (ha)",
+        "Households Affected (count)",
+        "S1 DInSAR Limit / Apparent LOS (cm)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_retrieve)",
+          "data": [60.0, 9.0, 10.0, 2.8],
+          "color": "#0284c7"
+        },
+        {
+          "label": "Published Literature (Podolszki et al.)",
+          "data": [61.0, 5.0, 10.0, 2.0],
+          "color": "#059669"
+        },
+        {
+          "label": "Independent GEE Oracle (S2 + COP-DEM)",
+          "data": [58.4, 2.63, null, null],
+          "color": "#d97706"
+        }
+      ],
+      "y_axis_label": "Value (native units per metric)",
+      "explanation": "Compares the candidate passage metrics (using 9.0 ha for the ~300 x 300 m bounding box and 2.8 cm for the stated half-wavelength limit) against published values (61 m drop, ~5 ha active body, ~10 households, ~2 cm apparent LOS shift) and GEE satellite measurements (58.40 m drop, 2.63 ha optical canopy-loss/bare-soil scar)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Sentinel-1 C-Band DInSAR Missed the Multi-Meter Collapse",
+      "body": "Differential InSAR measures 1D line-of-sight (LOS) phase differences modulo 2π (one half radar wavelength, λ/2 = 2.77–2.80 cm at 5.405 GHz C-band). Because the 13 March 2018 failure displaced terrain by several meters within a single revisit interval, spatial phase gradients exceeded 2.8 cm per pixel, causing coherence loss and phase aliasing.",
+      "explanation": "Explains the physical phase-unwrapping ceiling verified in Step 1 (PHY-04) and Step 4 (LIT-05): DInSAR excels at mm/yr slow creep but aliases sudden catastrophic slope failures."
+    },
+    {
+      "title": "Independent GEE Oracle Design (Sentinel-2 dNDVI + Copernicus DEM GLO-30)",
+      "body": "To cross-check terrain geometry without reference leakage, matched Apr–Jun 2017 and Mar 15–Jun 2018 clear-sky Sentinel-2 composites isolated the fresh landslide disturbance above Stari put (centroid 45.22864°N, 16.55989°E), yielding a 58.40 m crown-to-toe DEM drop (176.36 m to 117.96 m) and 2.63 ha of optically denuded scar.",
+      "explanation": "GEE hosts amplitude-only COPERNICUS/S1_GRD (lacking SLC phase for DInSAR), so the oracle cross-checks the two GEE-computable physical metrics: elevation drop (m) and disturbed scar area (ha)."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Raw Passage Retrieval & Area-Unit Omission Triggering ORC-03",
+      "badge": "Retrieval Only",
+      "badge_tone": "alert",
+      "body": "`eve_retrieve` outputs unedited passage chunks out of narrative order without synthesizing a direct area figure in ha or m² (reporting only '~300 x 300 m' bounding dimensions alongside unrelated '20 points per m²' LiDAR density).",
+      "interpretation": "Elevation drop agrees closely across candidate (~60 m), GEE oracle (58.40 m), and literature (61 m), whereas ORC-03 fails due to the missing consolidated area-unit metric in `answer.txt` and optical scar vs. rafted-block boundary differences.",
+      "check_ids": ["CMP-02", "ORC-03", "CAL-02"],
+      "explanation": "Reconciles why ORC-03 flags a critical unit-matched discrepancy despite accurate verbatim excerpts: `answer.txt` lacks any ha/m² landslide area number, causing deterministic unit matching to pair GEE's 2.63 ha against unrelated m² tokens in the LiDAR methods text."
+    },
+    {
+      "title": "Unretrieved Sub-Question Details (~5 ha Active Body & ~2 cm Apparent LOS Shift)",
+      "badge": "Incomplete Chunking",
+      "badge_tone": "moderate",
+      "body": "Earlier sections and tables of Podolszki et al. (2022) and Parwata et al. (2019) specify ~5 ha active slide area, 175 m crown / 114 m toe elevations, and ~2 cm nominal SBAS-DInSAR LOS displacement in the slide center, which were not captured in the top retrieved passages.",
+      "interpretation": "Users relying solely on raw retrieved passages receive accurate qualitative DInSAR physics (>2.8 cm decorrelation) and ~10 destroyed/damaged households, but miss exact polygon area and residual LOS numbers.",
+      "check_ids": ["CMP-04", "CAL-03"],
+      "explanation": "Highlights the epistemic limitation of non-synthesized passage retrieval when quantitative details are distributed across non-retrieved sections of a long multi-sensor paper."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map showing pre/post Sentinel-2 RGB, 2017–2018 dNDVI, Copernicus GLO-30 DEM, and the March 2018 Kubarnovo brdo landslide scar.",
+      "is_map": true,
+      "explanation": "Interactive multi-layer satellite verification map centered at 45.22864°N, 16.55989°E over Stari put, Hrvatska Kostajnica."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "External literature & web review dossier across peer-reviewed journals, arXiv, HGI-CGS, civil protection, and regional news (LIT-01..LIT-07).",
+      "explanation": "Full citation dossier and quantitative comparability audit generated by `./scripts/litreview evaluate`."
+    },
+    {
+      "title": "oracle_analysis.py",
+      "href": "./oracle_analysis.py",
+      "description": "Reproducible Google Earth Engine Python oracle script computing Sentinel-2 landslide disturbance and Copernicus GLO-30 elevation drop.",
+      "explanation": "Standalone `gee_main()` implementation executed inside the `gee-analysis` container."
+    }
+  ]
+}

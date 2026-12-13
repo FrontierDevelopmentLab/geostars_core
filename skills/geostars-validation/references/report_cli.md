@@ -42,7 +42,7 @@ its parent folder so `index.html` is placed at the top level of the question out
   (`oracle`, `ORC-00..03`) immediately before `calibration` on non-code modes.
 - `--tool-trace-file` accepts a JSON list of tool call records (or `{"tool_calls": [...]}`).
 - `--sources-file` accepts a JSON list of source metadata objects (or `{"sources": [...]}`).
-- `--record-file` natively ingests `QuestionRecordModel` JSON created by `gee-analysis`
+- `--record-file` natively ingests `QuestionRecordModel` JSON created by `geostars-gee-analysis`
   (`./scripts/gee record ...`).
 
 ### `start-step`

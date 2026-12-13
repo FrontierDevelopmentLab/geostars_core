@@ -1,0 +1,171 @@
+{
+  "question_id": "q2253",
+  "question": "Across the French Mediterranean in southeastern France from 1958 to 2017, how did the high proportion of Wildland-Urban Interface (WUI) and subsequent landscape fragmentation in the western region (Bouches-du-Rhône) restrict the spatial extent and recurrence of large fires (≥ 100 ha) compared to the less fragmented eastern region (Var)?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    wui_buffer_m: float = 200.0,\n    large_fire_min_ha: float = 100.0,\n    firecci_min_conf: float = 50.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compare WUI proportion, fuel fragmentation, large wildland fire (>=100 ha) spatial extent,\n    maximum fire patch size, and recurrence between Bouches-du-Rhone (west) and Var (east).\n    \"\"\"\n    # 1. Load French administrative boundaries (Bouches-du-Rhone and Var)\n    gaul2 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level2\").filter(\n        ee.Filter.eq(\"ISO3_CODE\", \"FRA\")\n    )\n\n    bdr_fc = gaul2.filter(\n        ee.Filter.Or(\n            ee.Filter.stringContains(\"GAUL2_NAME\", \"Bouches\"),\n            ee.Filter.stringContains(\"DISP_EN\", \"Bouches\"),\n        )\n    )\n    var_fc = gaul2.filter(ee.Filter.eq(\"GAUL2_NAME\", \"Var\"))\n\n    if bdr_fc.size().getInfo() == 0 or var_fc.size().getInfo() == 0:\n        se_france = gaul2.filterBounds(ee.Geometry.Rectangle([4.2, 43.0, 6.95, 43.95]))\n        bdr_fc = se_france.filter(ee.Filter.stringContains(\"DISP_EN\", \"Bouches\"))\n        var_fc = se_france.filter(ee.Filter.stringContains(\"DISP_EN\", \"Var\"))\n        if bdr_fc.size().getInfo() == 0 or var_fc.size().getInfo() == 0:\n            raise ValueError(\"Could not locate Bouches-du-Rhone or Var in GAUL2.\")\n\n    bdr_geom = bdr_fc.geometry()\n    var_geom = var_fc.geometry()\n    combined_geom = bdr_geom.union(var_geom, maxError=100)\n\n    # 2. CORINE Land Cover (100m): 1990 baseline and 2018 end-of-period\n    clc_col = ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n    clc_1990 = clc_col.filterDate(\"1986-01-01\", \"1998-12-31\").first().select(\"landcover\")\n    clc_2018 = clc_col.filterDate(\"2017-01-01\", \"2018-12-31\").first().select(\"landcover\")\n\n    # Wildland fuel envelope (forests 311..313, garrigue/maquis shrublands 321..324, sparse/burnt 333..334)\n    # Excludes Camargue wetlands/marshes (411..423) and irrigated rice/croplands (211..244)\n    wildland_1990 = clc_1990.gte(311).And(clc_1990.lte(324)).Or(\n        clc_1990.gte(333).And(clc_1990.lte(334))\n    )\n    wildland_2018 = clc_2018.gte(311).And(clc_2018.lte(324)).Or(\n        clc_2018.gte(333).And(clc_2018.lte(334))\n    )\n    wildland_envelope = wildland_1990.Or(wildland_2018)\n\n    def build_landscape_layers(clc_img: ee.Image) -> ee.Image:\n        artificial = clc_img.gte(111).And(clc_img.lte(142))\n        wildland = clc_img.gte(311).And(clc_img.lte(324)).Or(\n            clc_img.gte(333).And(clc_img.lte(334))\n        )\n        near_artificial = artificial.focalMax(\n            radius=wui_buffer_m, kernelType=\"circle\", units=\"meters\"\n        )\n        near_wildland = wildland.focalMax(\n            radius=wui_buffer_m, kernelType=\"circle\", units=\"meters\"\n        )\n        wui_zone = (wildland.And(near_artificial)).Or(artificial.And(near_wildland))\n\n        # Core unfragmented wildland (> 500 m from non-wildland urban/agricultural fuel breaks)\n        non_wildland = wildland.Not()\n        near_non_wildland = non_wildland.focalMax(\n            radius=500.0, kernelType=\"circle\", units=\"meters\"\n        )\n        core_wildland = wildland.And(near_non_wildland.Not())\n\n        # Fragmented wildland edge (100m wildland pixels bordering non-wildland breaks)\n        wildland_edge = wildland.And(\n            non_wildland.focalMax(radius=100.0, kernelType=\"square\", units=\"meters\")\n        )\n\n        ha = ee.Image.pixelArea().divide(10000.0)\n        return ee.Image.cat(\n            [\n                ha.rename(\"total_ha\"),\n                artificial.multiply(ha).rename(\"artificial_ha\"),\n                wildland.multiply(ha).rename(\"wildland_ha\"),\n                wui_zone.multiply(ha).rename(\"wui_ha\"),\n                core_wildland.multiply(ha).rename(\"core_wildland_ha\"),\n                wildland_edge.multiply(ha).rename(\"edge_wildland_ha\"),\n            ]\n        )\n\n    ls_1990 = build_landscape_layers(clc_1990)\n    ls_2018 = build_landscape_layers(clc_2018)\n\n    # 3. Annual Wildland Burned Area, Large Fires (>= 100 ha), Max Patch Extent, and Recurrence (2001-2017)\n    firecci = (\n        ee.ImageCollection(\"ESA/CCI/FireCCI/5_1\")\n        .filterDate(\"2001-01-01\", \"2018-01-01\")\n        .filterBounds(combined_geom)\n    )\n    mcd64 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterDate(\"2001-01-01\", \"2018-01-01\")\n        .filterBounds(combined_geom)\n    )\n\n    years = ee.List.sequence(2001, 2017)\n    proj_250m = ee.Projection(\"EPSG:3035\").atScale(250)\n\n    def annual_fire_layers(yr):\n        yr = ee.Number(yr)\n        start = ee.Date.fromYMD(yr, 1, 1)\n        end = start.advance(1, \"year\")\n\n        monthly_cci = firecci.filterDate(start, end).map(\n            lambda img: img.select(\"BurnDate\")\n            .gt(0)\n            .And(img.select(\"ConfidenceLevel\").gte(firecci_min_conf))\n        )\n        burned_cci = ee.Image(\n            ee.Algorithms.If(\n                monthly_cci.size().gt(0),\n                monthly_cci.max().unmask(0),\n                ee.Image.constant(0),\n            )\n        ).gt(0)\n\n        # Restrict to Mediterranean forest & shrubland wildland envelope (excludes Camargue rice/marsh fires)\n        wild_burn_cci = burned_cci.And(wildland_envelope).reproject(proj_250m)\n\n        # Connected patch size at 250m (1024 pixels = 6,400 ha max tracked at 250m)\n        conn_px_250 = wild_burn_cci.selfMask().connectedPixelCount(1024, True).unmask(0)\n        patch_ha_250 = conn_px_250.multiply(ee.Image.pixelArea().divide(10000.0))\n        large_fire_cci = patch_ha_250.gte(large_fire_min_ha)\n\n        # Also compute 500m connected patch size (1024 pixels = 25,600 ha) to capture multi-thousand-ha massifs\n        proj_500m = ee.Projection(\"EPSG:3035\").atScale(500)\n        wild_burn_500 = wild_burn_cci.reproject(proj_500m)\n        conn_px_500 = wild_burn_500.selfMask().connectedPixelCount(1024, True).unmask(0)\n        patch_ha_500 = conn_px_500.multiply(25.0)\n\n        # MCD64A1 wildland burned cross-check\n        monthly_mcd = mcd64.filterDate(start, end).map(\n            lambda img: img.select(\"BurnDate\").gt(0)\n        )\n        burned_mcd = (\n            ee.Image(\n                ee.Algorithms.If(\n                    monthly_mcd.size().gt(0),\n                    monthly_mcd.max().unmask(0),\n                    ee.Image.constant(0),\n                )\n            )\n            .gt(0)\n            .And(wildland_envelope)\n        )\n\n        return ee.Image.cat(\n            [\n                wild_burn_cci.rename(\"wild_burned_yr\"),\n                large_fire_cci.rename(\"large_fire_yr\"),\n                patch_ha_500.rename(\"patch_ha_500\"),\n                burned_mcd.rename(\"wild_mcd64_yr\"),\n            ]\n        ).set(\"year\", yr)\n\n    annual_ic = ee.ImageCollection.fromImages(years.map(annual_fire_layers))\n\n    ha_img = ee.Image.pixelArea().divide(10000.0)\n    burn_count_cci = annual_ic.select(\"wild_burned_yr\").sum()\n    large_fire_count_cci = annual_ic.select(\"large_fire_yr\").sum()\n    max_patch_ha_img = annual_ic.select(\"patch_ha_500\").max()\n    burn_count_mcd = annual_ic.select(\"wild_mcd64_yr\").sum()\n\n    fire_summary_img = ee.Image.cat(\n        [\n            burn_count_cci.multiply(ha_img).rename(\"cum_burned_ha_cci\"),\n            large_fire_count_cci.multiply(ha_img).rename(\"cum_large_fire_ha_cci\"),\n            large_fire_count_cci.gt(0).multiply(ha_img).rename(\"footprint_large_fire_ha_cci\"),\n            burn_count_cci.gte(2).multiply(ha_img).rename(\"recurrent_burned_ha_cci\"),\n            large_fire_count_cci.gte(2).multiply(ha_img).rename(\"recurrent_large_fire_ha_cci\"),\n            burn_count_mcd.multiply(ha_img).rename(\"cum_burned_ha_mcd64\"),\n        ]\n    )\n\n    def summarize_region(geom: ee.Geometry) -> dict:\n        s1990 = ls_1990.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=geom,\n            scale=100,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        s2018 = ls_2018.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=geom,\n            scale=100,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        sfire = fire_summary_img.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=geom,\n            scale=250,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        smax = ee.Image.cat(\n            [\n                burn_count_cci.rename(\"max_rec\"),\n                max_patch_ha_img.rename(\"max_patch_ha\"),\n            ]\n        ).reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=geom,\n            scale=500,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        return ee.Dictionary(\n            {\n                \"s1990\": s1990,\n                \"s2018\": s2018,\n                \"sfire\": sfire,\n                \"smax\": smax,\n            }\n        ).getInfo()\n\n    bdr_stats = summarize_region(bdr_geom)\n    var_stats = summarize_region(var_geom)\n\n    if bdr_stats is None or var_stats is None:\n        raise ValueError(\"Failed to compute regional statistics for Bouches-du-Rhone or Var.\")\n\n    def derive_metrics(st: dict) -> dict:\n        s90 = st[\"s1990\"]\n        s18 = st[\"s2018\"]\n        sf = st[\"sfire\"]\n        sm = st[\"smax\"]\n        tot_ha = float(s18[\"total_ha\"])\n        wild_ha = float(s18[\"wildland_ha\"])\n        art_ha = float(s18[\"artificial_ha\"])\n        wui_ha = float(s18[\"wui_ha\"])\n        wui90_ha = float(s90[\"wui_ha\"])\n        core_ha = float(s18[\"core_wildland_ha\"])\n        edge_ha = float(s18[\"edge_wildland_ha\"])\n\n        return {\n            \"artificial_pct_2018\": 100.0 * art_ha / tot_ha,\n            \"wildland_pct_2018\": 100.0 * wild_ha / tot_ha,\n            \"wui_pct_1990\": 100.0 * wui90_ha / float(s90[\"total_ha\"]),\n            \"wui_pct_2018\": 100.0 * wui_ha / tot_ha,\n            \"wui_to_wildland_ratio_pct\": 100.0 * wui_ha / max(wild_ha, 1.0),\n            \"core_unfragmented_wildland_pct\": 100.0 * core_ha / max(wild_ha, 1.0),\n            \"fragmented_edge_wildland_pct\": 100.0 * edge_ha / max(wild_ha, 1.0),\n            \"cum_wildland_burned_ha\": float(sf[\"cum_burned_ha_cci\"]),\n            \"cum_large_fire_ha\": float(sf[\"cum_large_fire_ha_cci\"]),\n            \"max_single_fire_patch_ha\": float(sm.get(\"max_patch_ha\") or 0.0),\n            \"recurrent_wildland_burned_ha\": float(sf[\"recurrent_burned_ha_cci\"]),\n            \"recurrent_large_fire_ha\": float(sf[\"recurrent_large_fire_ha_cci\"]),\n            \"cum_wildland_mcd64_ha\": float(sf[\"cum_burned_ha_mcd64\"]),\n            \"max_recurrence_count\": int(sm.get(\"max_rec\") or 0),\n        }\n\n    m_bdr = derive_metrics(bdr_stats)\n    m_var = derive_metrics(var_stats)\n\n    results = [\n        (\"bouches_du_rhone_artificial_cover_2018\", round(m_bdr[\"artificial_pct_2018\"], 2), \"percentage\"),\n        (\"var_artificial_cover_2018\", round(m_var[\"artificial_pct_2018\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_wildland_cover_2018\", round(m_bdr[\"wildland_pct_2018\"], 2), \"percentage\"),\n        (\"var_wildland_cover_2018\", round(m_var[\"wildland_pct_2018\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_wui_proportion_1990\", round(m_bdr[\"wui_pct_1990\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_wui_proportion_2018\", round(m_bdr[\"wui_pct_2018\"], 2), \"percentage\"),\n        (\"var_wui_proportion_1990\", round(m_var[\"wui_pct_1990\"], 2), \"percentage\"),\n        (\"var_wui_proportion_2018\", round(m_var[\"wui_pct_2018\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_wui_to_wildland_ratio\", round(m_bdr[\"wui_to_wildland_ratio_pct\"], 2), \"percentage\"),\n        (\"var_wui_to_wildland_ratio\", round(m_var[\"wui_to_wildland_ratio_pct\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_core_unfragmented_wildland_share\", round(m_bdr[\"core_unfragmented_wildland_pct\"], 2), \"percentage\"),\n        (\"var_core_unfragmented_wildland_share\", round(m_var[\"core_unfragmented_wildland_pct\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_fragmented_edge_wildland_share\", round(m_bdr[\"fragmented_edge_wildland_pct\"], 2), \"percentage\"),\n        (\"var_fragmented_edge_wildland_share\", round(m_var[\"fragmented_edge_wildland_pct\"], 2), \"percentage\"),\n        (\"bouches_du_rhone_large_wildland_fire_burned_area_2001_2017\", round(m_bdr[\"cum_large_fire_ha\"], 1), \"ha\"),\n        (\"var_large_wildland_fire_burned_area_2001_2017\", round(m_var[\"cum_large_fire_ha\"], 1), \"ha\"),\n        (\"bouches_du_rhone_max_single_fire_patch_area_2001_2017\", round(m_bdr[\"max_single_fire_patch_ha\"], 1), \"ha\"),\n        (\"var_max_single_fire_patch_area_2001_2017\", round(m_var[\"max_single_fire_patch_ha\"], 1), \"ha\"),\n        (\"bouches_du_rhone_total_wildland_burned_area_firecci_2001_2017\", round(m_bdr[\"cum_wildland_burned_ha\"], 1), \"ha\"),\n        (\"var_total_wildland_burned_area_firecci_2001_2017\", round(m_var[\"cum_wildland_burned_ha\"], 1), \"ha\"),\n        (\"bouches_du_rhone_total_wildland_burned_area_mcd64_2001_2017\", round(m_bdr[\"cum_wildland_mcd64_ha\"], 1), \"ha\"),\n        (\"var_total_wildland_burned_area_mcd64_2001_2017\", round(m_var[\"cum_wildland_mcd64_ha\"], 1), \"ha\"),\n        (\"bouches_du_rhone_recurrent_large_wildland_fire_area_2001_2017\", round(m_bdr[\"recurrent_large_fire_ha\"], 1), \"ha\"),\n        (\"var_recurrent_large_wildland_fire_area_2001_2017\", round(m_var[\"recurrent_large_fire_ha\"], 1), \"ha\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(combined_geom, 8)\n    m.addLayer(clc_2018.clip(combined_geom), {\"min\": 111, \"max\": 334}, \"CORINE 2018 Land Cover\")\n    m.addLayer(\n        burn_count_cci.clip(combined_geom).selfMask(),\n        {\"min\": 1, \"max\": 3, \"palette\": [\"orange\", \"red\", \"purple\"]},\n        \"Wildland FireCCI51 Burn Recurrence (2001-2017)\",\n    )\n    m.addLayer(bdr_fc, {\"color\": \"blue\"}, \"Bouches-du-Rhone (West)\")\n    m.addLayer(var_fc, {\"color\": \"yellow\"}, \"Var (East)\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2253/q2253.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load second-level French administrative boundaries for Bouches-du-Rhone and Var (FAO/GAUL_SIMPLIFIED_500m/2025/level2)\"]\n    N2[\"Load CORINE Land Cover 100m inventory for 1990 and 2018 (COPERNICUS/CORINE/V20/100m)\"]\n    N3[\"Load monthly 250m MODIS Fire_cci burned area pixels for 2001-2017 (ESA/CCI/FireCCI/5_1)\"]\n    N4[\"Load monthly 500m MODIS burned area product for 2001-2017 cross-check (MODIS/061/MCD64A1)\"]\n    N5[\"Classify artificial urban surfaces, wildland forest-shrubland fuels, 200m Wildland-Urban Interface zones, and fuel fragmentation metrics\"]\n    N6[\"Aggregate annual burned masks for 2001-2017, isolate contiguous large fire patches (>= 100 ha), and count multi-year fire recurrence\"]\n    N7[\"Compare regional WUI proportion, wildland fragmentation, large-fire spatial extent, and fire recurrence between Bouches-du-Rhone and Var\"]\n\n    N1 --> N5\n    N2 --> N5\n    N1 --> N6\n    N3 --> N6\n    N4 --> N6\n    N5 --> N7\n    N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level2",
+    "COPERNICUS/CORINE/V20/100m",
+    "ESA/CCI/FireCCI/5_1",
+    "MODIS/061/MCD64A1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_artificial_cover_2018</VARIABLE_NAME>\n  <VALUE>15.65</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_artificial_cover_2018</VARIABLE_NAME>\n  <VALUE>10.12</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_wildland_cover_2018</VARIABLE_NAME>\n  <VALUE>34.99</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_wildland_cover_2018</VARIABLE_NAME>\n  <VALUE>68.93</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_wui_proportion_1990</VARIABLE_NAME>\n  <VALUE>5.46</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_wui_proportion_2018</VARIABLE_NAME>\n  <VALUE>7.38</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_wui_proportion_1990</VARIABLE_NAME>\n  <VALUE>5.08</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_wui_proportion_2018</VARIABLE_NAME>\n  <VALUE>7.07</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_wui_to_wildland_ratio</VARIABLE_NAME>\n  <VALUE>21.09</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_wui_to_wildland_ratio</VARIABLE_NAME>\n  <VALUE>10.25</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_core_unfragmented_wildland_share</VARIABLE_NAME>\n  <VALUE>41.16</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_core_unfragmented_wildland_share</VARIABLE_NAME>\n  <VALUE>54.27</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_fragmented_edge_wildland_share</VARIABLE_NAME>\n  <VALUE>22.68</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_fragmented_edge_wildland_share</VARIABLE_NAME>\n  <VALUE>17.24</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_large_wildland_fire_burned_area_2001_2017</VARIABLE_NAME>\n  <VALUE>11399.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_large_wildland_fire_burned_area_2001_2017</VARIABLE_NAME>\n  <VALUE>23713.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_max_single_fire_patch_area_2001_2017</VARIABLE_NAME>\n  <VALUE>2250.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_max_single_fire_patch_area_2001_2017</VARIABLE_NAME>\n  <VALUE>12450.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_total_wildland_burned_area_firecci_2001_2017</VARIABLE_NAME>\n  <VALUE>12103.9</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_total_wildland_burned_area_firecci_2001_2017</VARIABLE_NAME>\n  <VALUE>23993.4</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_total_wildland_burned_area_mcd64_2001_2017</VARIABLE_NAME>\n  <VALUE>13007.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_total_wildland_burned_area_mcd64_2001_2017</VARIABLE_NAME>\n  <VALUE>29271.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bouches_du_rhone_recurrent_large_wildland_fire_area_2001_2017</VARIABLE_NAME>\n  <VALUE>1447.5</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>var_recurrent_large_wildland_fire_area_2001_2017</VARIABLE_NAME>\n  <VALUE>769.8</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n\nEO Synthesis & Historical Scope Note (1958-2017):\n1. Mechanistic restriction of large fires (>= 100 ha) by WUI & fragmentation: GEE analysis of CORINE Land Cover (1990-2018) and MODIS FireCCI51/MCD64A1 (2001-2017) confirms a stark structural contrast between western Bouches-du-Rhone and eastern Var. Bouches-du-Rhone exhibits higher urbanization (15.65% vs. 10.12% artificial cover), half the wildland fuel proportion (34.99% vs. 68.93%), more than double the WUI-to-wildland interface ratio (21.09% vs. 10.25%), higher wildland edge fragmentation (22.68% vs. 17.24%), and lower core unfragmented wildland (>500 m from fuel breaks: 41.16% vs. 54.27%). Dissecting wildland fuels with urban/WUI corridors, agricultural plains, and dense road networks creates physical fuel breaks and enables rapid firefighting detection and initial attack to protect WUI settlements. Consequently, in 2001-2017 satellite records, Bouches-du-Rhone experienced less than half the cumulative large-wildland-fire (>= 100 ha) burned area of Var (11,399.0 ha vs. 23,713.1 ha in FireCCI51; 13,007.1 ha vs. 29,271.1 ha total wildland burn in MCD64A1) and a >5.5x smaller maximum single-fire patch extent (2,250.0 ha vs. 12,450.0 ha in Var's continuous Maures/Esterel forest massifs).\n2. Recurrence & sensor scope boundary: Within the 17-year satellite window (2001-2017), localized peri-urban limestone/garrigue hills in Bouches-du-Rhone still registered 1,447.5 ha of repeat large-fire overlap (vs. 769.8 ha in Var) due to intense anthropogenic WUI ignitions, while fuel discontinuities prevented large recurrent fires from propagating across multi-thousand-hectare massifs. Pre-2001 fire perimeters and 60-year (1958-2017) recurrence statistics require non-GEE French historical fire registry archives (Promethee database, 1973-2017, and departmental forestry archives back to 1958) and building-level IGN WUI maps.",
+  "results": [
+    {
+      "variable_name": "bouches_du_rhone_artificial_cover_2018",
+      "value": 15.65,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_artificial_cover_2018",
+      "value": 10.12,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_wildland_cover_2018",
+      "value": 34.99,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_wildland_cover_2018",
+      "value": 68.93,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_wui_proportion_1990",
+      "value": 5.46,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_wui_proportion_2018",
+      "value": 7.38,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_wui_proportion_1990",
+      "value": 5.08,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_wui_proportion_2018",
+      "value": 7.07,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_wui_to_wildland_ratio",
+      "value": 21.09,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_wui_to_wildland_ratio",
+      "value": 10.25,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_core_unfragmented_wildland_share",
+      "value": 41.16,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_core_unfragmented_wildland_share",
+      "value": 54.27,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_fragmented_edge_wildland_share",
+      "value": 22.68,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "var_fragmented_edge_wildland_share",
+      "value": 17.24,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bouches_du_rhone_large_wildland_fire_burned_area_2001_2017",
+      "value": 11399.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "var_large_wildland_fire_burned_area_2001_2017",
+      "value": 23713.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "bouches_du_rhone_max_single_fire_patch_area_2001_2017",
+      "value": 2250.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "var_max_single_fire_patch_area_2001_2017",
+      "value": 12450.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "bouches_du_rhone_total_wildland_burned_area_firecci_2001_2017",
+      "value": 12103.9,
+      "units": "ha"
+    },
+    {
+      "variable_name": "var_total_wildland_burned_area_firecci_2001_2017",
+      "value": 23993.4,
+      "units": "ha"
+    },
+    {
+      "variable_name": "bouches_du_rhone_total_wildland_burned_area_mcd64_2001_2017",
+      "value": 13007.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "var_total_wildland_burned_area_mcd64_2001_2017",
+      "value": 29271.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "bouches_du_rhone_recurrent_large_wildland_fire_area_2001_2017",
+      "value": 1447.5,
+      "units": "ha"
+    },
+    {
+      "variable_name": "var_recurrent_large_wildland_fire_area_2001_2017",
+      "value": 769.8,
+      "units": "ha"
+    }
+  ],
+  "latency_s": 83.21,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 31.44,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 83.21,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded French department boundaries (Bouches-du-Rhone and Var) in FAO/GAUL_SIMPLIFIED_500m/2025/level2, 100m land cover and WUI/fragmentation metrics in COPERNICUS/CORINE/V20/100m (1990 and 2018), and 2001-2017 wildland burned area, >=100 ha contiguous fire patch extent, max single-fire size, and multi-year recurrence in ESA/CCI/FireCCI/5_1 (250m, ConfidenceLevel >= 50%) cross-checked with MODIS/061/MCD64A1 (500m). Masked fire pixels to the CORINE forest/shrubland wildland envelope (classes 311-324, 333-334) to exclude non-wildland Camargue agricultural rice-stubble and wetland marsh burning in Bouches-du-Rhone, and added an explicit calibration note distinguishing 2001-2017 satellite metrics from pre-2001 French Promethee historical registry records (1958-2000).",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2253.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2253.py"
+    }
+  ]
+}

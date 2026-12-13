@@ -138,7 +138,7 @@ STEP_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "title": "Independent GEE Oracle Cross-Check",
         "server": "geostars-grounding",
         "summary": (
-            "Optional independent satellite measurement via gee-analysis to empirically "
+            "Optional independent satellite measurement via geostars-gee-analysis to empirically "
             "triangulate a non-code EO claim (ORC-01..03)."
         ),
     },
@@ -485,7 +485,7 @@ class LiveValidationState(BaseModel):
 
 
 def load_question_record(record_path: Path) -> dict[str, Any]:
-    """Extract question, Mermaid DAG, GEE code, and answer from a ``gee-analysis`` record JSON."""
+    """Extract question, Mermaid DAG, GEE code, and answer from a geostars-gee-analysis record."""
     raw = json.loads(record_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Question record '{record_path}' must be a JSON object.")

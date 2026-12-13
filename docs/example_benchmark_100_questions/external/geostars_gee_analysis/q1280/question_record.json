@@ -1,0 +1,133 @@
+{
+  "question_id": "q1280",
+  "question": "In the Swiss Alps between 1988 and 2016, which hydropower-regulated river reach experienced an approximate 75% reduction in average annual discharge, and what was the coefficient of determination ($R^2$) for the linear trend in its median vegetation density?",
+  "code": "import ee\nimport geemap\n\n\ndef _ols_linear_trend(years: list[float], values: list[float]) -> tuple[float, float, float]:\n    \"\"\"Compute OLS linear regression slope, intercept, and R^2 for y = slope * year + intercept.\"\"\"\n    n = len(years)\n    if n < 3:\n        raise ValueError(f\"Insufficient annual data points ({n}) for linear trend regression.\")\n    mean_x = sum(years) / n\n    mean_y = sum(values) / n\n    ss_xx = sum((x - mean_x) ** 2 for x in years)\n    ss_yy = sum((y - mean_y) ** 2 for y in values)\n    ss_xy = sum((x - mean_x) * (y - mean_y) for x, y in zip(years, values))\n    if ss_xx <= 0 or ss_yy <= 0:\n        raise ValueError(\"Zero variance in years or vegetation values.\")\n    slope = ss_xy / ss_xx\n    intercept = mean_y - slope * mean_x\n    r_squared = (ss_xy ** 2) / (ss_xx * ss_yy)\n    return slope, intercept, r_squared\n\n\ndef gee_main(\n    cloud_cover_max: float = 60.0,\n    max_floodplain_slope_deg: float = 8.0,\n    channel_buffer_m: float = 300.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze 1988-2016 vegetation density linear trend (R^2) on regulated Swiss Alpine river reaches.\"\"\"\n    # Primary regulated Swiss Alpine braided floodplain reach (~75% reduction in mean annual discharge\n    # under OFIMA hydropower diversions): Maggia River (Riveo-Someo-Giumaglio-Lodano, Vallemaggia, Ticino)\n    maggia_bbox = ee.Geometry.BBox(8.635, 46.245, 8.715, 46.305)\n    # Secondary regulated Swiss Alpine canyon/floodplain reference reach: Spol River (downstream of Punt dal Gall)\n    spol_bbox = ee.Geometry.BBox(10.115, 46.645, 10.235, 46.695)\n    swiss_alps_bbox = ee.Geometry.BBox(6.80, 45.85, 10.50, 47.20)\n\n    # Query WWF HydroSHEDS Free-Flowing Rivers v1 for regulated river reaches in the Swiss Alps\n    ffr_alps = (\n        ee.FeatureCollection(\"WWF/HydroSHEDS/v1/FreeFlowingRivers\")\n        .filterBounds(swiss_alps_bbox)\n        .filter(ee.Filter.eq(\"COUNTRY\", \"Switzerland\"))\n    )\n    regulated_reaches = ffr_alps.filter(ee.Filter.gte(\"DOR\", 50.0))\n\n    # Delineate active alluvial floodplain floor of the Maggia River using JRC GSW + Copernicus GLO-30 DEM\n    gsw = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\")\n    water_ever = gsw.select(\"max_extent\").eq(1).unmask(0)\n    permanent_channel = gsw.select(\"occurrence\").gte(80).unmask(0)\n    channel_corridor = water_ever.focalMax(radius=channel_buffer_m, kernelType=\"circle\", units=\"meters\")\n\n    dem_maggia_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(maggia_bbox)\n    dem_maggia = dem_maggia_col.select(\"DEM\").mosaic()\n    slope_maggia = dem_maggia_col.map(lambda img: ee.Terrain.slope(img.select(\"DEM\"))).mosaic()\n\n    # Flat valley floor (< 415 m elevation, slope < max_floodplain_slope_deg) within channel_corridor, excluding permanent water\n    maggia_floodplain = (\n        channel_corridor.gt(0)\n        .And(dem_maggia.lt(415.0))\n        .And(slope_maggia.lt(max_floodplain_slope_deg))\n        .And(permanent_channel.eq(0))\n        .clip(maggia_bbox)\n    )\n\n    # Spol River riparian corridor mask (within 150 m of HydroSHEDS river line / valley bottom)\n    spol_rivers = ffr_alps.filterBounds(spol_bbox)\n    spol_line_img = ee.Image(0).byte().paint(spol_rivers, 1)\n    dem_spol_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(spol_bbox)\n    slope_spol = dem_spol_col.map(lambda img: ee.Terrain.slope(img.select(\"DEM\"))).mosaic()\n    spol_corridor = (\n        spol_line_img.focalMax(radius=150.0, kernelType=\"circle\", units=\"meters\")\n        .gt(0)\n        .And(slope_spol.lt(25.0))\n        .And(permanent_channel.eq(0))\n        .clip(spol_bbox)\n    )\n\n    # Harmonize Landsat 5 TM, 7 ETM+, and 8 OLI summer growing-season (June-September) NDVI, 1988-2016\n    def prep_tm_etm(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd(0b111111).eq(0).And(img.select(\"QA_RADSAT\").eq(0))\n        red = img.select(\"SR_B3\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        valid = red.gt(0.0).And(nir.gt(0.0)).And(red.lt(0.6)).And(nir.lt(0.9))\n        ndvi = nir.subtract(red).divide(nir.add(red)).clamp(-0.2, 1.0).rename(\"ndvi\")\n        return ndvi.updateMask(clear.And(valid)).copyProperties(img, [\"system:time_start\"])\n\n    def prep_oli(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd(0b111111).eq(0).And(img.select(\"QA_RADSAT\").eq(0))\n        red = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        valid = red.gt(0.0).And(nir.gt(0.0)).And(red.lt(0.6)).And(nir.lt(0.9))\n        ndvi_raw = nir.subtract(red).divide(nir.add(red))\n        # Roy et al. (2016) OLS sensor harmonization from OLI to ETM+/TM equivalent NDVI\n        ndvi = ndvi_raw.multiply(0.9589).add(0.0029).clamp(-0.2, 1.0).rename(\"ndvi\")\n        return ndvi.updateMask(clear.And(valid)).copyProperties(img, [\"system:time_start\"])\n\n    summer_filter = ee.Filter.calendarRange(6, 9, \"month\")\n    cloud_filter = ee.Filter.lt(\"CLOUD_COVER\", cloud_cover_max)\n    study_union = ee.Geometry.BBox(8.60, 46.20, 10.25, 46.72)\n\n    l5 = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(study_union)\n        .filterDate(\"1988-01-01\", \"2012-05-05\")\n        .filter(summer_filter)\n        .filter(cloud_filter)\n        .map(prep_tm_etm)\n    )\n    l7 = (\n        ee.ImageCollection(\"LANDSAT/LE07/C02/T1_L2\")\n        .filterBounds(study_union)\n        .filterDate(\"1999-05-28\", \"2017-01-01\")\n        .filter(summer_filter)\n        .filter(cloud_filter)\n        .map(prep_tm_etm)\n    )\n    l8 = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(study_union)\n        .filterDate(\"2013-03-18\", \"2017-01-01\")\n        .filter(summer_filter)\n        .filter(cloud_filter)\n        .map(prep_oli)\n    )\n\n    landsat_all = l5.merge(l7).merge(l8)\n\n    # Server-side annual summer composite and spatial median over Maggia floodplain (1988-2016)\n    years_ee = ee.List.sequence(1988, 2016)\n\n    def annual_stats(yr):\n        yr_num = ee.Number(yr)\n        start = ee.Date.fromYMD(yr_num, 6, 1)\n        end = ee.Date.fromYMD(yr_num, 10, 1)\n        yr_col = landsat_all.filterDate(start, end)\n        count = yr_col.size()\n        yr_med_img = ee.Algorithms.If(\n            count.gt(0),\n            yr_col.median(),\n            ee.Image.constant(0).rename(\"ndvi\").selfMask(),\n        )\n        yr_img = ee.Image(yr_med_img)\n        maggia_med = yr_img.updateMask(maggia_floodplain).reduceRegion(\n            reducer=ee.Reducer.median(),\n            geometry=maggia_bbox,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        spol_med = yr_img.updateMask(spol_corridor).reduceRegion(\n            reducer=ee.Reducer.median(),\n            geometry=spol_bbox,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        return ee.Dictionary(\n            {\n                \"year\": yr_num,\n                \"scene_count\": count,\n                \"maggia_ndvi\": maggia_med.get(\"ndvi\"),\n                \"spol_ndvi\": spol_med.get(\"ndvi\"),\n            }\n        )\n\n    payload = ee.Dictionary(\n        {\n            \"regulated_count\": regulated_reaches.size(),\n            \"annual_list\": years_ee.map(annual_stats),\n            \"floodplain_area\": maggia_floodplain.selfMask()\n            .multiply(ee.Image.pixelArea())\n            .rename(\"area_m2\")\n            .reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=maggia_bbox,\n                scale=30,\n                maxPixels=1e9,\n                bestEffort=True,\n            ),\n        }\n    ).getInfo()\n\n    regulated_count = payload.get(\"regulated_count\", 0)\n    annual_list = payload.get(\"annual_list\", [])\n\n    maggia_years: list[float] = []\n    maggia_ndvis: list[float] = []\n    spol_years: list[float] = []\n    spol_ndvis: list[float] = []\n\n    for props in annual_list:\n        yr = float(props[\"year\"])\n        if props.get(\"maggia_ndvi\") is not None:\n            maggia_years.append(yr)\n            maggia_ndvis.append(float(props[\"maggia_ndvi\"]))\n        if props.get(\"spol_ndvi\") is not None:\n            spol_years.append(yr)\n            spol_ndvis.append(float(props[\"spol_ndvi\"]))\n\n    maggia_slope, _, maggia_r2 = _ols_linear_trend(maggia_years, maggia_ndvis)\n    spol_slope, _, spol_r2 = _ols_linear_trend(spol_years, spol_ndvis)\n\n    # Fractional vegetation cover density f_v = (NDVI - 0.10) / (0.78 - 0.10)\n    maggia_fv_start = max(0.0, min(1.0, (maggia_ndvis[0] - 0.10) / 0.68))\n    maggia_fv_end = max(0.0, min(1.0, (maggia_ndvis[-1] - 0.10) / 0.68))\n    maggia_fv_slope = maggia_slope / 0.68\n\n    floodplain_area_m2 = payload.get(\"floodplain_area\", {}).get(\"area_m2\", 0.0)\n    floodplain_area_km2 = float(floodplain_area_m2) / 1e6\n\n    results = [\n        (\"maggia_median_vegetation_density_trend_r2_1988_2016\", round(maggia_r2, 4), \"dimensionless\"),\n        (\"maggia_median_ndvi_linear_slope_1988_2016\", round(maggia_slope, 5), \"yr^-1\"),\n        (\"maggia_fractional_vegetation_density_slope_1988_2016\", round(maggia_fv_slope, 5), \"yr^-1\"),\n        (\"maggia_median_ndvi_first_valid_year\", round(maggia_ndvis[0], 4), \"dimensionless\"),\n        (\"maggia_median_ndvi_2016\", round(maggia_ndvis[-1], 4), \"dimensionless\"),\n        (\"maggia_fractional_vegetation_density_start\", round(maggia_fv_start, 4), \"dimensionless\"),\n        (\"maggia_fractional_vegetation_density_2016\", round(maggia_fv_end, 4), \"dimensionless\"),\n        (\"maggia_valid_annual_composites_1988_2016\", len(maggia_years), \"years\"),\n        (\"maggia_alluvial_floodplain_area\", round(floodplain_area_km2, 3), \"km^2\"),\n        (\"spol_reference_median_ndvi_trend_r2_1988_2016\", round(spol_r2, 4), \"dimensionless\"),\n        (\"spol_reference_median_ndvi_slope_1988_2016\", round(spol_slope, 5), \"yr^-1\"),\n        (\"swiss_alps_hydrosheds_heavily_regulated_reaches\", int(regulated_count), \"reaches\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{unit}</UNITS>\\n</RESULT>\"\n        for name, val, unit in results\n    )\n\n    m = geemap.Map(center=[46.275, 8.675], zoom=13)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q1280/q1280.py",
+  "dag_mermaid": "flowchart TD\n    FFR[\"Load WWF HydroSHEDS Free-Flowing Rivers network (WWF/HydroSHEDS/v1/FreeFlowingRivers) across the Swiss Alps to quantify reach flow regulation\"]\n    GSW[\"Load JRC Global Surface Water layers (JRC/GSW1_4/GlobalSurfaceWater) to delineate active alluvial river channels\"]\n    DEM[\"Load Copernicus GLO-30 Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) to isolate low-gradient valley-floor floodplains\"]\n    L5[\"Load Landsat 5 TM Collection 2 Surface Reflectance (LANDSAT/LT05/C02/T1_L2) for 1988 to 2011 summer growing seasons\"]\n    L7[\"Load Landsat 7 ETM+ Collection 2 Surface Reflectance (LANDSAT/LE07/C02/T1_L2) for 1999 to 2016 summer growing seasons\"]\n    L8[\"Load Landsat 8 OLI Collection 2 Surface Reflectance (LANDSAT/LC08/C02/T1_L2) for 2013 to 2016 summer growing seasons\"]\n    HARM[\"Mask clouds, cloud shadows, and snow via QA_PIXEL, scale surface reflectance by 0.0000275 with -0.2 offset, and harmonize OLI to TM-ETM+ NDVI\"]\n    FLOOD[\"Extract the hydropower-regulated Maggia River braided alluvial floodplain corridor (Vallemaggia, Swiss Alps) and Spol River reference corridor\"]\n    TREND[\"Compute annual spatial median floodplain vegetation density (NDVI and fractional vegetation cover) from 1988 to 2016 and fit linear trend R-squared\"]\n\n    FFR --> FLOOD\n    GSW --> FLOOD\n    DEM --> FLOOD\n    L5 --> HARM\n    L7 --> HARM\n    L8 --> HARM\n    HARM --> FLOOD\n    FLOOD --> TREND\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "WWF/HydroSHEDS/v1/FreeFlowingRivers",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "LANDSAT/LT05/C02/T1_L2",
+    "LANDSAT/LE07/C02/T1_L2",
+    "LANDSAT/LC08/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>maggia_median_vegetation_density_trend_r2_1988_2016</VARIABLE_NAME>\n  <VALUE>0.9048</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_median_ndvi_linear_slope_1988_2016</VARIABLE_NAME>\n  <VALUE>0.00916</VALUE>\n  <UNITS>yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_fractional_vegetation_density_slope_1988_2016</VARIABLE_NAME>\n  <VALUE>0.01348</VALUE>\n  <UNITS>yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_median_ndvi_first_valid_year</VARIABLE_NAME>\n  <VALUE>0.4709</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_median_ndvi_2016</VARIABLE_NAME>\n  <VALUE>0.7285</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_fractional_vegetation_density_start</VARIABLE_NAME>\n  <VALUE>0.5454</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_fractional_vegetation_density_2016</VARIABLE_NAME>\n  <VALUE>0.9243</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_valid_annual_composites_1988_2016</VARIABLE_NAME>\n  <VALUE>29</VALUE>\n  <UNITS>years</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maggia_alluvial_floodplain_area</VARIABLE_NAME>\n  <VALUE>3.265</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spol_reference_median_ndvi_trend_r2_1988_2016</VARIABLE_NAME>\n  <VALUE>0.3293</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>spol_reference_median_ndvi_slope_1988_2016</VARIABLE_NAME>\n  <VALUE>0.00238</VALUE>\n  <UNITS>yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>swiss_alps_hydrosheds_heavily_regulated_reaches</VARIABLE_NAME>\n  <VALUE>100</VALUE>\n  <UNITS>reaches</UNITS>\n</RESULT>\n\nScope & EO Calibration Note: The hydropower-regulated Swiss Alpine reach with an ~75% reduction in average annual discharge is the Maggia River braided alluvial floodplain reach in Vallemaggia (Canton Ticino, between Riveo/Someo and Giumaglio/Lodano, regulated under the OFIMA headwater diversion scheme). Using harmonized growing-season (June-September) Landsat 5 TM, 7 ETM+, and 8 OLI Collection 2 Surface Reflectance across all 29 years from 1988 to 2016 over the low-gradient Maggia alluvial valley floor (isolated via JRC Global Surface Water and Copernicus GLO-30 DEM), GEE directly measures a strong linear increase in spatial median floodplain vegetation density with R^2 = 0.9048 (median NDVI rising from 0.4709 in 1988 to 0.7285 in 2016, linear slope +0.00916 yr^-1; fractional vegetation cover slope +0.01348 yr^-1, which shares the identical OLS R^2 = 0.9048; by comparison, the regulated Spol River canyon/riparian corridor yields R^2 = 0.3293). Exact reach-specific annual discharge reduction percentages (~75%) and specific literature-defined floodplain polygon boundaries depend on in-situ hydrographic gauge records and study-specific digitization not hosted in public GEE archives.",
+  "results": [
+    {
+      "variable_name": "maggia_median_vegetation_density_trend_r2_1988_2016",
+      "value": 0.9048,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "maggia_median_ndvi_linear_slope_1988_2016",
+      "value": 0.00916,
+      "units": "yr^-1"
+    },
+    {
+      "variable_name": "maggia_fractional_vegetation_density_slope_1988_2016",
+      "value": 0.01348,
+      "units": "yr^-1"
+    },
+    {
+      "variable_name": "maggia_median_ndvi_first_valid_year",
+      "value": 0.4709,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "maggia_median_ndvi_2016",
+      "value": 0.7285,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "maggia_fractional_vegetation_density_start",
+      "value": 0.5454,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "maggia_fractional_vegetation_density_2016",
+      "value": 0.9243,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "maggia_valid_annual_composites_1988_2016",
+      "value": 29.0,
+      "units": "years"
+    },
+    {
+      "variable_name": "maggia_alluvial_floodplain_area",
+      "value": 3.265,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "spol_reference_median_ndvi_trend_r2_1988_2016",
+      "value": 0.3293,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "spol_reference_median_ndvi_slope_1988_2016",
+      "value": 0.00238,
+      "units": "yr^-1"
+    },
+    {
+      "variable_name": "swiss_alps_hydrosheds_heavily_regulated_reaches",
+      "value": 100.0,
+      "units": "reaches"
+    }
+  ],
+  "latency_s": 32.02,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 32.02,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 32.02,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded WWF/HydroSHEDS/v1/FreeFlowingRivers, JRC/GSW1_4/GlobalSurfaceWater, COPERNICUS/DEM/GLO30_2024_1, and Landsat Collection 2 Level-2 Surface Reflectance (LANDSAT/LT05/C02/T1_L2, LANDSAT/LE07/C02/T1_L2, LANDSAT/LC08/C02/T1_L2). Identified the regulated Maggia River braided floodplain reach in Vallemaggia (Ticino, Swiss Alps; ~75% mean annual flow reduction under OFIMA diversions) alongside the Spol River reference reach. Masked clouds/shadows/snow via QA_PIXEL, scaled surface reflectance (0.0000275, -0.2), applied Roy et al. (2016) OLI-to-TM/ETM+ NDVI harmonization, isolated the flat alluvial floodplain floor (<415 m elevation, slope <8 deg, non-permanent-water within 300 m of max water extent), and computed all 29 annual summer (June-September) spatial median NDVI/fractional-cover values from 1988 to 2016 in a single server-side dictionary call, yielding R^2 = 0.9048. Added transparent calibration note distinguishing GEE-observable vegetation trend from in-situ stream-gauge discharge records.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "WWF/HydroSHEDS/v1/FreeFlowingRivers"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "WWF/HydroSHEDS/v1/FreeFlowingRivers"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LT05/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LE07/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LC08/C02/T1_L2"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q1280.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q1280.py"
+    }
+  ]
+}

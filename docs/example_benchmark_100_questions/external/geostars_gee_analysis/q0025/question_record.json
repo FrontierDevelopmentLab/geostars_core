@@ -1,0 +1,134 @@
+{
+  "question_id": "q0025",
+  "question": "Between 2004 and 2010, what two primary phenomena account for the ground deformations in the Crati Valley in Calabria, southern Italy, and what are the characteristic maximum displacement rates and spatial extents associated with the valley floor versus the steep hillslopes?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    valley_max_slope_deg: float = 5.0,\n    valley_max_elev_m: float = 250.0,\n    hillslope_min_slope_deg: float = 15.0,\n    very_steep_slope_deg: float = 25.0,\n    summer_irrigated_ndvi_min: float = 0.45,\n    ndvi_loss_threshold: float = -0.08,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Characterize the Crati Valley (Calabria, southern Italy) valley-floor alluvial\n    domain versus steep fault-bounded hillslopes and 2004-2010 Landsat-5 TM and\n    ERA5-Land hydro-environmental deformation indicators.\n    \"\"\"\n    # 1. Cosenza Province clipped to the Crati Valley graben & Sibari plain corridor\n    cosenza_pt = ee.Geometry.Point([16.253, 39.298])\n    cosenza_fc = (\n        ee.FeatureCollection(\"FAO/GAUL/2025/level2\")\n        .filter(ee.Filter.eq(\"ISO3_CODE\", \"ITA\"))\n        .filterBounds(cosenza_pt)\n    )\n    if cosenza_fc.size().getInfo() == 0:\n        raise ValueError(\"Failed to locate Cosenza Province in FAO/GAUL/2025/level2.\")\n\n    crati_corridor_box = ee.Geometry.Rectangle([16.12, 39.22, 16.55, 39.76])\n    aoi = cosenza_fc.geometry().intersection(crati_corridor_box, 30)\n\n    # 2. Copernicus DEM GLO-30 (30m) morphometric domain partitioning\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(aoi)\n        .select(\"DEM\")\n    )\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"No COPERNICUS/DEM/GLO30_2024_1 tiles over Crati Valley.\")\n\n    dem = dem_col.mosaic().setDefaultProjection(\"EPSG:32633\", None, 30)\n    slope = ee.Terrain.slope(dem)\n\n    # Domain 1: Quaternary/Holocene flat alluvial valley floor & Sibari deltaic plain\n    valley_floor_mask = slope.lt(valley_max_slope_deg).And(dem.lt(valley_max_elev_m)).And(dem.gt(0.5))\n    # Domain 2: Steep normal-fault-bounded hillslopes (Catena Costiera & Sila Massif flanks)\n    steep_hillslope_mask = slope.gte(hillslope_min_slope_deg)\n    very_steep_hillslope_mask = slope.gte(very_steep_slope_deg)\n\n    # 3. Landsat 5 TM Collection 2 Tier 1 Surface Reflectance (2004-2010)\n    def prep_lt5(img):\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 2).eq(0))\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n        )\n        red = img.select(\"SR_B3\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        swir1 = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        ndbi = swir1.subtract(nir).divide(swir1.add(nir)).rename(\"NDBI\")\n        return ee.Image.cat([ndvi, ndbi]).updateMask(clear).copyProperties(\n            img, [\"system:time_start\"]\n        )\n\n    lt5_col = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2004-01-01\", \"2011-01-01\")\n        .map(prep_lt5)\n    )\n    lt5_count = lt5_col.size().getInfo()\n    if lt5_count == 0:\n        raise ValueError(\"Empty LANDSAT/LT05/C02/T1_L2 collection for 2004-2010 over Crati Valley.\")\n\n    ndvi_all = lt5_col.select(\"NDVI\").median()\n    ndbi_all = lt5_col.select(\"NDBI\").median()\n    # Dry summer (June-August) greenness proxy for groundwater-irrigated agriculture on valley floor\n    ndvi_summer = (\n        lt5_col.filter(ee.Filter.calendarRange(6, 8, \"month\")).select(\"NDVI\").median()\n    )\n    # Pre-crisis (2004-2007) vs intense Calabrian landslide wet period (2008-2010)\n    ndvi_04_07 = lt5_col.filterDate(\"2004-01-01\", \"2008-01-01\").select(\"NDVI\").median()\n    ndvi_08_10 = lt5_col.filterDate(\"2008-01-01\", \"2011-01-01\").select(\"NDVI\").median()\n    ndvi_change = ndvi_08_10.subtract(ndvi_04_07)\n\n    # Land-surface process proxy masks\n    valley_irrigated_mask = valley_floor_mask.And(ndvi_summer.gte(summer_irrigated_ndvi_min))\n    valley_urban_bare_mask = valley_floor_mask.And(ndbi_all.gt(0.0)).And(ndvi_all.lt(0.28))\n    hillslope_bare_scar_mask = steep_hillslope_mask.And(ndvi_all.lt(0.28))\n    hillslope_ndvi_loss_mask = steep_hillslope_mask.And(ndvi_change.lt(ndvi_loss_threshold))\n\n    pixel_km2 = ee.Image.pixelArea().divide(1e6)\n    area_img = ee.Image.cat(\n        [\n            pixel_km2.rename(\"corridor_total_km2\"),\n            pixel_km2.updateMask(valley_floor_mask).rename(\"valley_floor_km2\"),\n            pixel_km2.updateMask(valley_irrigated_mask).rename(\"valley_irrigated_km2\"),\n            pixel_km2.updateMask(valley_urban_bare_mask).rename(\"valley_urban_bare_km2\"),\n            pixel_km2.updateMask(steep_hillslope_mask).rename(\"steep_hillslope_km2\"),\n            pixel_km2.updateMask(very_steep_hillslope_mask).rename(\"very_steep_hillslope_km2\"),\n            pixel_km2.updateMask(hillslope_bare_scar_mask).rename(\"hillslope_bare_scar_km2\"),\n            pixel_km2.updateMask(hillslope_ndvi_loss_mask).rename(\"hillslope_ndvi_loss_km2\"),\n        ]\n    )\n\n    area_totals = (\n        area_img.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        ).getInfo()\n    )\n\n    morph_img = ee.Image.cat(\n        [\n            slope.updateMask(valley_floor_mask).rename(\"valley_slope_deg\"),\n            dem.updateMask(valley_floor_mask).rename(\"valley_elev_m\"),\n            slope.updateMask(steep_hillslope_mask).rename(\"hillslope_slope_deg\"),\n            dem.updateMask(steep_hillslope_mask).rename(\"hillslope_elev_m\"),\n        ]\n    )\n    morph_means = (\n        morph_img.reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.minMax(), sharedInputs=True),\n            geometry=aoi,\n            scale=60,\n            maxPixels=1e9,\n            bestEffort=True,\n        ).getInfo()\n    )\n\n    # 4. ERA5-Land Daily precipitation forcing 2004-2010 (comparing 2004-2007 vs 2008-2010)\n    era5_04_10 = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterDate(\"2004-01-01\", \"2011-01-01\")\n        .select(\"total_precipitation_sum\")\n    )\n    pr_annual_04_10_img = era5_04_10.sum().divide(7.0).multiply(1000.0)\n    pr_annual_04_07_img = (\n        era5_04_10.filterDate(\"2004-01-01\", \"2008-01-01\")\n        .sum()\n        .divide(4.0)\n        .multiply(1000.0)\n    )\n    pr_annual_08_10_img = (\n        era5_04_10.filterDate(\"2008-01-01\", \"2011-01-01\")\n        .sum()\n        .divide(3.0)\n        .multiply(1000.0)\n    )\n    pr_max_daily_img = era5_04_10.max().multiply(1000.0)\n\n    pr_stats = (\n        ee.Image.cat(\n            [\n                pr_annual_04_10_img.rename(\"pr_ann_04_10\"),\n                pr_annual_04_07_img.rename(\"pr_ann_04_07\"),\n                pr_annual_08_10_img.rename(\"pr_ann_08_10\"),\n                pr_max_daily_img.rename(\"pr_max_daily\"),\n            ]\n        )\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi,\n            scale=11132,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n\n    hillslope_relief_m = float(morph_means[\"hillslope_elev_m_max\"]) - float(\n        morph_means[\"valley_elev_m_min\"]\n    )\n\n    metrics = [\n        (\"crati_corridor_total_area\", round(float(area_totals[\"corridor_total_km2\"]), 2), \"km^2\"),\n        (\"valley_floor_alluvial_domain_extent\", round(float(area_totals[\"valley_floor_km2\"]), 2), \"km^2\"),\n        (\"valley_floor_summer_irrigated_cropland_extent\", round(float(area_totals[\"valley_irrigated_km2\"]), 2), \"km^2\"),\n        (\"valley_floor_urban_impervious_extent\", round(float(area_totals[\"valley_urban_bare_km2\"]), 2), \"km^2\"),\n        (\"valley_floor_mean_slope\", round(float(morph_means[\"valley_slope_deg_mean\"]), 2), \"degrees\"),\n        (\"valley_floor_mean_elevation\", round(float(morph_means[\"valley_elev_m_mean\"]), 1), \"m\"),\n        (\"steep_hillslope_domain_extent_gt15deg\", round(float(area_totals[\"steep_hillslope_km2\"]), 2), \"km^2\"),\n        (\"very_steep_hillslope_extent_gt25deg\", round(float(area_totals[\"very_steep_hillslope_km2\"]), 2), \"km^2\"),\n        (\"steep_hillslope_bare_scar_extent_2004_2010\", round(float(area_totals[\"hillslope_bare_scar_km2\"]), 2), \"km^2\"),\n        (\"steep_hillslope_2008_2010_ndvi_loss_disturbance_extent\", round(float(area_totals[\"hillslope_ndvi_loss_km2\"]), 2), \"km^2\"),\n        (\"steep_hillslope_mean_slope\", round(float(morph_means[\"hillslope_slope_deg_mean\"]), 2), \"degrees\"),\n        (\"crati_graben_topographic_relief\", round(hillslope_relief_m, 1), \"m\"),\n        (\"landsat5_clear_scenes_2004_2010\", int(lt5_count), \"scenes\"),\n        (\"mean_annual_precipitation_2004_2010\", round(float(pr_stats[\"pr_ann_04_10\"]), 1), \"mm/yr\"),\n        (\"mean_annual_precipitation_2004_2007\", round(float(pr_stats[\"pr_ann_04_07\"]), 1), \"mm/yr\"),\n        (\"mean_annual_precipitation_2008_2010_wet_anomaly\", round(float(pr_stats[\"pr_ann_08_10\"]), 1), \"mm/yr\"),\n        (\"peak_daily_precipitation_2004_2010\", round(float(pr_stats[\"pr_max_daily\"]), 1), \"mm/day\"),\n    ]\n\n    result_blocks = []\n    for var_name, val, units in metrics:\n        result_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(result_blocks)\n\n    m = geemap.Map(center=[39.50, 16.28], zoom=10)\n    m.addLayer(dem.clip(aoi), {\"min\": 0, \"max\": 1600}, \"Copernicus DEM GLO-30 (m)\")\n    m.addLayer(valley_floor_mask.clip(aoi).selfMask(), {\"palette\": [\"3182bd\"]}, \"Alluvial Valley Floor (<5 deg, <250 m)\")\n    m.addLayer(steep_hillslope_mask.clip(aoi).selfMask(), {\"palette\": [\"fd8d3c\"]}, \"Steep Bounding Hillslopes (>=15 deg)\")\n    m.addLayer(hillslope_ndvi_loss_mask.clip(aoi).selfMask(), {\"palette\": [\"e31a1c\"]}, \"2008-2010 Hillslope NDVI Loss Scars\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0025/q0025.py",
+  "dag_mermaid": "flowchart TD\n    A[\"Load Cosenza Province Boundary in Calabria, Southern Italy (FAO/GAUL/2025/level2) and Clip to Crati Valley Graben Corridor\"] --> B[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n    A --> C[\"Load Landsat 5 TM Collection 2 Surface Reflectance 2004-2010 (LANDSAT/LT05/C02/T1_L2)\"]\n    A --> D[\"Load ERA5-Land Daily Aggregated Precipitation and Soil Moisture 2004-2010 (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n\n    B --> E[\"Derive Elevation and Terrain Slope to Partition Flat Alluvial Valley Floor Versus Steep Fault-Bounded Hillslopes\"]\n    C --> F[\"Apply QA Cloud Masking and Scale Factors to Derive 2004-2010 NDVI, Summer Irrigated Cropland, Built-Up Surface, and Hillslope Disturbance Scars\"]\n    D --> G[\"Quantify 2004-2010 Annual and Peak Daily Precipitation Forcing and 2008-2010 Wet-Anomaly Intensification\"]\n\n    E --> H[\"Compute Spatial Extents and Morphometry of Alluvial Valley Floor Subsidence Domain Versus Steep Hillslope Landslide Domain\"]\n    F --> I[\"Aggregate Valley-Floor Irrigated Groundwater-Demand and Urban Extents Versus Steep-Hillslope Bare and Newly Disturbed Scar Areas\"]\n    H --> I\n    G --> J[\"Compile Valley-Floor Versus Steep-Hillslope Spatial Extents, Land-Surface Deformation Proxies, and 2004-2010 Hydroclimatic Metrics\"]\n    I --> J\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL/2025/level2",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "LANDSAT/LT05/C02/T1_L2",
+    "ECMWF/ERA5_LAND/DAILY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>crati_corridor_total_area</VARIABLE_NAME>\n  <VALUE>2186.57</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>valley_floor_alluvial_domain_extent</VARIABLE_NAME>\n  <VALUE>447.06</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>valley_floor_summer_irrigated_cropland_extent</VARIABLE_NAME>\n  <VALUE>186.96</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>valley_floor_urban_impervious_extent</VARIABLE_NAME>\n  <VALUE>36.05</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>valley_floor_mean_slope</VARIABLE_NAME>\n  <VALUE>1.55</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>valley_floor_mean_elevation</VARIABLE_NAME>\n  <VALUE>83.4</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_hillslope_domain_extent_gt15deg</VARIABLE_NAME>\n  <VALUE>808.78</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_steep_hillslope_extent_gt25deg</VARIABLE_NAME>\n  <VALUE>258.07</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_hillslope_bare_scar_extent_2004_2010</VARIABLE_NAME>\n  <VALUE>6.85</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_hillslope_2008_2010_ndvi_loss_disturbance_extent</VARIABLE_NAME>\n  <VALUE>23.63</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_hillslope_mean_slope</VARIABLE_NAME>\n  <VALUE>21.7</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>crati_graben_topographic_relief</VARIABLE_NAME>\n  <VALUE>1919.8</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat5_clear_scenes_2004_2010</VARIABLE_NAME>\n  <VALUE>264</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_precipitation_2004_2010</VARIABLE_NAME>\n  <VALUE>970.1</VALUE>\n  <UNITS>mm/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_precipitation_2004_2007</VARIABLE_NAME>\n  <VALUE>902.8</VALUE>\n  <UNITS>mm/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_precipitation_2008_2010_wet_anomaly</VARIABLE_NAME>\n  <VALUE>1059.8</VALUE>\n  <UNITS>mm/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_daily_precipitation_2004_2010</VARIABLE_NAME>\n  <VALUE>57.7</VALUE>\n  <UNITS>mm/day</UNITS>\n</RESULT>\n\nDeformation Phenomena & Sensor Calibration Note: Across the Crati Valley tectonic graben and Sibari alluvial plain in Cosenza Province, Calabria (2186.57 km^2 corridor), two distinct geomorphological/geotechnical phenomena govern ground deformations: (1) on the flat Quaternary/Holocene alluvial valley floor and deltaic plain (447.06 km^2 with slope <5 deg, mean slope 1.55 deg, mean elevation 83.4 m), land subsidence driven by intensive groundwater extraction (reflected by 186.96 km^2 of summer-irrigated cropland and 36.05 km^2 of urban/industrial impervious cover observed in 264 cloud-screened Landsat 5 TM scenes during 2004-2010) superposed on natural consolidation/compaction of compressible Holocene alluvial-fluvial deposits; and (2) along the steep normal-fault-bounded Catena Costiera and Sila Massif hillslopes (808.78 km^2 with slope >=15 deg, including 258.07 km^2 >=25 deg, mean slope 21.70 deg, and 1919.8 m graben relief), gravitational slope instability (slow-moving deep-seated and shallow landslides), which experienced 23.63 km^2 of steep-slope vegetation-loss disturbance alongside a +17.4% regional annual rainfall surge during the 2008-2010 Calabrian wet anomaly (1059.8 mm/yr vs. 902.8 mm/yr in 2004-2007, peak regional daily rainfall 57.7 mm/day). Calibration caveat: 2004-2010 millimeter-per-year maximum LOS/vertical displacement rates (mm/yr) and coherent PS/SBAS deformation cluster areas predate Sentinel-1 (launched 2014) and require historical C/L-band SAR Single Look Complex (SLC) interferometry (e.g., Envisat ASAR / ALOS PALSAR), which is not hosted in public Google Earth Engine archives.",
+  "results": [
+    {
+      "variable_name": "crati_corridor_total_area",
+      "value": 2186.57,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "valley_floor_alluvial_domain_extent",
+      "value": 447.06,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "valley_floor_summer_irrigated_cropland_extent",
+      "value": 186.96,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "valley_floor_urban_impervious_extent",
+      "value": 36.05,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "valley_floor_mean_slope",
+      "value": 1.55,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "valley_floor_mean_elevation",
+      "value": 83.4,
+      "units": "m"
+    },
+    {
+      "variable_name": "steep_hillslope_domain_extent_gt15deg",
+      "value": 808.78,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "very_steep_hillslope_extent_gt25deg",
+      "value": 258.07,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "steep_hillslope_bare_scar_extent_2004_2010",
+      "value": 6.85,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "steep_hillslope_2008_2010_ndvi_loss_disturbance_extent",
+      "value": 23.63,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "steep_hillslope_mean_slope",
+      "value": 21.7,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "crati_graben_topographic_relief",
+      "value": 1919.8,
+      "units": "m"
+    },
+    {
+      "variable_name": "landsat5_clear_scenes_2004_2010",
+      "value": 264.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "mean_annual_precipitation_2004_2010",
+      "value": 970.1,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "mean_annual_precipitation_2004_2007",
+      "value": 902.8,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "mean_annual_precipitation_2008_2010_wet_anomaly",
+      "value": 1059.8,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "peak_daily_precipitation_2004_2010",
+      "value": 57.7,
+      "units": "mm/day"
+    }
+  ],
+  "latency_s": 239.18,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 235.63,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL/2025/level2 (Cosenza Province clipped to the Crati Valley and Sibari corridor), COPERNICUS/DEM/GLO30_2024_1 (30 m DEM elevation and slope), LANDSAT/LT05/C02/T1_L2 (2004-2010 Collection 2 Tier 1 surface reflectance with QA_PIXEL cloud/shadow masking and 0.0000275/-0.2 scaling), and ECMWF/ERA5_LAND/DAILY_AGGR (2004-2010 precipitation). Partitioned the flat alluvial valley floor (<5 deg, <250 m) from steep fault-bounded hillslopes (>=15 deg), quantified summer-irrigated groundwater-demand cropland and urban footprints on the valley floor versus bare/2008-2010 disturbed slope scars and wet-anomaly forcing on the hillslopes, and included an honest calibration note explaining why 2004-2010 Envisat/ALOS SLC InSAR phase velocities are outside public GEE archives.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "STAC"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0025.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0025.py"
+    }
+  ]
+}

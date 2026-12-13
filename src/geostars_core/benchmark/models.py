@@ -447,11 +447,22 @@ def infer_timing_component(stage: str) -> str:
         "export_tasks",
         "ingestion",
         "ingest",
-        "gee_analysis",
+        "geostars_gee_analysis",
         "geostars_litwebreview",
         "host_llm",
         "host_gee_codegen",
-    } or s.startswith(("host_agent:", "host_", "peer:", "gee_", "litwebreview", "ingest")):
+    } or s.startswith(
+        (
+            "host_agent:",
+            "host_",
+            "peer:",
+            "gee_",
+            "geostars_gee_analysis",
+            "litwebreview",
+            "geostars_litwebreview",
+            "ingest",
+        )
+    ):
         return "host_agent"
     if s in {"scoring", "score", "compare"} or s.startswith(("scoring:", "compare:")):
         return "scoring"

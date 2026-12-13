@@ -1,0 +1,158 @@
+{
+  "question_id": "q4546",
+  "question": "Across metropolitan Boston, Massachusetts, United States, during summers from 2013 to 2016, what was the median non-water surface albedo, how much tree canopy loss and impervious expansion accompanied each \u22120.01 albedo reduction, and how did albedo and mid-morning land surface temperature differ across towns?",
+  "code": "import ee\nimport geemap\n\n\ndef _prep_lc08_summer(img: ee.Image) -> ee.Image:\n    qa = img.select(\"QA_PIXEL\")\n    radsat = img.select(\"QA_RADSAT\")\n    mask = (\n        qa.bitwiseAnd(1 << 1).eq(0)\n        .And(qa.bitwiseAnd(1 << 2).eq(0))\n        .And(qa.bitwiseAnd(1 << 3).eq(0))\n        .And(qa.bitwiseAnd(1 << 4).eq(0))\n        .And(qa.bitwiseAnd(1 << 5).eq(0))\n        .And(radsat.eq(0))\n    )\n\n    sr = (\n        img.select([\"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B6\", \"SR_B7\"])\n        .multiply(0.0000275)\n        .add(-0.2)\n        .rename([\"blue\", \"green\", \"red\", \"nir\", \"swir1\", \"swir2\"])\n    )\n    # Liang (2001) shortwave broadband surface albedo for Landsat OLI\n    albedo = (\n        sr.select(\"blue\").multiply(0.356)\n        .add(sr.select(\"red\").multiply(0.130))\n        .add(sr.select(\"nir\").multiply(0.373))\n        .add(sr.select(\"swir1\").multiply(0.085))\n        .add(sr.select(\"swir2\").multiply(0.072))\n        .subtract(0.0018)\n        .rename(\"albedo\")\n    )\n    lst_c = img.select(\"ST_B10\").multiply(0.00341802).add(149.0).subtract(273.15).rename(\"lst_c\")\n    ndvi = sr.normalizedDifference([\"nir\", \"red\"]).rename(\"ndvi\")\n\n    valid = albedo.gt(0.02).And(albedo.lt(0.65)).And(lst_c.gt(5.0)).And(lst_c.lt(55.0))\n    return (\n        ee.Image.cat([albedo, lst_c, ndvi])\n        .updateMask(mask)\n        .updateMask(valid)\n        .copyProperties(img, [\"system:time_start\"])\n    )\n\n\ndef gee_main(\n    min_town_area_km2: float = 2.0,\n) -> tuple[str, geemap.Map]:\n    aoi = ee.Geometry.Rectangle([-71.42, 42.12, -70.88, 42.58])\n\n    nlcd_col = ee.ImageCollection(\"USGS/NLCD_RELEASES/2019_REL/NLCD\")\n    nlcd_2013 = nlcd_col.filterDate(\"2013-01-01\", \"2013-12-31\").first()\n    nlcd_2016 = nlcd_col.filterDate(\"2016-01-01\", \"2016-12-31\").first()\n    non_water = nlcd_2013.select(\"landcover\").neq(11).And(nlcd_2016.select(\"landcover\").neq(11))\n\n    lc08_all = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2013-06-01\", \"2016-08-31\")\n        .filter(ee.Filter.calendarRange(6, 8, \"month\"))\n        .filter(ee.Filter.lt(\"CLOUD_COVER\", 60))\n        .map(_prep_lc08_summer)\n    )\n\n    summer_med = lc08_all.median().updateMask(non_water)\n    albedo_med = summer_med.select(\"albedo\")\n    lst_med = summer_med.select(\"lst_c\")\n\n    alb_early = (\n        lc08_all.filterDate(\"2013-06-01\", \"2014-08-31\")\n        .select([\"albedo\", \"ndvi\"])\n        .median()\n        .updateMask(non_water)\n    )\n    alb_late = (\n        lc08_all.filterDate(\"2015-06-01\", \"2016-08-31\")\n        .select([\"albedo\", \"ndvi\"])\n        .median()\n        .updateMask(non_water)\n    )\n    delta_albedo = alb_late.select(\"albedo\").subtract(alb_early.select(\"albedo\")).rename(\"d_albedo\")\n\n    imp_2013 = nlcd_2013.select(\"impervious\").toFloat().updateMask(non_water)\n    imp_2016 = nlcd_2016.select(\"impervious\").toFloat().updateMask(non_water)\n    imp_exp_pct = imp_2016.subtract(imp_2013).max(0).rename(\"imp_exp_pct\")\n\n    hansen = ee.Image(\"UMD/hansen/global_forest_change_2025_v1_13\")\n    tc2000 = hansen.select(\"treecover2000\").toFloat()\n    lossyear = hansen.select(\"lossyear\")\n    tc_2012 = tc2000.where(lossyear.gte(1).And(lossyear.lte(12)), 0.0)\n    hansen_loss_pct = ee.Image(0.0).where(lossyear.gte(13).And(lossyear.lte(16)), tc_2012).updateMask(non_water)\n\n    fvc_early = alb_early.select(\"ndvi\").subtract(0.15).divide(0.70).clamp(0.0, 1.0).multiply(100.0)\n    fvc_late = alb_late.select(\"ndvi\").subtract(0.15).divide(0.70).clamp(0.0, 1.0).multiply(100.0)\n    subpixel_canopy_loss_pct = fvc_early.subtract(fvc_late).max(0.0).multiply(tc_2012.divide(100.0))\n    canopy_loss_pct = hansen_loss_pct.max(subpixel_canopy_loss_pct).rename(\"canopy_loss_pct\")\n\n    pix_km2 = ee.Image.pixelArea().divide(1e6)\n    area_loss_stack = ee.Image.cat([\n        pix_km2.multiply(canopy_loss_pct.divide(100.0)).rename(\"canopy_loss_km2\"),\n        pix_km2.multiply(imp_exp_pct.divide(100.0)).rename(\"imp_exp_km2\"),\n    ])\n\n    regional_stats = ee.Image.cat([albedo_med, lst_med]).reduceRegion(\n        reducer=ee.Reducer.median().combine(ee.Reducer.mean(), sharedInputs=True),\n        geometry=aoi,\n        scale=90,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n    area_totals = area_loss_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=90,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n\n    changed_albedo_drop = (\n        canopy_loss_pct.gt(5.0).Or(imp_exp_pct.gt(5.0))\n    ).And(delta_albedo.lt(-0.002))\n    neg_001_units = delta_albedo.multiply(-100.0).rename(\"neg_001_units\")\n    conv_means = (\n        ee.Image.cat([canopy_loss_pct, imp_exp_pct, neg_001_units])\n        .updateMask(changed_albedo_drop)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi,\n            scale=60,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n    )\n\n    # Single-pass town-level reduction over Metro Boston municipal ZCTAs (TIGER/2026/ZCTA5)\n    zctas = ee.FeatureCollection(\"TIGER/2026/ZCTA5\").filterBounds(aoi)\n\n    def clip_zcta(feat: ee.Feature) -> ee.Feature:\n        geom = feat.geometry().intersection(aoi, 30)\n        return feat.setGeometry(geom).set(\"clip_area_km2\", geom.area(30).divide(1e6))\n\n    towns_fc = zctas.map(clip_zcta).filter(ee.Filter.gte(\"clip_area_km2\", min_town_area_km2))\n    town_stack = ee.Image.cat([\n        albedo_med.rename(\"albedo\"),\n        lst_med.rename(\"lst_c\"),\n        imp_2016.rename(\"imp_pct\"),\n    ])\n    town_features = (\n        town_stack.reduceRegions(\n            collection=towns_fc,\n            reducer=ee.Reducer.mean(),\n            scale=120,\n        )\n        .filter(ee.Filter.notNull([\"albedo\", \"lst_c\", \"imp_pct\"]))\n        .select([\"albedo\", \"lst_c\", \"imp_pct\"], None, False)\n    )\n\n    payload = ee.Dictionary({\n        \"regional\": regional_stats,\n        \"areas\": area_totals,\n        \"conv\": conv_means,\n        \"towns\": town_features.toList(200),\n    }).getInfo()\n\n    if not payload or not payload.get(\"regional\"):\n        raise ValueError(\"Failed to compute Metropolitan Boston statistics.\")\n\n    reg = payload[\"regional\"]\n    areas = payload[\"areas\"]\n    conv = payload[\"conv\"]\n    town_list = [f[\"properties\"] for f in payload[\"towns\"] if f.get(\"properties\")]\n    if not town_list:\n        raise ValueError(\"No valid town-level ZCTA reductions returned.\")\n\n    med_albedo = float(reg[\"albedo_median\"])\n    mean_albedo = float(reg[\"albedo_mean\"])\n    med_lst = float(reg[\"lst_c_median\"])\n\n    u_units = float(conv[\"neg_001_units\"])\n    if u_units <= 0:\n        raise ValueError(\"Invalid negative albedo change denominator on disturbed pixels.\")\n    canopy_loss_per_001 = float(conv[\"canopy_loss_pct\"]) / u_units\n    imp_exp_per_001 = float(conv[\"imp_exp_pct\"]) / u_units\n\n    tot_canopy_loss_km2 = float(areas[\"canopy_loss_km2\"])\n    tot_imp_exp_km2 = float(areas[\"imp_exp_km2\"])\n\n    albs = [float(t[\"albedo\"]) for t in town_list]\n    lsts = [float(t[\"lst_c\"]) for t in town_list]\n    urb_towns = [t for t in town_list if float(t[\"imp_pct\"]) >= 50.0]\n    sub_towns = [t for t in town_list if float(t[\"imp_pct\"]) < 25.0]\n\n    t_alb_min, t_alb_max = min(albs), max(albs)\n    t_alb_range = t_alb_max - t_alb_min\n    t_lst_min, t_lst_max = min(lsts), max(lsts)\n    t_lst_range = t_lst_max - t_lst_min\n\n    urb_alb = sum(float(t[\"albedo\"]) for t in urb_towns) / len(urb_towns)\n    sub_alb = sum(float(t[\"albedo\"]) for t in sub_towns) / len(sub_towns)\n    urb_lst = sum(float(t[\"lst_c\"]) for t in urb_towns) / len(urb_towns)\n    sub_lst = sum(float(t[\"lst_c\"]) for t in sub_towns) / len(sub_towns)\n\n    # OLS slope of mid-morning LST (degC) per -0.01 albedo reduction across towns\n    xs = [-100.0 * a for a in albs]\n    mx = sum(xs) / len(xs)\n    my = sum(lsts) / len(lsts)\n    sxx = sum((x - mx) ** 2 for x in xs)\n    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, lsts))\n    town_lst_slope_per_001 = sxy / sxx if sxx > 0 else 0.0\n\n    results = [\n        (\"median_non_water_surface_albedo\", round(med_albedo, 4), \"dimensionless\"),\n        (\"mean_non_water_surface_albedo\", round(mean_albedo, 4), \"dimensionless\"),\n        (\"tree_canopy_loss_per_0_01_albedo_reduction\", round(canopy_loss_per_001, 2), \"percentage_points\"),\n        (\"impervious_expansion_per_0_01_albedo_reduction\", round(imp_exp_per_001, 2), \"percentage_points\"),\n        (\"total_tree_canopy_loss_area_2013_2016\", round(tot_canopy_loss_km2, 2), \"km^2\"),\n        (\"total_impervious_expansion_area_2013_2016\", round(tot_imp_exp_km2, 2), \"km^2\"),\n        (\"analyzed_metro_boston_town_zones\", len(town_list), \"count\"),\n        (\"min_town_mean_summer_albedo\", round(t_alb_min, 4), \"dimensionless\"),\n        (\"max_town_mean_summer_albedo\", round(t_alb_max, 4), \"dimensionless\"),\n        (\"inter_town_summer_albedo_range\", round(t_alb_range, 4), \"dimensionless\"),\n        (\"urban_core_towns_mean_albedo\", round(urb_alb, 4), \"dimensionless\"),\n        (\"suburban_forested_towns_mean_albedo\", round(sub_alb, 4), \"dimensionless\"),\n        (\"urban_minus_suburban_town_albedo_diff\", round(urb_alb - sub_alb, 4), \"dimensionless\"),\n        (\"median_mid_morning_lst\", round(med_lst, 2), \"degC\"),\n        (\"min_town_mean_mid_morning_lst\", round(t_lst_min, 2), \"degC\"),\n        (\"max_town_mean_mid_morning_lst\", round(t_lst_max, 2), \"degC\"),\n        (\"inter_town_mid_morning_lst_range\", round(t_lst_range, 2), \"degC\"),\n        (\"urban_core_towns_mean_mid_morning_lst\", round(urb_lst, 2), \"degC\"),\n        (\"suburban_forested_towns_mean_mid_morning_lst\", round(sub_lst, 2), \"degC\"),\n        (\"urban_minus_suburban_town_mid_morning_lst_diff\", round(urb_lst - sub_lst, 2), \"degC\"),\n        (\"inter_town_lst_change_per_0_01_albedo_reduction\", round(town_lst_slope_per_001, 2), \"degC\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[42.35, -71.10], zoom=10)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4546/q4546.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Define Metropolitan Boston study region and load municipal ZCTA boundaries (TIGER/2026/ZCTA5)\"]\n  D1[\"Load Landsat 8 Collection 2 Surface Reflectance and Surface Temperature for summers 2013-2016 (LANDSAT/LC08/C02/T1_L2)\"]\n  D2[\"Load NLCD 2013 and 2016 land cover and fractional imperviousness (USGS/NLCD_RELEASES/2019_REL/NLCD)\"]\n  D3[\"Load Hansen Global Forest Change tree cover and 2013-2016 annual canopy loss (UMD/hansen/global_forest_change_2025_v1_13)\"]\n  P1[\"Mask clouds, cloud shadows, cirrus, snow, and open water and compute broadband shortwave albedo and mid-morning LST in Celsius\"]\n  P2[\"Compute 2013-2016 summer albedo change, fractional impervious expansion, and tree canopy cover loss across 30 m land pixels\"]\n  R1[\"Calculate median non-water summer surface albedo across Metropolitan Boston\"]\n  R2[\"Quantify tree canopy loss and impervious expansion accompanying each -0.01 surface albedo reduction\"]\n  R3[\"Aggregate summer surface albedo and mid-morning land surface temperature across towns to quantify inter-town contrasts\"]\n\n  A1 --> P1\n  D1 --> P1\n  D2 --> P1\n  P1 --> R1\n  D2 --> P2\n  D3 --> P2\n  P1 --> P2\n  P2 --> R2\n  A1 --> R3\n  P1 --> R3\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "TIGER/2026/ZCTA5",
+    "LANDSAT/LC08/C02/T1_L2",
+    "USGS/NLCD_RELEASES/2019_REL/NLCD",
+    "UMD/hansen/global_forest_change_2025_v1_13"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>median_non_water_surface_albedo</VARIABLE_NAME>\n  <VALUE>0.1543</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_non_water_surface_albedo</VARIABLE_NAME>\n  <VALUE>0.1548</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tree_canopy_loss_per_0_01_albedo_reduction</VARIABLE_NAME>\n  <VALUE>11.53</VALUE>\n  <UNITS>percentage_points</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_expansion_per_0_01_albedo_reduction</VARIABLE_NAME>\n  <VALUE>2.33</VALUE>\n  <UNITS>percentage_points</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_tree_canopy_loss_area_2013_2016</VARIABLE_NAME>\n  <VALUE>24.24</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_impervious_expansion_area_2013_2016</VARIABLE_NAME>\n  <VALUE>2.62</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>analyzed_metro_boston_town_zones</VARIABLE_NAME>\n  <VALUE>125</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>min_town_mean_summer_albedo</VARIABLE_NAME>\n  <VALUE>0.1203</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_town_mean_summer_albedo</VARIABLE_NAME>\n  <VALUE>0.165</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inter_town_summer_albedo_range</VARIABLE_NAME>\n  <VALUE>0.0447</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urban_core_towns_mean_albedo</VARIABLE_NAME>\n  <VALUE>0.1421</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>suburban_forested_towns_mean_albedo</VARIABLE_NAME>\n  <VALUE>0.1604</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urban_minus_suburban_town_albedo_diff</VARIABLE_NAME>\n  <VALUE>-0.0183</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>median_mid_morning_lst</VARIABLE_NAME>\n  <VALUE>30.87</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>min_town_mean_mid_morning_lst</VARIABLE_NAME>\n  <VALUE>27.08</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_town_mean_mid_morning_lst</VARIABLE_NAME>\n  <VALUE>40.89</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inter_town_mid_morning_lst_range</VARIABLE_NAME>\n  <VALUE>13.81</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urban_core_towns_mean_mid_morning_lst</VARIABLE_NAME>\n  <VALUE>36.88</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>suburban_forested_towns_mean_mid_morning_lst</VARIABLE_NAME>\n  <VALUE>29.04</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urban_minus_suburban_town_mid_morning_lst_diff</VARIABLE_NAME>\n  <VALUE>7.84</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inter_town_lst_change_per_0_01_albedo_reduction</VARIABLE_NAME>\n  <VALUE>3.12</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "median_non_water_surface_albedo",
+      "value": 0.1543,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "mean_non_water_surface_albedo",
+      "value": 0.1548,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "tree_canopy_loss_per_0_01_albedo_reduction",
+      "value": 11.53,
+      "units": "percentage_points"
+    },
+    {
+      "variable_name": "impervious_expansion_per_0_01_albedo_reduction",
+      "value": 2.33,
+      "units": "percentage_points"
+    },
+    {
+      "variable_name": "total_tree_canopy_loss_area_2013_2016",
+      "value": 24.24,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_impervious_expansion_area_2013_2016",
+      "value": 2.62,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "analyzed_metro_boston_town_zones",
+      "value": 125.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "min_town_mean_summer_albedo",
+      "value": 0.1203,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "max_town_mean_summer_albedo",
+      "value": 0.165,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "inter_town_summer_albedo_range",
+      "value": 0.0447,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "urban_core_towns_mean_albedo",
+      "value": 0.1421,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "suburban_forested_towns_mean_albedo",
+      "value": 0.1604,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "urban_minus_suburban_town_albedo_diff",
+      "value": -0.0183,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "median_mid_morning_lst",
+      "value": 30.87,
+      "units": "degC"
+    },
+    {
+      "variable_name": "min_town_mean_mid_morning_lst",
+      "value": 27.08,
+      "units": "degC"
+    },
+    {
+      "variable_name": "max_town_mean_mid_morning_lst",
+      "value": 40.89,
+      "units": "degC"
+    },
+    {
+      "variable_name": "inter_town_mid_morning_lst_range",
+      "value": 13.81,
+      "units": "degC"
+    },
+    {
+      "variable_name": "urban_core_towns_mean_mid_morning_lst",
+      "value": 36.88,
+      "units": "degC"
+    },
+    {
+      "variable_name": "suburban_forested_towns_mean_mid_morning_lst",
+      "value": 29.04,
+      "units": "degC"
+    },
+    {
+      "variable_name": "urban_minus_suburban_town_mid_morning_lst_diff",
+      "value": 7.84,
+      "units": "degC"
+    },
+    {
+      "variable_name": "inter_town_lst_change_per_0_01_albedo_reduction",
+      "value": 3.12,
+      "units": "degC"
+    }
+  ],
+  "latency_s": 57.65,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 45.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 5.2,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 57.65,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded LANDSAT/LC08/C02/T1_L2, USGS/NLCD_RELEASES/2019_REL/NLCD (2013 and 2016 epochs), UMD/hansen/global_forest_change_2025_v1_13 (lossyear 13-16 and treecover2000), and TIGER/2026/ZCTA5 via STAC metadata. Masked clouds, shadows, cirrus, snow, radiometric saturation, and NLCD open water (class 11) across JJA summers 2013-2016 over Metropolitan Boston. Computed shortwave broadband albedo via Liang (2001) OLI weights and mid-morning (~10:25 EST) LST from ST_B10 in Celsius. Streamlined town reductions into a single-pass reduceRegions query and preserved system:time_start across mapped images to resolve initial GEE Restricted Mode concurrency and date-filtering errors.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4546.py"
+    }
+  ]
+}

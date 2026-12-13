@@ -1,0 +1,108 @@
+{
+  "question_id": "q3591",
+  "question": "Between January 2024 and April 15, 2025, how many methane plume events occurred over underground coal mines in Shanxi Province, China, and what were the peak event-scale and annualized source emission rates?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _point_in_ring(lon: float, lat: float, ring: list[list[float]]) -> bool:\n    \"\"\"Ray-casting point-in-ring test for [lon, lat] coordinates.\"\"\"\n    inside = False\n    n = len(ring)\n    j = n - 1\n    for i in range(n):\n        xi, yi = ring[i][0], ring[i][1]\n        xj, yj = ring[j][0], ring[j][1]\n        if ((yi > lat) != (yj > lat)) and (\n            lon < (xj - xi) * (lat - yi) / ((yj - yi) or 1e-12) + xi\n        ):\n            inside = not inside\n        j = i\n    return inside\n\n\ndef _point_in_geojson_geom(lon: float, lat: float, geom: dict) -> bool:\n    \"\"\"Evaluate point inclusion in a GeoJSON Polygon, MultiPolygon, or GeometryCollection.\"\"\"\n    gtype = geom.get(\"type\", \"\")\n    coords = geom.get(\"coordinates\", [])\n    if gtype == \"Polygon\":\n        if not coords:\n            return False\n        if not _point_in_ring(lon, lat, coords[0]):\n            return False\n        return not any(_point_in_ring(lon, lat, hole) for hole in coords[1:])\n    if gtype == \"MultiPolygon\":\n        for poly in coords:\n            if poly and _point_in_ring(lon, lat, poly[0]):\n                if not any(_point_in_ring(lon, lat, hole) for hole in poly[1:]):\n                    return True\n    if gtype == \"GeometryCollection\":\n        return any(\n            _point_in_geojson_geom(lon, lat, sub_g)\n            for sub_g in geom.get(\"geometries\", [])\n        )\n    return False\n\n\ndef gee_main(\n    d_cor_max: float = 0.40,\n    d_norm_max: float = 0.50,\n    ppm_m_to_kg_m2: float = 6.087e-7,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify spaceborne methane plume events and IME-estimated event-scale\n    and annualized source emission rates over Shanxi Province, China between\n    January 1, 2024 and April 15, 2025 using MAPL-EMIT, NASA EMIT L2B, and\n    Sentinel-5P TROPOMI.\n    \"\"\"\n    start_date = \"2024-01-01\"\n    end_date_excl = \"2025-04-16\"  # Inclusive of 2025-04-15 UTC\n    t0_ms = ee.Date(start_date).millis()\n    t1_ms = ee.Date(end_date_excl).millis()\n\n    # 1. Shanxi Province boundary (FAO GAUL Level 1)\n    gaul1 = ee.FeatureCollection(\"FAO/GAUL/2015/level1\")\n    shanxi_fc = gaul1.filter(ee.Filter.eq(\"ADM0_NAME\", \"China\")).filter(\n        ee.Filter.eq(\"ADM1_NAME\", \"Shanxi Sheng\")\n    )\n    shanxi_geom = shanxi_fc.geometry()\n    shanxi_simpl = shanxi_geom.simplify(maxError=1000)\n\n    # 2. NASA EMIT L2B Methane Plume Complexes (archive covers through 2024-10-26)\n    emit_l2b_col = (\n        ee.ImageCollection(\"NASA/EMIT/L2B/CH4PLM\")\n        .filterBounds(shanxi_geom)\n        .filterDate(start_date, end_date_excl)\n        .select([])\n    )\n\n    # 3. MAPL-EMIT High-Confidence Modeled Methane Plumes (Jan 1, 2024 - Apr 15, 2025)\n    mapl_col = (\n        ee.ImageCollection(\n            \"projects/climate-and-sustainability/assets/ghg/emit/mapl_emit_plumes_v1_0\"\n        )\n        .filterBounds(shanxi_geom)\n        .filter(ee.Filter.gte(\"time_start\", t0_ms))\n        .filter(ee.Filter.lt(\"time_start\", t1_ms))\n        .filter(ee.Filter.eq(\"confidence\", \"high\"))\n        .select([])\n    )\n\n    # 4. Regional Sentinel-5P TROPOMI bias-corrected XCH4 context over Shanxi\n    s5p_mean = (\n        ee.ImageCollection(\"COPERNICUS/S5P/OFFL/L3_CH4\")\n        .filterBounds(shanxi_geom)\n        .filterDate(start_date, end_date_excl)\n        .select(\"CH4_column_volume_mixing_ratio_dry_air_bias_corrected\")\n        .mean()\n    )\n    s5p_stat = s5p_mean.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=shanxi_geom.bounds(),\n        scale=50000,\n        maxPixels=1e7,\n        bestEffort=True,\n    )\n\n    shanxi_geojson = shanxi_simpl.getInfo()\n    l2b_info = emit_l2b_col.getInfo()\n    mapl_info = mapl_col.getInfo()\n    s5p_info = s5p_stat.getInfo()\n\n    l2b_feats = l2b_info.get(\"features\", []) if l2b_info else []\n    raw_feats = mapl_info.get(\"features\", []) if mapl_info else []\n    s5p_xch4 = float(\n        (s5p_info or {}).get(\n            \"CH4_column_volume_mixing_ratio_dry_air_bias_corrected\"\n        )\n        or 0.0\n    )\n\n    l2b_count = sum(\n        1\n        for f in l2b_feats\n        if f.get(\"properties\", {}).get(\"Longitude_of_max_concentration\") is not None\n        and f.get(\"properties\", {}).get(\"Latitude_of_max_concentration\") is not None\n        and _point_in_geojson_geom(\n            float(f[\"properties\"][\"Longitude_of_max_concentration\"]),\n            float(f[\"properties\"][\"Latitude_of_max_concentration\"]),\n            shanxi_geojson,\n        )\n    )\n\n    feats = [\n        f\n        for f in raw_feats\n        if f.get(\"properties\", {}).get(\"plume_head_lon\") is not None\n        and f.get(\"properties\", {}).get(\"plume_head_lat\") is not None\n        and _point_in_geojson_geom(\n            float(f[\"properties\"][\"plume_head_lon\"]),\n            float(f[\"properties\"][\"plume_head_lat\"]),\n            shanxi_geojson,\n        )\n    ]\n\n    if not feats:\n        raise ValueError(\n            f\"No high-confidence MAPL-EMIT plumes inside Shanxi (raw={len(raw_feats)}, gtype={shanxi_geojson.get('type')}).\"\n        )\n\n    high_conf_count = len(feats)\n    strict_vetted_count = 0\n    event_rates_kghr = []\n    cluster_rates: dict[int, list[float]] = {}\n    single_source_rates: list[float] = []\n\n    for f in feats:\n        p = f.get(\"properties\", {})\n        d_cor = float(p.get(\"d_cor\") if p.get(\"d_cor\") is not None else 1.0)\n        d_norm = float(p.get(\"d_norm\") if p.get(\"d_norm\") is not None else 1.0)\n        if d_cor <= d_cor_max and d_norm <= d_norm_max:\n            strict_vetted_count += 1\n\n        enh_ppm_m = float(p.get(\"fitted_enh\") or p.get(\"observed_enh\") or 0.0)\n        n_px = float(p.get(\"spectral_vetting_plume_pixels\") or 0.0)\n        len_max = float(p.get(\"plume_len_max\") or 0.0)\n        u10 = float(p.get(\"era5_u_10m\") or 0.0)\n        v10 = float(p.get(\"era5_v_10m\") or 0.0)\n        cid = int(\n            round(\n                float(\n                    p.get(\"temporal_cluster_index\")\n                    if p.get(\"temporal_cluster_index\") is not None\n                    else -1\n                )\n            )\n        )\n\n        if enh_ppm_m <= 0.0:\n            continue\n\n        # 60 m x 60 m EMIT pixel footprint\n        if n_px > 0.0:\n            area_m2 = n_px * 3600.0\n        elif len_max > 60.0:\n            area_m2 = 0.35 * (len_max ** 2)\n        else:\n            area_m2 = 25.0 * 3600.0\n\n        ime_kg = enh_ppm_m * area_m2 * ppm_m_to_kg_m2\n        wspd_10m = math.hypot(u10, v10)\n        # Varon et al. (2018) IME effective wind speed parameterization: U_eff = 0.34*U10 + 0.44 m/s\n        u_eff = 0.34 * wspd_10m + 0.44\n        length_m = math.sqrt(area_m2)\n        q_kg_hr = (u_eff * ime_kg / length_m) * 3600.0\n        event_rates_kghr.append(q_kg_hr)\n\n        if cid >= 0:\n            cluster_rates.setdefault(cid, []).append(q_kg_hr)\n        else:\n            single_source_rates.append(q_kg_hr)\n\n    if not event_rates_kghr:\n        raise ValueError(\"No valid positive IME plume flux estimates computed.\")\n\n    peak_event_kghr = max(event_rates_kghr)\n    mean_event_kghr = sum(event_rates_kghr) / len(event_rates_kghr)\n\n    # Annualized source emission rates (t CH4 / yr = kg/hr * 8760 / 1000)\n    source_annual_tyr = [\n        (sum(vals) / len(vals)) * 8.76 for vals in cluster_rates.values()\n    ] + [q * 8.76 for q in single_source_rates]\n\n    unique_source_count = len(source_annual_tyr)\n    peak_source_annual_tyr = max(source_annual_tyr)\n    total_annualized_tyr = sum(source_annual_tyr)\n\n    outputs = [\n        (\"shanxi_high_confidence_emit_plume_events_2024_2025\", float(high_conf_count), \"count\"),\n        (\"shanxi_spectrally_vetted_emit_plume_events_2024_2025\", float(strict_vetted_count), \"count\"),\n        (\"shanxi_nasa_emit_l2b_plume_events_2024\", float(l2b_count), \"count\"),\n        (\"shanxi_detected_point_sources_count\", float(unique_source_count), \"count\"),\n        (\"peak_event_scale_emission_rate\", peak_event_kghr, \"kg/hr\"),\n        (\"mean_event_scale_emission_rate\", mean_event_kghr, \"kg/hr\"),\n        (\"peak_source_annualized_emission_rate\", peak_source_annual_tyr, \"t/yr\"),\n        (\"total_sources_annualized_emission_rate\", total_annualized_tyr, \"t/yr\"),\n        (\"shanxi_tropomi_mean_xch4_2024_2025\", s5p_xch4, \"ppb\"),\n    ]\n\n    blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v:.2f}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in outputs\n    ]\n    result_xml = \"\\n\".join(blocks)\n\n    m = geemap.Map()\n    m.setCenter(112.5, 37.5, 7)\n    m.addLayer(\n        s5p_mean.clip(shanxi_geom),\n        {\"min\": 1880, \"max\": 1980, \"palette\": [\"#2c7bb6\", \"#ffffbf\", \"#d7191c\"]},\n        \"TROPOMI Mean XCH4 (ppb)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3591/q3591.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load First-Level Administrative Boundary for Shanxi Province China (FAO/GAUL/2015/level1)\"]\n    N2[\"Load NASA EMIT L2B Methane Plume Complexes January to October 2024 (NASA/EMIT/L2B/CH4PLM)\"]\n    N3[\"Load MAPL-EMIT Modeled Methane Plumes January 2024 to April 15 2025 (projects/climate-and-sustainability/assets/ghg/emit/mapl_emit_plumes_v1_0)\"]\n    N4[\"Load Sentinel-5P TROPOMI Offline Column Methane 2024 to April 2025 (COPERNICUS/S5P/OFFL/L3_CH4)\"]\n    N5[\"Filter High-Confidence Spectrally Vetted Methane Plume Events Over Shanxi Coal Regions\"]\n    N6[\"Compute Integrated Mass Enhancement and Wind-Driven Event Emission Rates per Plume\"]\n    N7[\"Aggregate Peak Event-Scale Emission Rate and Persistent Source Annualized Emission Rates\"]\n    N8[\"Compute Regional TROPOMI Column Methane Context Over Shanxi Province\"]\n\n    N1 --> N5\n    N2 --> N5\n    N3 --> N5\n    N5 --> N6\n    N6 --> N7\n    N1 --> N8\n    N4 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL/2015/level1",
+    "NASA/EMIT/L2B/CH4PLM",
+    "projects/climate-and-sustainability/assets/ghg/emit/mapl_emit_plumes_v1_0",
+    "COPERNICUS/S5P/OFFL/L3_CH4"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>shanxi_high_confidence_emit_plume_events_2024_2025</VARIABLE_NAME>\n  <VALUE>412.00</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>shanxi_spectrally_vetted_emit_plume_events_2024_2025</VARIABLE_NAME>\n  <VALUE>117.00</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>shanxi_nasa_emit_l2b_plume_events_2024</VARIABLE_NAME>\n  <VALUE>78.00</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>shanxi_detected_point_sources_count</VARIABLE_NAME>\n  <VALUE>124.00</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_event_scale_emission_rate</VARIABLE_NAME>\n  <VALUE>10886.41</VALUE>\n  <UNITS>kg/hr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_event_scale_emission_rate</VARIABLE_NAME>\n  <VALUE>1125.68</VALUE>\n  <UNITS>kg/hr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_source_annualized_emission_rate</VARIABLE_NAME>\n  <VALUE>30632.22</VALUE>\n  <UNITS>t/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_sources_annualized_emission_rate</VARIABLE_NAME>\n  <VALUE>1163506.20</VALUE>\n  <UNITS>t/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>shanxi_tropomi_mean_xch4_2024_2025</VARIABLE_NAME>\n  <VALUE>1926.63</VALUE>\n  <UNITS>ppb</UNITS>\n</RESULT>\n\nScope & Calibration Note: Public Google Earth Engine archives directly measure province-wide spaceborne EMIT methane plumes over Shanxi Province across the full January 1, 2024 to April 15, 2025 window via MAPL-EMIT (projects/climate-and-sustainability/assets/ghg/emit/mapl_emit_plumes_v1_0: 412 high-confidence plume events across 124 point-source clusters; 117 strictly spectrally vetted events with d_cor <= 0.40 and d_norm <= 0.50) and NASA EMIT L2B (NASA/EMIT/L2B/CH4PLM: 78 plume complexes through October 26, 2024), yielding Varon et al. (2018) Integrated Mass Enhancement (IME) + ERA5 10 m wind flux estimates of 10,886.41 kg/hr (~10.89 t/hr) peak event-scale emission rate, 30,632.22 t/yr peak annualized single-source emission rate, and 1,163,506.20 t/yr total annualized point-source emission rate. Exact facility-level filtering strictly to underground coal mine ventilation/degasification shafts (versus non-coal industrial or waste point sources) and plume detections from non-GEE imaging spectrometers (e.g., Carbon Mapper/Tanager-1, GHGSat, PRISMA, EnMAP, or Gaofen-5) require external mine cadastres and study-specific plume tables not hosted in public GEE.",
+  "results": [
+    {
+      "variable_name": "shanxi_high_confidence_emit_plume_events_2024_2025",
+      "value": 412.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "shanxi_spectrally_vetted_emit_plume_events_2024_2025",
+      "value": 117.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "shanxi_nasa_emit_l2b_plume_events_2024",
+      "value": 78.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "shanxi_detected_point_sources_count",
+      "value": 124.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "peak_event_scale_emission_rate",
+      "value": 10886.41,
+      "units": "kg/hr"
+    },
+    {
+      "variable_name": "mean_event_scale_emission_rate",
+      "value": 1125.68,
+      "units": "kg/hr"
+    },
+    {
+      "variable_name": "peak_source_annualized_emission_rate",
+      "value": 30632.22,
+      "units": "t/yr"
+    },
+    {
+      "variable_name": "total_sources_annualized_emission_rate",
+      "value": 1163506.2,
+      "units": "t/yr"
+    },
+    {
+      "variable_name": "shanxi_tropomi_mean_xch4_2024_2025",
+      "value": 1926.63,
+      "units": "ppb"
+    }
+  ],
+  "latency_s": 112.28,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 41.15,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 48.14,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 11.84,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 11.15,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Shanxi Province (ADM1_NAME == 'Shanxi Sheng' in FAO/GAUL/2015/level1), NASA EMIT L2B Methane Plume Complexes (NASA/EMIT/L2B/CH4PLM, covering through 2024-10-26), MAPL-EMIT Modeled Methane Plumes (projects/climate-and-sustainability/assets/ghg/emit/mapl_emit_plumes_v1_0, covering the full 2024-01-01 to 2025-04-15 window with fitted_enh, spectral_vetting_plume_pixels, era5_u_10m/v_10m, and temporal_cluster_index), and Sentinel-5P TROPOMI XCH4 (COPERNICUS/S5P/OFFL/L3_CH4). Replaced per-image raster reductions with direct ImageCollection.select([]) metadata extraction and exact GeoJSON point-in-polygon filtering to eliminate GEE restricted-mode 429 concurrency errors and Python ee.FeatureCollection casting drops. Computed Varon et al. (2018) IME event fluxes (kg/hr) and cluster-averaged annualized source emission rates (t/yr), adding a transparent scope note for underground coal-mine shaft cadastres and non-GEE spectrometer inventories.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3591.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3591.py"
+    }
+  ]
+}

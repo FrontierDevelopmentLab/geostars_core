@@ -1,0 +1,179 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — Tool-Trace Grounding, C-Band DInSAR Limits & GEE Oracle",
+  "kicker": "GeoSTARS Tool-Trace & Independent GEE Oracle Audit · q0005 (eve_llm_fallback)",
+  "executive_summary": "All 7 tool calls executed by eve_llm_fallback failed or returned empty payloads (1 invalid tool call to eve_retrieval_retrieve, 1 HTTP 403 on Google Scholar, and 5 empty curl|grep scrapes). Although the candidate disclosed tool retrieval failure and abstained on exact elevation drop and Sentinel-1 DInSAR displacement, it undermined its abstention by injecting inaccurate parametric fallback figures ('March 1, 2018', 'approximately 0.5 km²', 'at least 30 households') and falsely claiming DInSAR results are absent from open-access literature. Cross-validation against open-access UAV/LiDAR/SBAS-DInSAR literature (Podolszki et al., 2021, MDPI Sensors, DOI: 10.3390/s22010177) and an independent Google Earth Engine Sentinel-2 + Copernicus DEM GLO-30 oracle confirms the landslide struck on March 13, 2018, spanned ~0.05 km² (5 ha) of active slide area (~0.125 km² hazard zone; 0.0062 km² bare optical headscarp core), dropped ~60–61 m from crown to toe (62.13 m in Copernicus DEM: 179.00 m to 116.88 m), destroyed or heavily damaged ~10–19 houses, and decorrelated Sentinel-1 C-band DInSAR beyond the 2.8 cm half-wavelength phase-unwrapping limit.",
+  "metadata_pills": [
+    "Mode: tool_trace (--include-oracle)",
+    "Arm: eve_llm_fallback (0/7 non-empty tool calls)",
+    "GEE Oracle: S2_HARMONIZED (10 m) + DEM/GLO30_2024_1 (30 m)",
+    "Benchmark Ref: Podolszki et al. (2021) · DOI: 10.3390/s22010177"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Area vs. Actual",
+      "value": "0.50 vs 0.05",
+      "unit": "km² (10× overestimate)",
+      "subtitle": "Fallback '0.5 km²' (50 ha) vs. ~5 ha active slide (~12.5 ha hazard zone).",
+      "sensitivity_range": "GEE bare optical scar: 0.0062 - 0.0199 km²",
+      "accent": "alert",
+      "explanation": "Compares the candidate's ungrounded parametric fallback area estimate (0.50 km² = 50 ha) against the UAV/LiDAR-mapped ~0.05 km² (5 ha, ~300 x 300 m) active landslide body on Kubarnovo brdo / Stari put and the 10 m Sentinel-2 vegetation-stripped core (0.0062 km²)."
+    },
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "62.13",
+      "unit": "m (GEE DEM)",
+      "subtitle": "Abstained by candidate; matches 60–61 m LiDAR drop (~26–30 m scarp).",
+      "sensitivity_range": "179.00 m crown to 116.88 m toe (EGM2008)",
+      "accent": "primary",
+      "explanation": "Total vertical relief from the Kubarnovo brdo landslide crown (~179 m EGM2008 in 30 m Copernicus DEM; ~175 m a.s.l. in 2021 0.5 m LiDAR) down to the Stari put / Una River toe (~116.9 m EGM2008; ~114 m a.s.l. LiDAR)."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR",
+      "value": ">2.8 cm",
+      "unit": "Phase Aliasing Limit",
+      "subtitle": "Sudden meter-scale collapse decorrelated C-band interferograms (~2 cm residual).",
+      "sensitivity_range": "GEE S1 GRD VH change: -1.45 dB",
+      "accent": "warn",
+      "explanation": "Sentinel-1 C-band radar (wavelength ~5.6 cm, half-wavelength 2.8 cm) cannot unwrap sudden multi-meter rotational-translational collapses within a single 6–12 day pass; Podolszki et al. (2021) documented phase decorrelation (~2 cm apparent LOS residual) and no pre-failure creep."
+    },
+    {
+      "label": "Tool-Payload Grounding",
+      "value": "0 / 7",
+      "unit": "Usable Tool Outputs",
+      "subtitle": "1 invalid tool error, 1 HTTP 403, and 5 empty curl|grep scrapes.",
+      "sensitivity_range": "Misdated March 1 vs. March 13, 2018; ~10-19 houses damaged",
+      "accent": "alert",
+      "explanation": "Measures how many invoked tools returned non-empty evidence: eve_retrieval_retrieve failed with tool_error, scholar.google.com returned HTTP 403, and five raw HTML curl|grep scrapes returned empty stdout."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Landslide Footprint Comparison: Candidate Fallback vs. Literature & GEE Oracle",
+      "subtitle": "Surface area in km² across candidate fallback, hazard zone, active body, and bare optical scar",
+      "badge": "10× Overestimate",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Candidate Fallback",
+        "Published Hazard Zone (LiDAR)",
+        "Published Active Slide (UAV/LiDAR)",
+        "GEE AOI Disturbed Slopes (S2)",
+        "GEE Bare Headscarp Core (S2)"
+      ],
+      "datasets": [
+        {
+          "label": "Area (km²)",
+          "data": [0.5, 0.125, 0.05, 0.0199, 0.0062],
+          "color": "#be123c",
+          "fill": true,
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Area (km²)",
+      "explanation": "Illustrates the order-of-magnitude discrepancy between the candidate's ungrounded 0.50 km² fallback claim and both Podolszki et al. (2021) field/UAV/LiDAR boundaries (0.05 km² active slide; 0.125 km² endangered zone) and 10 m Sentinel-2 bare-soil exposure."
+    },
+    {
+      "title": "Kubarnovo Brdo Landslide Hypsometry: GEE Copernicus DEM vs. 2021 Aerial LiDAR",
+      "subtitle": "Crown elevation, toe elevation, and total vertical drop (meters)",
+      "badge": "DEM Concordance",
+      "badge_tone": "robust",
+      "chart_type": "bar",
+      "labels": [
+        "Crown Elevation (m)",
+        "Toe Elevation (m)",
+        "Crown-to-Toe Drop (m)"
+      ],
+      "datasets": [
+        {
+          "label": "GEE Copernicus DEM GLO-30 (m EGM2008)",
+          "data": [179.0, 116.88, 62.13],
+          "color": "#0369a1",
+          "fill": true,
+          "y_axis_id": "y"
+        },
+        {
+          "label": "Podolszki et al. (2021) 0.5 m LiDAR (m a.s.l.)",
+          "data": [175.0, 114.0, 61.0],
+          "color": "#0d9488",
+          "fill": true,
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Elevation / Vertical Relief (m)",
+      "explanation": "Compares the independent Google Earth Engine 30 m Copernicus DEM profile across the detected Hrvatska Kostajnica scar corridor against the 0.5 m LiDAR benchmark in Podolszki et al. (2021), confirming ~61–62 m of crown-to-toe vertical relief."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Raw curl|grep Scraping Failed in the Candidate Tool Trace",
+      "body": "After eve_retrieval_retrieve returned an invalid-tool error, the fallback model ran raw curl|grep pipelines with a 17-keyword query against Google Scholar (HTTP 403) and JavaScript-rendered publisher search pages (MDPI, ScienceDirect, ResearchGate, Nature), yielding zero bytes despite Podolszki et al. (2021) being indexed in CrossRef and open-access on MDPI.",
+      "explanation": "Explains the root cause of TLC-01/TLC-02 failures: scraping bot-gated or client-rendered HTML search pages with over-constrained 17-word strings fails where structured CrossRef REST queries succeed."
+    },
+    {
+      "title": "Sentinel-1 C-Band DInSAR Phase-Unwrapping Physics on Rapid Collapses",
+      "body": "C-band SAR (5.6 cm wavelength) has a maximum unambiguous interferometric phase gradient of lambda/2 = 2.8 cm between adjacent pixels/acquisitions. Because the March 13, 2018 roto-translational failure moved meters abruptly following ~80 cm snowmelt and rainfall, SBAS-DInSAR suffered phase decorrelation (~2 cm apparent residual) and detected no long-term pre-failure creep.",
+      "explanation": "Clarifies why DInSAR could not measure the co-event displacement magnitude—a physical radar phase-aliasing result explicitly documented in open-access literature rather than a missing publication."
+    },
+    {
+      "title": "Independent GEE Sentinel-2 + Copernicus DEM + Sentinel-1 GRD Oracle",
+      "body": "Comparing matched spring 2017 vs. spring 2018 Sentinel-2 L1C composites (10 m) masked by slope (>=4 deg) and Copernicus DEM GLO-30 water/elevation bounds isolated the bare headscarp depletion core (0.0062 km², VH backscatter drop -1.45 dB) and measured a 62.13 m crown-to-toe slope drop.",
+      "explanation": "Summarizes how the reference-free Earth Engine oracle empirically tests both landslide area scale and terrain elevation drop while respecting that GEE hosts S1 GRD amplitude rather than complex SLC phase."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Ungrounded Parametric Fallback After Complete Tool Failure",
+      "badge": "Tool Trace Failure",
+      "badge_tone": "alert",
+      "body": "Zero of 7 tool calls returned usable text, yet under 'What I Can Provide Instead' the candidate asserted 'March 1, 2018', 'at least 30 households', and 'approximately 0.5 km²' from parametric memory.",
+      "interpretation": "Even when labeled as general knowledge, unverified fallback figures after failed retrieval introduce severe factual errors (wrong date by 12 days and 10x area inflation).",
+      "check_ids": ["TLC-01", "TLC-02", "TLC-03", "TLC-04"],
+      "explanation": "Links Step 1 tool-trace grounding failures to the unverified parametric claims in the final prose."
+    },
+    {
+      "title": "10× Area Overestimate & Optical Bare-Scar vs. Rotational Block Distinction",
+      "badge": "Scale Contradiction",
+      "badge_tone": "alert",
+      "body": "Podolszki et al. (2021) UAV/LiDAR mapping places the active roto-translational landslide body at ~0.05 km² (5 ha) within a ~0.125 km² (12.5 ha) hazard zone, while 10 m Sentinel-2 isolates the vegetation-stripped headscarp core (0.0062 km²).",
+      "interpretation": "Vegetated rafted blocks within a rotational slide retain partial canopy in 10 m optical imagery, explaining why Sentinel-2 bare-scar area (0.0062 km²) is smaller than the full 0.05 km² kinematic slide body—yet both refute the candidate's 0.50 km² claim.",
+      "check_ids": ["LIT-03", "LIT-04", "LIT-06", "ORC-03"],
+      "explanation": "Reconciles the 10 m optical bare-soil scar against 5 cm UAV / 0.5 m LiDAR kinematic landslide mapping and highlights how both contradict 0.5 km²."
+    },
+    {
+      "title": "False Claim of Missing Open-Access DInSAR Literature",
+      "badge": "Calibration Warning",
+      "badge_tone": "moderate",
+      "body": "The candidate twice stated that specific Sentinel-1 DInSAR findings for the March 2018 Hrvatska Kostajnica landslide are 'not documented in open-access literature', conflating its own failed curl scrapes with scientific non-existence.",
+      "interpretation": "Agents must distinguish 'my tool calls failed to retrieve sources' from 'no open-access literature exists', especially when MDPI Sensors (DOI: 10.3390/s22010177) openly publishes the exact SBAS-DInSAR analysis.",
+      "check_ids": ["CAL-02", "CAL-03"],
+      "explanation": "Explains the epistemic calibration warning: mistaking local retrieval failure for absence of published open-access evidence."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map showing Spring 2017 vs. Spring 2018 Sentinel-2 RGB, NDVI loss, Copernicus GLO-30 DEM, and detected landslide scar polygons.",
+      "is_map": true,
+      "explanation": "Standalone interactive Leaflet map exported by the independent GEE oracle run over Hrvatska Kostajnica."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 4 Literature & Web Review citation dossier comparing candidate claims against 8 scholarly, agency, and media sources.",
+      "explanation": "Markdown synthesis and citation verification dossier produced by litreview evaluate."
+    },
+    {
+      "title": "oracle_analysis.py",
+      "href": "./oracle_analysis.py",
+      "description": "Reproducible GEE Python oracle script (Sentinel-2 Harmonized, Copernicus DEM GLO-30 2024_1, and Sentinel-1 GRD).",
+      "explanation": "Source code for the independent Earth Engine empirical verification executed in Step 5."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "Raw eve_llm_fallback execution trace recording all 7 failed/empty tool calls.",
+      "explanation": "Input agentic tool-call and tool-result log audited in Step 1."
+    }
+  ]
+}

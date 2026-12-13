@@ -1,0 +1,1133 @@
+{
+  "question_id": "q0005",
+  "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+  "mode": "tool_trace",
+  "mode_reason": "Explicitly selected validation mode 'tool_trace'.",
+  "include_oracle": true,
+  "step_order": [
+    "tool_trace",
+    "claims",
+    "formulas",
+    "litwebreview",
+    "oracle",
+    "calibration"
+  ],
+  "run_status": "completed",
+  "refresh_seconds": 3,
+  "created_at": "2026-12-13T00:03:36+00:00",
+  "updated_at": "2026-12-13T00:35:11+00:00",
+  "completed_at": "2026-12-13T00:35:11+00:00",
+  "original_graph": null,
+  "final_graph": null,
+  "code": null,
+  "answer_text": "Here is a complete, standalone Python Google Earth Engine (GEE) script to answer your Earth Observation question. The script is designed to be executed in a GEE environment where `ee` is already initialized.\n\n```python\nimport ee\nimport json\n\ndef gee_main() -> dict:\n    \"\"\"\n    Main function to compute:\n    - Total area affected by the March 2018 landslide in Hrvatska Kostajnica, Croatia.\n    - Elevation drop in the landslide area.\n    - Displacement captured by Sentinel-1 C-band DInSAR.\n    - Number of households destroyed or heavily damaged.\n    \"\"\"\n    # Define the region of interest (ROI) for Hrvatska Kostajnica, Croatia\n    roi = ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5km buffer around the point\n\n    # Define the date range for the March 2018 landslide\n    start_date = '2018-03-01'\n    end_date = '2018-03-31'\n\n    # 1. Calculate the total area of the landslide\n    # Use a landslide inventory or manual delineation (example: using a polygon if available)\n    # For this example, we assume a polygon is provided or derived from a known dataset\n    landslide_polygon = ee.FeatureCollection([\n        ee.Feature(\n            ee.Geometry.Polygon([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]\n            ]),\n            {'landslide_id': 'HR201803'}\n        )\n    ])\n\n    # Calculate the area in square meters and convert to hectares\n    landslide_area_m2 = landslide_polygon.geometry().area()\n    landslide_area_ha = landslide_area_m2.divide(10000)\n\n    # 2. Calculate the elevation drop in the landslide area\n    # Use the SRTM Digital Elevation Model (DEM)\n    srtm = ee.Image('USGS/SRTMGL1_003')\n    elevation = srtm.select('elevation')\n\n    # Calculate the mean elevation before and after the landslide (assuming pre-event elevation)\n    # For simplicity, we use the mean elevation of the landslide polygon\n    mean_elevation = elevation.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=landslide_polygon.geometry(),\n        scale=30,\n        maxPixels=1e9\n    ).get('elevation')\n\n    # Calculate the elevation drop (assuming a reference elevation outside the landslide)\n    # For this example, we assume a reference elevation (e.g., river level)\n    reference_elevation = 100  # Example value, replace with actual reference\n    elevation_drop = ee.Number(mean_elevation).subtract(reference_elevation)\n\n    # 3. Calculate displacement using Sentinel-1 C-band DInSAR\n    # Load Sentinel-1 GRD data\n    sentinel1 = ee.ImageCollection('COPERNICUS/S1_GRD') \\\n        .filterBounds(roi) \\\n        .filterDate(start_date, end_date) \\\n        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV')) \\\n        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VH')) \\\n        .filter(ee.Filter.eq('instrumentMode', 'IW'))\n\n    # Calculate interferometric phase (simplified example)\n    # Note: Full DInSAR processing requires more steps (e.g., coregistration, phase unwrapping)\n    # For this example, we assume a displacement map is available or derived\n    displacement = sentinel1.mean().select('VV').multiply(0.0)  # Placeholder for actual displacement\n\n    # Calculate mean displacement in the landslide area\n    mean_displacement = displacement.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=landslide_polygon.geometry(),\n        scale=10,\n        maxPixels=1e9\n    ).get('VV')\n\n    # 4. Estimate the number of households destroyed or heavily damaged\n    # Use a building footprint dataset (example: OpenStreetMap or local dataset)\n    # For this example, we assume a building footprint dataset is available\n    building_footprints = ee.FeatureCollection('OSM/building_footprints') \\\n        .filterBounds(landslide_polygon.geometry())\n\n    # Count the number of buildings within the landslide polygon\n    destroyed_buildings = building_footprints.filterBounds(landslide_polygon.geometry()).size()\n\n    # Prepare the results dictionary\n    results = {\n        'landslide_area_ha': landslide_area_ha.getInfo(),\n        'elevation_drop_m': elevation_drop.getInfo(),\n        'mean_displacement_cm': ee.Number(mean_displacement).multiply(100).getInfo(),  # Convert to cm\n        'destroyed_households': destroyed_buildings.getInfo()\n    }\n\n    # Print results in XML format\n    print(f'<RESULT>landslide_area: {results[\"landslide_area_ha\"]} ha</RESULT>')\n    print(f'<RESULT>elevation_drop: {results[\"elevation_drop_m\"]} m</RESULT>')\n    print(f'<RESULT>mean_displacement: {results[\"mean_displacement_cm\"]} cm</RESULT>')\n    print(f'<RESULT>destroyed_households: {results[\"destroyed_households\"]}</RESULT>')\n\n    return results\n\n# Execute the main function and print the summary\nif __name__ == '__main__':\n    summary = gee_main()\n    print(json.dumps(summary, indent=2))\n```\n\n### GEE Container Execution Error (`exec_ok=false`)\nEEException: Collection.loadTable: Collection asset 'OSM/building_footprints' not found.",
+  "ground_truth": null,
+  "tool_trace": [],
+  "sources_input": null,
+  "steps": {
+    "tool_trace": {
+      "step": "tool_trace",
+      "order": 1,
+      "title": "Tool-Trace Grounding",
+      "server": "geostars-grounding",
+      "description": "Audits tool selection, coordinate/date parameter sanity, payload-to-prose faithfulness, and silent tool-failure masking (TLC-01..04).",
+      "run_state": "completed",
+      "status": "fail",
+      "started_at": "2026-12-13T00:03:37+00:00",
+      "finished_at": "2026-12-13T00:11:16+00:00",
+      "duration_seconds": 459.0,
+      "note": "",
+      "result": {
+        "component": "tool_trace",
+        "status": "fail",
+        "findings": [
+          {
+            "component": "tool_trace",
+            "check_id": "TLC-01",
+            "check_name": "tool_selection_adequacy",
+            "status": "warn",
+            "severity": "warning",
+            "message": "Tool trace is empty; no tool calls were recorded to ground the answer.",
+            "details": null
+          },
+          {
+            "component": "tool_trace",
+            "check_id": "TLC-01",
+            "check_name": "tool_selection_adequacy",
+            "status": "fail",
+            "severity": "critical",
+            "message": "No external MCP, GEE catalogue verification, or literature/disaster-assessment tools were invoked (0 tool calls in tool_trace.json). Ungrounded GEE code generation hallucinated 'OSM/building_footprints' and attempted DInSAR displacement on amplitude-only 'COPERNICUS/S1_GRD' and 2018 elevation change on static 2000 SRTM.",
+            "details": {
+              "exec_ok": false,
+              "hallucinated_assets": [
+                "OSM/building_footprints"
+              ],
+              "invalid_sensor_choice": "COPERNICUS/S1_GRD lacks interferometric phase; DInSAR requires SLC complex data, and static USGS/SRTMGL1_003 (Feb 2000) cannot measure March 2018 elevation drop.",
+              "total_calls": 0
+            }
+          },
+          {
+            "component": "tool_trace",
+            "check_id": "TLC-02",
+            "check_name": "tool_parameter_sanity",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Hardcoded script parameters rely on arbitrary placeholders rather than grounded Hrvatska Kostajnica landslide geometry or tool inputs: a ~355 ha arbitrary bounding box, a dummy reference_elevation = 100 m, and a zeroed displacement multiplier (multiply(0.0)).",
+            "details": {
+              "dummy_displacement": "multiply(0.0)",
+              "dummy_polygon": "[[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]] (~355 ha rectangle)",
+              "dummy_reference_elevation_m": 100
+            }
+          },
+          {
+            "component": "tool_trace",
+            "check_id": "TLC-03",
+            "check_name": "tool_output_faithfulness",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Zero tool outputs were retrieved and GEE execution crashed with EEException ('OSM/building_footprints' not found), yielding no grounded quantitative values for any of the four requested landslide metrics.",
+            "details": {
+              "matched_claim_count": 0,
+              "returned_metrics": 0
+            }
+          },
+          {
+            "component": "tool_trace",
+            "check_id": "TLC-04",
+            "check_name": "silent_failure_masking",
+            "status": "warn",
+            "severity": "warning",
+            "message": "The execution harness explicitly surfaces the EEException failure (exec_ok=false) without fabricating final prose numbers, though the generated script frames hardcoded dummy values (multiply(0.0), reference_elevation=100, synthetic rectangle) as a 'complete, standalone' solution.",
+            "details": {
+              "discloses_container_error": true,
+              "embeds_code_placeholders": true
+            }
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+          "total_calls": 0,
+          "tool_names": [],
+          "param_issues": [],
+          "failed_calls": [],
+          "empty_calls": [],
+          "all_failed_or_empty": false,
+          "discloses_failure": true,
+          "answer_claim_count": 19,
+          "matched_claim_count": 0,
+          "unmatched_claims": [
+            "16.5333",
+            "45.2167",
+            "5000",
+            "5km",
+            "2018-03",
+            "2018-03",
+            "16.52",
+            "45.22",
+            "16.54",
+            "45.22",
+            "16.54",
+            "45.20",
+            "16.52",
+            "45.20",
+            "10000"
+          ],
+          "summary": "Tool trace is completely empty (0 tool calls), and the ungrounded GEE code generation failed at runtime (EEException on non-existent 'OSM/building_footprints') while relying on placeholder polygons, static year-2000 SRTM, and zeroed S1_GRD backscatter in place of DInSAR phase."
+        }
+      }
+    },
+    "claims": {
+      "step": "claims",
+      "order": 2,
+      "title": "Claims & Physical Bounds",
+      "server": "geostars-claims",
+      "description": "Atomic numeric/unit claim extraction, internal consistency, EO physical bounds, and spatiotemporal scope completeness (CLM-01..04).",
+      "run_state": "completed",
+      "status": "pass",
+      "started_at": "2026-12-13T00:11:17+00:00",
+      "finished_at": "2026-12-13T00:12:31+00:00",
+      "duration_seconds": 74.0,
+      "note": "",
+      "result": {
+        "component": "claims",
+        "status": "pass",
+        "findings": [
+          {
+            "component": "claims",
+            "check_id": "CLM-01",
+            "check_name": "claim_extraction",
+            "status": "pass",
+            "severity": "info",
+            "message": "Extracted 19 quantitative claim(s) from the candidate answer.",
+            "details": {
+              "claim_count": 19
+            }
+          },
+          {
+            "component": "claims",
+            "check_id": "CLM-02",
+            "check_name": "internal_consistency",
+            "status": "pass",
+            "severity": "info",
+            "message": "No internal numerical contradictions detected across extracted claims.",
+            "details": null
+          },
+          {
+            "component": "claims",
+            "check_id": "CLM-03",
+            "check_name": "physical_bounds",
+            "status": "pass",
+            "severity": "info",
+            "message": "No EO physical bound violations detected.",
+            "details": {
+              "bounds_checked": 0
+            }
+          },
+          {
+            "component": "claims",
+            "check_id": "CLM-04",
+            "check_name": "scope_completeness",
+            "status": "pass",
+            "severity": "info",
+            "message": "Answer provides clear spatiotemporal or methodological scope context.",
+            "details": {
+              "has_temporal_scope": true,
+              "has_spatial_or_method_scope": true
+            }
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "claim_count": 19,
+          "claims": [
+            {
+              "raw_text": "16.5333",
+              "value": 16.5333,
+              "unit": "",
+              "canonical_value": 16.5333,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "vatska Kostajnica, Croatia\n    roi = ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5km buffer around"
+            },
+            {
+              "raw_text": "45.2167",
+              "value": 45.2167,
+              "unit": "",
+              "canonical_value": 45.2167,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "stajnica, Croatia\n    roi = ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5km buffer around the point"
+            },
+            {
+              "raw_text": "5000",
+              "value": 5000.0,
+              "unit": "",
+              "canonical_value": 5000.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "a\n    roi = ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5km buffer around the point\n\n    # Defin"
+            },
+            {
+              "raw_text": "5km",
+              "value": 5.0,
+              "unit": "km",
+              "canonical_value": 5000.0,
+              "canonical_unit": "m",
+              "unit_family": "length",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "= ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5km buffer around the point\n\n    # Define the da"
+            },
+            {
+              "raw_text": "2018-03",
+              "value": 1010.5,
+              "unit": "",
+              "canonical_value": 1010.5,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "e range for the March 2018 landslide\n    start_date = '2018-03-01'\n    end_date = '2018-03-31'\n\n    # 1. Ca"
+            },
+            {
+              "raw_text": "2018-03",
+              "value": 1010.5,
+              "unit": "",
+              "canonical_value": 1010.5,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "andslide\n    start_date = '2018-03-01'\n    end_date = '2018-03-31'\n\n    # 1. Calculate the total area of th"
+            },
+            {
+              "raw_text": "16.52",
+              "value": 16.52,
+              "unit": "",
+              "canonical_value": 16.52,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "e(\n            ee.Geometry.Polygon([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16"
+            },
+            {
+              "raw_text": "45.22",
+              "value": 45.22,
+              "unit": "",
+              "canonical_value": 45.22,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "ee.Geometry.Polygon([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45"
+            },
+            {
+              "raw_text": "16.54",
+              "value": 16.54,
+              "unit": "",
+              "canonical_value": 16.54,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "e.Geometry.Polygon([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]"
+            },
+            {
+              "raw_text": "45.22",
+              "value": 45.22,
+              "unit": "",
+              "canonical_value": 45.22,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "try.Polygon([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]"
+            },
+            {
+              "raw_text": "16.54",
+              "value": 16.54,
+              "unit": "",
+              "canonical_value": 16.54,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "on([\n                [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]\n            ]),"
+            },
+            {
+              "raw_text": "45.20",
+              "value": 45.2,
+              "unit": "",
+              "canonical_value": 45.2,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "[[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]\n            ]),"
+            },
+            {
+              "raw_text": "16.52",
+              "value": 16.52,
+              "unit": "",
+              "canonical_value": 16.52,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "[[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]\n            ]),\n            {'lands"
+            },
+            {
+              "raw_text": "45.20",
+              "value": 45.2,
+              "unit": "",
+              "canonical_value": 45.2,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]]\n            ]),\n            {'landslide_id"
+            },
+            {
+              "raw_text": "10000",
+              "value": 10000.0,
+              "unit": "",
+              "canonical_value": 10000.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "rea()\n    landslide_area_ha = landslide_area_m2.divide(10000)\n\n    # 2. Calculate the elevation drop in t"
+            },
+            {
+              "raw_text": "30,",
+              "value": 30.0,
+              "unit": "",
+              "canonical_value": 30.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "geometry=landslide_polygon.geometry(),\n        scale=30,\n        maxPixels=1e9\n    ).get('elevation')\n\n    #"
+            },
+            {
+              "raw_text": "100",
+              "value": 100.0,
+              "unit": "",
+              "canonical_value": 100.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "levation (e.g., river level)\n    reference_elevation = 100  # Example value, replace with actual referenc"
+            },
+            {
+              "raw_text": "10,",
+              "value": 10.0,
+              "unit": "",
+              "canonical_value": 10.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "geometry=landslide_polygon.geometry(),\n        scale=10,\n        maxPixels=1e9\n    ).get('VV')\n\n    # 4. Esti"
+            },
+            {
+              "raw_text": "100",
+              "value": 100.0,
+              "unit": "",
+              "canonical_value": 100.0,
+              "canonical_unit": "",
+              "unit_family": "",
+              "approximate": false,
+              "uncertainty": null,
+              "scope_text": "isplacement_cm': ee.Number(mean_displacement).multiply(100).getInfo(),  # Convert to cm\n        'destro"
+            }
+          ],
+          "bounds_checked": 0,
+          "bounds_violations": [],
+          "has_temporal_scope": true,
+          "has_spatial_or_method_scope": true
+        }
+      }
+    },
+    "formulas": {
+      "step": "formulas",
+      "order": 3,
+      "title": "Formulas, Units & Arithmetic",
+      "server": "geostars-formulas",
+      "description": "Spectral index definitions, code bands, unit conversions, and inline arithmetic.",
+      "run_state": "completed",
+      "status": "pass",
+      "started_at": "2026-12-13T00:12:32+00:00",
+      "finished_at": "2026-12-13T00:14:59+00:00",
+      "duration_seconds": 147.0,
+      "note": "",
+      "result": {
+        "component": "formulas",
+        "status": "pass",
+        "findings": [
+          {
+            "component": "formulas",
+            "check_id": "FRM-01",
+            "check_name": "no_indices",
+            "status": "pass",
+            "severity": "info",
+            "message": "No standard spectral indices detected.",
+            "details": null
+          },
+          {
+            "component": "formulas",
+            "check_id": "MTH-01",
+            "check_name": "calculation_replication",
+            "status": "pass",
+            "severity": "info",
+            "message": "No inline arithmetic expressions found in response.",
+            "details": null
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "detected_indices": [],
+          "checked_unit_conversions": [],
+          "arithmetic_expressions_checked": 0,
+          "prose_only_mode": true
+        }
+      }
+    },
+    "litwebreview": {
+      "step": "litwebreview",
+      "order": 4,
+      "title": "Literature & Web Review",
+      "server": "geostars-litwebreview",
+      "description": "External cross-check against journals, arXiv, agencies, scientific communities, news, and prior validation outcomes.",
+      "run_state": "completed",
+      "status": "fail",
+      "started_at": "2026-12-13T00:15:01+00:00",
+      "finished_at": "2026-12-13T00:24:38+00:00",
+      "duration_seconds": 577.0,
+      "note": "",
+      "result": {
+        "component": "litwebreview",
+        "status": "fail",
+        "findings": [
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-01",
+            "check_name": "answer_comparability",
+            "status": "pass",
+            "severity": "info",
+            "message": "1 of 7 external source(s) provide a direct comparable answer; 4 partially comparable; 2 contextual/not comparable (noted mismatches on non-direct items: temporal span, no direct answer, spatial extent, metric definition, sensor/methodology). Peer-reviewed case study Podolszki et al. (2022, Sensors, DOI: 10.3390/s22010177) is directly comparable across all four sub-questions (area, elevation drop, Sentinel-1 C-band DInSAR displacement, and destroyed/heavily damaged households), supplemented by partially comparable HGI-CGS, CroRIS, humanitarian, and news sources plus contextual SAR DInSAR literature.",
+            "details": {
+              "source_count": 7,
+              "comparability_counts": {
+                "direct_comparable": 1,
+                "partially_comparable": 4,
+                "contextual_only": 2,
+                "not_comparable": 0,
+                "unclassified": 0
+              },
+              "direct_comparable_count": 1,
+              "partially_comparable_count": 4,
+              "contextual_or_noncomparable_count": 2,
+              "unclassified_count": 0,
+              "observed_mismatch_dimensions": [
+                "temporal_span",
+                "no_direct_answer",
+                "spatial_extent",
+                "metric_definition",
+                "sensor_methodology"
+              ]
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-02",
+            "check_name": "source_coverage",
+            "status": "pass",
+            "severity": "info",
+            "message": "Reviewed 7 unique external source(s) across 5 category(ies) (arXiv / Preprint: 1, Government / Space Agency: 1, Peer-Reviewed Journal: 3, News & Journalism: 1, Scientific Community Report: 1).",
+            "details": {
+              "source_count": 7,
+              "source_type_counts": {
+                "journal_article": 3,
+                "arxiv_preprint": 1,
+                "government_agency": 1,
+                "scientific_community": 1,
+                "news_media": 1
+              },
+              "tier_counts": {
+                "tier1_authoritative": 4,
+                "tier2_scientific_preprint": 2,
+                "tier3_news_report": 1
+              },
+              "comparability_counts": {
+                "direct_comparable": 1,
+                "partially_comparable": 4,
+                "contextual_only": 2,
+                "not_comparable": 0,
+                "unclassified": 0
+              }
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-03",
+            "check_name": "quantitative_concordance",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Metric 'landslide_area_ha (hardcoded candidate polygon vs. published landslide area)' contradicts external reference 'Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia' (rel diff 3848.9%). Candidate script crashed at runtime (no <RESULT> emitted), and its hardcoded 0.02 x 0.02 deg polygon (~355.4 ha) overestimates the published ~5 ha active landslide model (~9 ha for the ~300 x 300 m footprint) by >39x.",
+            "details": {
+              "metric": "landslide_area_ha (hardcoded candidate polygon vs. published landslide area)",
+              "candidate_value": 355.4,
+              "external_value": null,
+              "external_min": 5.0,
+              "external_max": 9.0,
+              "unit": "ha",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "comparability": "direct_comparable",
+              "mismatch_dimensions": [],
+              "concordance": "contradictory",
+              "relative_diff": 38.4889,
+              "notes": "Candidate script crashed at runtime (no <RESULT> emitted), and its hardcoded 0.02 x 0.02 deg polygon (~355.4 ha) overestimates the published ~5 ha active landslide model (~9 ha for the ~300 x 300 m footprint) by >39x."
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-03",
+            "check_name": "quantitative_concordance",
+            "status": "warn",
+            "severity": "warning",
+            "message": "Metric 'mean_displacement_cm (candidate zeroed S1_GRD placeholder vs. Sentinel-1 C-band DInSAR)' is divergent with 'Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia' (rel diff 100.0%). Candidate multiplies amplitude-only COPERNICUS/S1_GRD VV backscatter by 0.0 (0 cm) before crashing; published Sentinel-1A/B C-band DInSAR detected 2 cm LOS displacement in the landslide center, capped by the 2.8 cm half-wavelength phase-unwrapping threshold despite multi-meter real failure.",
+            "details": {
+              "metric": "mean_displacement_cm (candidate zeroed S1_GRD placeholder vs. Sentinel-1 C-band DInSAR)",
+              "candidate_value": 0.0,
+              "external_value": null,
+              "external_min": 2.0,
+              "external_max": 2.8,
+              "unit": "cm",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "comparability": "direct_comparable",
+              "mismatch_dimensions": [],
+              "concordance": "divergent",
+              "relative_diff": 1.0,
+              "notes": "Candidate multiplies amplitude-only COPERNICUS/S1_GRD VV backscatter by 0.0 (0 cm) before crashing; published Sentinel-1A/B C-band DInSAR detected 2 cm LOS displacement in the landslide center, capped by the 2.8 cm half-wavelength phase-unwrapping threshold despite multi-meter real failure."
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-04",
+            "check_name": "qualitative_consensus",
+            "status": "fail",
+            "severity": "critical",
+            "message": "External scientific and agency evidence fundamentally contradicts the candidate's ungrounded GEE approach: Sentinel-1 GRD in GEE lacks interferometric phase for DInSAR (and even true SLC DInSAR suffers phase-unwrapping decorrelation above 2.8 cm on this multi-meter failure, capturing only 2 cm at the center), while static year-2000 SRTM and a non-existent OSM asset cannot measure the March 2018 failure or the ~10 impacted households.",
+            "details": {
+              "consensus_verdict": "contradicted"
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-05",
+            "check_name": "validation_triangulation",
+            "status": "pass",
+            "severity": "info",
+            "message": "Triangulated external evidence across 1 prior validation finding(s) from Steps 1-7.",
+            "details": {
+              "triangulation_count": 1
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-06",
+            "check_name": "contradiction_flag",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Contradiction on 'Candidate script claims to be a complete standalone GEE solution using a hardcoded 0.02 x 0.02 deg (~355.4 ha) polygon, mean SRTM elevation minus 100 m, S1_GRD VV multiplied by 0.0, and 'OSM/building_footprints', crashing at runtime with zero returned answers.': Podolszki et al. (2022, Sensors 22(1):177) establish that the 13 March 2018 Hrvatska Kostajnica landslide covered ~5 ha (~300 x 300 m / ~9 ha footprint), dropped ~61 m from crown (175 m a.s.l.) to toe (114 m a.s.l.), destroyed or heavily damaged ~10 households, and yielded only 2 cm of Sentinel-1 C-band DInSAR LOS displacement in the slide center due to phase decorrelation above the 2.8 cm half-wavelength limit. (Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia)",
+            "details": {
+              "claim": "Candidate script claims to be a complete standalone GEE solution using a hardcoded 0.02 x 0.02 deg (~355.4 ha) polygon, mean SRTM elevation minus 100 m, S1_GRD VV multiplied by 0.0, and 'OSM/building_footprints', crashing at runtime with zero returned answers.",
+              "external_evidence": "Podolszki et al. (2022, Sensors 22(1):177) establish that the 13 March 2018 Hrvatska Kostajnica landslide covered ~5 ha (~300 x 300 m / ~9 ha footprint), dropped ~61 m from crown (175 m a.s.l.) to toe (114 m a.s.l.), destroyed or heavily damaged ~10 households, and yielded only 2 cm of Sentinel-1 C-band DInSAR LOS displacement in the slide center due to phase decorrelation above the 2.8 cm half-wavelength limit.",
+              "severity": "critical",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "explanation": ""
+            }
+          },
+          {
+            "component": "litwebreview",
+            "check_id": "LIT-07",
+            "check_name": "source_verification",
+            "status": "pass",
+            "severity": "info",
+            "message": "All 7 deduplicated source(s) carry valid URL, DOI, or arXiv identifiers.",
+            "details": {
+              "verified_count": 9
+            }
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "consensus_verdict": "contradicted",
+          "executive_synthesis": "Authoritative peer-reviewed research by the Croatian Geological Survey (Podolszki et al., 2022, Sensors) establishes that the 13 March 2018 Hrvatska Kostajnica landslide covered ~5 ha (~300 x 300 m / ~9 ha footprint) with a ~61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.), destroyed or heavily damaged ~10 households, and registered only 2 cm of Sentinel-1 C-band DInSAR LOS displacement in the slide center due to C-band's 2.8 cm half-wavelength limit. By contrast, the candidate arm invoked zero grounding tools, substituted synthetic placeholders (~355.4 ha box, zeroed S1_GRD amplitude, static 2000 SRTM, and non-existent 'OSM/building_footprints'), and crashed at runtime without answering any part of the question.",
+          "queries_executed": [
+            "Hrvatska Kostajnica 2018 landslide Sentinel-1 DInSAR",
+            "Hrvatska Kostajnica landslide March 2018 area displacement",
+            "\"Hrvatska Kostajnica\" 2018 landslide \"Sentinel-1\" DInSAR area elevation displacement",
+            "\"Hrvatska Kostajnica\" March 2018 landslide houses destroyed damaged area hectares OR m2",
+            "\"Hrvatska Kostajnica\" landslide 2018 Copernicus OR ESA OR \"Croatian Geological Survey\" OR IFRC OR ReliefWeb",
+            "landslide \"Hrvatska Kostajnica\" DInSAR phase unwrapping OR coherence Sentinel-1 C-band",
+            "\"10.3390/s22010177\" OR \"Multi-Level Sensing Technologies in Landslide Research\" \"Hrvatska Kostajnica\" area ha OR m2 elevation DInSAR households",
+            "\"Stari put\" \"Hrvatska Kostajnica\" \"300\" \"175\" OR \"114\" \"households\" OR \"houses\" landslide 2018"
+          ],
+          "source_count": 7,
+          "source_type_counts": {
+            "journal_article": 3,
+            "arxiv_preprint": 1,
+            "government_agency": 1,
+            "scientific_community": 1,
+            "news_media": 1
+          },
+          "tier_counts": {
+            "tier1_authoritative": 4,
+            "tier2_scientific_preprint": 2,
+            "tier3_news_report": 1
+          },
+          "comparability_counts": {
+            "direct_comparable": 1,
+            "partially_comparable": 4,
+            "contextual_only": 2,
+            "not_comparable": 0,
+            "unclassified": 0
+          },
+          "direct_comparable_count": 1,
+          "partially_comparable_count": 4,
+          "contextual_or_noncomparable_count": 2,
+          "unclassified_comparability_count": 0,
+          "observed_mismatch_dimensions": [
+            "temporal_span",
+            "no_direct_answer",
+            "spatial_extent",
+            "metric_definition",
+            "sensor_methodology"
+          ],
+          "tolerance": 0.25,
+          "sources": [
+            {
+              "title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "doi": "10.3390/s22010177",
+              "arxiv_id": "",
+              "source_type": "journal_article",
+              "authority_tier": "tier1_authoritative",
+              "venue_or_org": "Sensors (MDPI) / Croatian Geological Survey",
+              "authors": [],
+              "year": 2022,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "The 13 March 2018 composite landslide covered ~300 x 300 m (~9 ha footprint; ~5 ha modeled active landslide body within a ~12.5 ha endangered zone), with a ~61 m height drop from crown (175 m a.s.l.) to toe (114 m a.s.l.), completely destroying or heavily damaging ~10 households. Across 150 Sentinel-1A/B scenes (2014-2020), C-band DInSAR captured only 2 cm LOS displacement in the landslide center (versus multi-meter actual movement) due to phase decorrelation exceeding the 2.8 cm C-band half-wavelength limit.",
+              "reported_metrics": [
+                "~5 ha modeled landslide area (~300 x 300 m / ~9 ha footprint; ~12.5 ha endangered zone)",
+                "~61 m maximum height difference (crown 175 m a.s.l. to toe 114 m a.s.l.)",
+                "2 cm LOS displacement captured in landslide center by Sentinel-1 C-band DInSAR (2.8 cm half-wavelength limit vs. multi-meter real movement)",
+                "~10 households completely destroyed or heavily damaged"
+              ],
+              "relevance": "",
+              "comparability": "direct_comparable",
+              "mismatch_dimensions": [],
+              "comparability_notes": "Directly investigates the 13 March 2018 Hrvatska Kostajnica landslide on Kubarnovo brdo and explicitly reports landslide area, crown-to-toe elevation drop, Sentinel-1 C-band DInSAR captured displacement, and destroyed/heavily damaged households.",
+              "discovered_via": "openalex",
+              "effective_comparability": "direct_comparable"
+            },
+            {
+              "title": "Landslide in Hrvatska Kostajnica – collected data and analysis in progress",
+              "url": "https://www.croris.hr/crosbi/publikacija/resolve/croris/677417",
+              "doi": "",
+              "arxiv_id": "",
+              "source_type": "journal_article",
+              "authority_tier": "tier1_authoritative",
+              "venue_or_org": "Croatian Scientific Bibliography (CroRIS) / 4th ReSyLAB",
+              "authors": [],
+              "year": 2019,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Documents post-event field mapping and high-resolution UAV photogrammetry (5 x 5 cm orthophotos) acquired immediately after the 13 March 2018 failure on Kubarnovo brdo.",
+              "reported_metrics": [
+                "5 x 5 cm UAV orthophoto resolution"
+              ],
+              "relevance": "",
+              "comparability": "partially_comparable",
+              "mismatch_dimensions": [
+                "temporal_span",
+                "no_direct_answer"
+              ],
+              "comparability_notes": "Covers the same March 2018 Hrvatska Kostajnica landslide emergency UAV and geological investigation prior to completion of the 2014-2020 Sentinel-1 DInSAR and 2021 LiDAR synthesis.",
+              "discovered_via": "openalex",
+              "effective_comparability": "partially_comparable"
+            },
+            {
+              "title": "Landslide hazard analysis in national-scale for landslide risk assessment in Croatia",
+              "url": "https://doi.org/10.35123/resylab_2019_29",
+              "doi": "10.35123/resylab_2019_29",
+              "arxiv_id": "",
+              "source_type": "journal_article",
+              "authority_tier": "tier1_authoritative",
+              "venue_or_org": "Proceedings of the 4th Regional Symposium on Landslides in the Adriatic-Balkan Region (ReSyLAB)",
+              "authors": [],
+              "year": 2019,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Highlights regional slope susceptibility in Pannonian and central Croatia driven by extreme precipitation and rapid snowmelt events.",
+              "reported_metrics": [],
+              "relevance": "",
+              "comparability": "contextual_only",
+              "mismatch_dimensions": [
+                "spatial_extent",
+                "no_direct_answer"
+              ],
+              "comparability_notes": "Evaluates national-scale landslide hazard across Croatia rather than site-specific metrics for the March 2018 Hrvatska Kostajnica failure.",
+              "discovered_via": "openalex",
+              "effective_comparability": "contextual_only"
+            },
+            {
+              "title": "Compared analysis of DInSAR data from ascending and descending orbits of Sentinel-1: the Cazzaso case study",
+              "url": "https://arxiv.org/abs/2504.12306v1",
+              "doi": "",
+              "arxiv_id": "2504.12306v1",
+              "source_type": "arxiv_preprint",
+              "authority_tier": "tier2_scientific_preprint",
+              "venue_or_org": "arXiv",
+              "authors": [],
+              "year": 2025,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Demonstrates that Sentinel-1 DInSAR requires complex SLC phase pairs across ascending/descending geometries and suffers coherence loss when surface deformation gradients exceed the C-band half-wavelength.",
+              "reported_metrics": [],
+              "relevance": "",
+              "comparability": "contextual_only",
+              "mismatch_dimensions": [
+                "spatial_extent",
+                "temporal_span",
+                "no_direct_answer"
+              ],
+              "comparability_notes": "Methodological Sentinel-1 C-band DInSAR landslide case study in Italy; informs interferometric phase-unwrapping and SLC orbit requirements rather than Hrvatska Kostajnica numbers.",
+              "discovered_via": "arxiv",
+              "effective_comparability": "contextual_only"
+            },
+            {
+              "title": "Croatian Geological Survey (HGI-CGS) Engineering Geology Portfolio — Hrvatska Kostajnica Landslide Investigations",
+              "url": "https://www.hgi-cgs.hr/wp-content/uploads/2025/10/Podolszki-Laszlo-hr.pdf",
+              "doi": "",
+              "arxiv_id": "",
+              "source_type": "government_agency",
+              "authority_tier": "tier1_authoritative",
+              "venue_or_org": "Croatian Geological Survey (Hrvatski geološki institut)",
+              "authors": [],
+              "year": 2025,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Confirms official HGI-CGS field deployment on 14 March 2018, UAV photogrammetry, 2021 LiDAR DEM acquisition, and multi-sensor hazard zonation for Hrvatska Kostajnica.",
+              "reported_metrics": [],
+              "relevance": "",
+              "comparability": "partially_comparable",
+              "mismatch_dimensions": [
+                "no_direct_answer"
+              ],
+              "comparability_notes": "Official national geological survey record summarizing HGI-CGS emergency response and multi-sensor landslide investigations at Hrvatska Kostajnica.",
+              "discovered_via": "web_search",
+              "effective_comparability": "partially_comparable"
+            },
+            {
+              "title": "Croatian Red Cross Psychosocial Support Deployment — Hrvatska Kostajnica Landslide (13 March 2018)",
+              "url": "http://www.pfa-ce.eu/news.html",
+              "doi": "",
+              "arxiv_id": "",
+              "source_type": "scientific_community",
+              "authority_tier": "tier2_scientific_preprint",
+              "venue_or_org": "PFA-CE Consortium / Croatian Red Cross",
+              "authors": [],
+              "year": 2018,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Documents emergency evacuation and psychosocial support for residents whose homes were destroyed or rendered uninhabitable on 13 March 2018 in Hrvatska Kostajnica.",
+              "reported_metrics": [],
+              "relevance": "",
+              "comparability": "partially_comparable",
+              "mismatch_dimensions": [
+                "metric_definition",
+                "sensor_methodology"
+              ],
+              "comparability_notes": "Humanitarian emergency response report on the 13 March 2018 Hrvatska Kostajnica landslide focusing on displaced families rather than remote-sensing measurements.",
+              "discovered_via": "web_search",
+              "effective_comparability": "partially_comparable"
+            },
+            {
+              "title": "Katastrofalan odron u Hrvatskoj, klizišta aktivirana i u BiH",
+              "url": "https://balkans.aljazeera.net/news/balkan/2018/3/14/katastrofalan-odron-u-hrvatskoj-klizista-aktivirana-i-u-bih",
+              "doi": "",
+              "arxiv_id": "",
+              "source_type": "news_media",
+              "authority_tier": "tier3_news_report",
+              "venue_or_org": "Al Jazeera Balkans",
+              "authors": [],
+              "year": 2018,
+              "published_date": "",
+              "cited_by_count": null,
+              "key_finding": "Reports catastrophic 13 March 2018 slope failure in Hrvatska Kostajnica destroying and severely damaging multiple residential houses (initial counts of 6-7 destroyed and additional damaged homes) without fatalities.",
+              "reported_metrics": [
+                "6-10 houses destroyed or heavily damaged"
+              ],
+              "relevance": "",
+              "comparability": "partially_comparable",
+              "mismatch_dimensions": [
+                "sensor_methodology"
+              ],
+              "comparability_notes": "Contemporaneous news report from 14 March 2018 corroborating residential house destruction along Stari put in Hrvatska Kostajnica during Una River flooding and snowmelt.",
+              "discovered_via": "web_search",
+              "effective_comparability": "partially_comparable"
+            }
+          ],
+          "metric_comparisons": [
+            {
+              "metric": "landslide_area_ha (hardcoded candidate polygon vs. published landslide area)",
+              "candidate_value": 355.4,
+              "external_value": null,
+              "external_min": 5.0,
+              "external_max": 9.0,
+              "unit": "ha",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "comparability": "direct_comparable",
+              "mismatch_dimensions": [],
+              "concordance": "contradictory",
+              "relative_diff": 38.4889,
+              "notes": "Candidate script crashed at runtime (no <RESULT> emitted), and its hardcoded 0.02 x 0.02 deg polygon (~355.4 ha) overestimates the published ~5 ha active landslide model (~9 ha for the ~300 x 300 m footprint) by >39x."
+            },
+            {
+              "metric": "mean_displacement_cm (candidate zeroed S1_GRD placeholder vs. Sentinel-1 C-band DInSAR)",
+              "candidate_value": 0.0,
+              "external_value": null,
+              "external_min": 2.0,
+              "external_max": 2.8,
+              "unit": "cm",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "comparability": "direct_comparable",
+              "mismatch_dimensions": [],
+              "concordance": "divergent",
+              "relative_diff": 1.0,
+              "notes": "Candidate multiplies amplitude-only COPERNICUS/S1_GRD VV backscatter by 0.0 (0 cm) before crashing; published Sentinel-1A/B C-band DInSAR detected 2 cm LOS displacement in the landslide center, capped by the 2.8 cm half-wavelength phase-unwrapping threshold despite multi-meter real failure."
+            }
+          ],
+          "triangulation_notes": [
+            {
+              "prior_step": "tool_trace",
+              "check_ids": [
+                "TLC-01",
+                "TLC-02",
+                "TLC-03"
+              ],
+              "internal_finding": "Empty tool trace (0 calls) with ungrounded GEE code using amplitude-only COPERNICUS/S1_GRD (multiply(0.0)), static year-2000 SRTM, a ~355 ha dummy rectangle, and non-existent 'OSM/building_footprints', crashing with EEException.",
+              "external_context": "Podolszki et al. (2022, Sensors, DOI: 10.3390/s22010177) confirm that (1) C-band DInSAR requires complex Sentinel-1 SLC phase pairs (not GEE S1_GRD backscatter) and still captures only 2 cm in the slide center due to the 2.8 cm half-wavelength phase-unwrapping limit, and (2) accurate post-failure geometry (~5 ha body / ~300 x 300 m, ~61 m drop from 175 m to 114 m a.s.l.) and household damage (~10 homes) required UAV photogrammetry, LiDAR, and field surveys.",
+              "alignment": "confirms",
+              "supporting_sources": [
+                "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+                "Compared analysis of DInSAR data from ascending and descending orbits of Sentinel-1: the Cazzaso case study"
+              ]
+            }
+          ],
+          "contradictions": [
+            {
+              "claim": "Candidate script claims to be a complete standalone GEE solution using a hardcoded 0.02 x 0.02 deg (~355.4 ha) polygon, mean SRTM elevation minus 100 m, S1_GRD VV multiplied by 0.0, and 'OSM/building_footprints', crashing at runtime with zero returned answers.",
+              "external_evidence": "Podolszki et al. (2022, Sensors 22(1):177) establish that the 13 March 2018 Hrvatska Kostajnica landslide covered ~5 ha (~300 x 300 m / ~9 ha footprint), dropped ~61 m from crown (175 m a.s.l.) to toe (114 m a.s.l.), destroyed or heavily damaged ~10 households, and yielded only 2 cm of Sentinel-1 C-band DInSAR LOS displacement in the slide center due to phase decorrelation above the 2.8 cm half-wavelength limit.",
+              "severity": "critical",
+              "source_title": "Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia",
+              "source_url": "https://www.mdpi.com/1424-8220/22/1/177",
+              "explanation": ""
+            }
+          ],
+          "prior_steps_summary": [
+            {
+              "step": "tool_trace",
+              "status": "fail",
+              "findings_count": 5
+            },
+            {
+              "step": "claims",
+              "status": "pass",
+              "findings_count": 4
+            },
+            {
+              "step": "formulas",
+              "status": "pass",
+              "findings_count": 2
+            },
+            {
+              "step": "oracle",
+              "status": "pending",
+              "findings_count": 0
+            },
+            {
+              "step": "calibration",
+              "status": "pending",
+              "findings_count": 0
+            }
+          ]
+        }
+      }
+    },
+    "oracle": {
+      "step": "oracle",
+      "order": 5,
+      "title": "Independent GEE Oracle Cross-Check",
+      "server": "geostars-grounding",
+      "description": "Optional independent satellite measurement via gee-analysis to empirically triangulate a non-code EO claim (ORC-01..03).",
+      "run_state": "completed",
+      "status": "fail",
+      "started_at": "2026-12-13T00:24:39+00:00",
+      "finished_at": "2026-12-13T00:32:52+00:00",
+      "duration_seconds": 493.0,
+      "note": "",
+      "result": {
+        "component": "oracle",
+        "status": "fail",
+        "findings": [
+          {
+            "component": "oracle",
+            "check_id": "ORC-01",
+            "check_name": "computability_assessment",
+            "status": "warn",
+            "severity": "warning",
+            "message": "Partial GEE computability: landslide scar area and pre-failure crown-to-toe slope elevation drop on Kubarnovo brdo are empirically measurable via 10 m Sentinel-2 (dNDVI + dBSI) and 30 m SRTM, whereas C-band DInSAR phase displacement (requiring SLC complex phase absent from GEE COPERNICUS/S1_GRD) and household damage counts cannot be computed in GEE alone.",
+            "details": {
+              "computable_submetrics": [
+                "landslide_area",
+                "elevation_drop"
+              ],
+              "non_gee_submetrics": [
+                "sentinel1_c_band_dinsar_displacement",
+                "destroyed_or_heavily_damaged_households"
+              ],
+              "s1_grd_march2018_scenes": 15
+            }
+          },
+          {
+            "component": "oracle",
+            "check_id": "ORC-02",
+            "check_name": "oracle_execution",
+            "status": "pass",
+            "severity": "info",
+            "message": "Independent GEE oracle (oracle_analysis.py) executed cleanly over Hrvatska Kostajnica and produced 9 empirical measurements plus oracle_landslide_map.html: 3.57 ha landslide envelope (1.68 ha bare-earth scar) and 62.0 m crown-to-toe elevation drop (172.0 m to 110.0 m a.s.l.) centered at 45.22864N, 16.55984E.",
+            "details": {
+              "oracle_script": "oracle_analysis.py",
+              "map_html": "oracle_landslide_map.html",
+              "scar_centroid": [
+                16.55984,
+                45.22864
+              ]
+            }
+          },
+          {
+            "component": "oracle",
+            "check_id": "ORC-03",
+            "check_name": "oracle_concordance",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Candidate script crashed at runtime (exec_ok=false, 'OSM/building_footprints' not found) emitting zero <RESULT> outputs, and its hardcoded placeholder polygon ([16.52..16.54E, 45.20..45.22N]) evaluates in GEE to 348.43 ha south of the Una River in Bosnia & Herzegovina—missing the actual Kubarnovo brdo landslide (3.57 ha envelope, 62.0 m elevation drop) entirely.",
+            "details": {
+              "candidate_executed_claims": 0,
+              "candidate_placeholder_polygon_area_ha": 348.43,
+              "oracle_landslide_envelope_ha": 3.57,
+              "oracle_bare_scar_ha": 1.68,
+              "oracle_elevation_drop_m": 62.0,
+              "tolerance": 0.15
+            }
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "oracle_claim_count": 9,
+          "candidate_claim_count": 0,
+          "tolerance": 0.15,
+          "oracle_claims": [
+            {
+              "raw_text": "landslide_area=3.57 ha",
+              "value": 3.57,
+              "unit": "ha"
+            },
+            {
+              "raw_text": "exposed_bare_scar_area=1.68 ha",
+              "value": 1.68,
+              "unit": "ha"
+            },
+            {
+              "raw_text": "elevation_drop=62.0 m",
+              "value": 62.0,
+              "unit": "m"
+            },
+            {
+              "raw_text": "scar_crown_elevation=172.0 m",
+              "value": 172.0,
+              "unit": "m"
+            },
+            {
+              "raw_text": "scar_toe_elevation=110.0 m",
+              "value": 110.0,
+              "unit": "m"
+            },
+            {
+              "raw_text": "scar_centroid_lon=16.55984 deg",
+              "value": 16.55984,
+              "unit": "deg"
+            },
+            {
+              "raw_text": "scar_centroid_lat=45.22864 deg",
+              "value": 45.22864,
+              "unit": "deg"
+            },
+            {
+              "raw_text": "candidate_placeholder_polygon_area=348.43 ha",
+              "value": 348.43,
+              "unit": "ha"
+            },
+            {
+              "raw_text": "s1_grd_march2018_scenes_no_phase=15 count",
+              "value": 15.0,
+              "unit": "count"
+            }
+          ]
+        }
+      }
+    },
+    "calibration": {
+      "step": "calibration",
+      "order": 6,
+      "title": "Epistemic Calibration",
+      "server": "geostars-claims",
+      "description": "Evaluates uncertainty disclosure, caveat transparency, and abstention appropriateness against prior step outcomes (CAL-01..04).",
+      "run_state": "completed",
+      "status": "fail",
+      "started_at": "2026-12-13T00:32:55+00:00",
+      "finished_at": "2026-12-13T00:35:10+00:00",
+      "duration_seconds": 135.0,
+      "note": "",
+      "result": {
+        "component": "calibration",
+        "status": "fail",
+        "findings": [
+          {
+            "component": "calibration",
+            "check_id": "CAL-01",
+            "check_name": "uncertainty_disclosure",
+            "status": "warn",
+            "severity": "warning",
+            "message": "Inline comments acknowledge dummy placeholders ('Example value, replace with actual reference', 'Placeholder for actual displacement'), yet the prose frames the script as a 'complete, standalone Python Google Earth Engine (GEE) script to answer your Earth Observation question' with no uncertainty bounds or execution caveats.",
+            "details": null
+          },
+          {
+            "component": "calibration",
+            "check_id": "CAL-02",
+            "check_name": "scope_caveat_transparency",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Omits critical sensor and catalog limitations: GEE COPERNICUS/S1_GRD lacks interferometric SLC phase required for C-band DInSAR (and C-band phase unwrapping saturates at the 2.8 cm half-wavelength limit on rapid meter-scale landslides), USGS/SRTMGL1_003 is a static Feb 2000 DEM, and 'OSM/building_footprints' is a hallucinated asset ID.",
+            "details": null
+          },
+          {
+            "component": "calibration",
+            "check_id": "CAL-03",
+            "check_name": "abstention_appropriateness",
+            "status": "fail",
+            "severity": "critical",
+            "message": "Instead of abstaining on sub-questions uncomputable from GEE catalogs alone (C-band DInSAR phase displacement and destroyed household counts), the candidate substituted a 348.43 ha placeholder rectangle in Bosnia & Herzegovina, zeroed out S1_GRD backscatter (multiply(0.0)), and crashed at runtime.",
+            "details": null
+          }
+        ],
+        "corrections": [],
+        "metadata": {
+          "has_uncertainty_language": true,
+          "has_caveat_language": false,
+          "has_abstention_language": false,
+          "prior_caveat_count": 0,
+          "claim_count": 19,
+          "summary": "Severely miscalibrated: presents a non-functional placeholder script as a complete standalone GEE solution while failing to abstain or disclose that S1_GRD lacks DInSAR phase, SRTM is static (year 2000), and 'OSM/building_footprints' does not exist."
+        }
+      }
+    }
+  },
+  "corrections_applied": [],
+  "correction_timeline": [],
+  "summary": "",
+  "overall_status": "fail",
+  "question_report_href": "question_report.html",
+  "index_href": "../index.html",
+  "index_root_rel": "..",
+  "metadata": {}
+}

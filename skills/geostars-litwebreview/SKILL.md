@@ -41,8 +41,10 @@ source type):
 
 ## Execution Protocol (Step 8 of `geostars-validation` or Standalone)
 
-Run all commands from the **top-level question output folder** (so `${PWD}` mounts cleanly at
-`/workspace`).
+Invoke the installed wrapper `<skill-dir>/scripts/litreview` (abbreviated `./scripts/litreview`
+below) from the **top-level question output folder** (do **not** `cd` into the skill
+directory) so `${PWD}` mounts cleanly at `/workspace`. The wrapper runs as your host
+UID:GID and automatically rewrites absolute paths under `${PWD}` to `/workspace`.
 
 ### 1. Prepare the Review Context (`./scripts/litreview prepare`)
 

@@ -1,0 +1,127 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide: GEE Codegen Audit & Multi-Sensor Replication",
+  "kicker": "GeoSTARS GEE Pipeline Validation — q0005 (eve_gee_codegen_jsc_large)",
+  "executive_summary": "Candidate arm eve_gee_codegen_jsc_large reported accurate published figures for the March 13, 2018 Stari put landslide in Hrvatska Kostajnica, Croatia (~5.0 ha area, ~60.0 m elevation drop, ~2.0 cm Sentinel-1 C-band DInSAR central displacement, and ~10 destroyed/heavily damaged households), but failed GEE pipeline validation: its analysis.py script loads zero Earth Engine datasets, orphans its 1.5 km AOI geometry, violates the gee_main() return contract, and hardcodes all four constants scraped via curl from Podolszki et al. (2022, Sensors 22(1):177). Independent GEE replication over Kubarnovo brdo recovers the 1.08 ha vegetation-stripped optical scar and 50.5 m Copernicus GLO-30 DEM relief while confirming that complex SLC DInSAR phase and household damage inventories are unavailable natively in Google Earth Engine.",
+  "metadata_pills": [
+    "Event: March 13, 2018 (Hrvatska Kostajnica, Croatia)",
+    "Candidate Arm: eve_gee_codegen_jsc_large (0 GEE Datasets Loaded)",
+    "Independent GEE Check: S2_SR_HARMONIZED + GLO-30 DEM + S1_GRD + GHSL_10m",
+    "Reference-Free Audit (ground_truth = null)"
+  ],
+  "kpis": [
+    {
+      "label": "Landslide Area (Candidate vs. GEE)",
+      "value": "5.0 vs. 1.08",
+      "unit": "ha",
+      "subtitle": "Candidate hardcoded ~5 ha (UAV/LiDAR rotational block); 10 m S2 detects 1.08 ha bare-soil scar.",
+      "accent": "alert",
+      "explanation": "Podolszki et al. (2022) mapped ~5 ha (~300 x 300 m) of active rotational landslide mass using UAV orthophotos, LiDAR, and field surveys, whereas 10 m Sentinel-2 optical change detection in GEE captures only the 1.08 ha vegetation-stripped bare-earth core."
+    },
+    {
+      "label": "Elevation Drop (Candidate vs. GEE)",
+      "value": "60.0 vs. 50.5",
+      "unit": "m",
+      "subtitle": "Literature ~60-61 m (175 m crown to 114 m toe); 30 m GLO-30 DEM across bare scar yields 50.5 m.",
+      "accent": "warn",
+      "explanation": "Vertical relief from crown scarp to toe on Kubarnovo brdo hill. The 30 m Copernicus GLO-30 DSM over the optical bare-soil scar captures 50.5 m of the 61 m total UAV/LiDAR relief."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR",
+      "value": "2.0",
+      "unit": "cm (SLC external)",
+      "subtitle": "Hardcoded from SBAS-DInSAR literature; GEE hosts only S1_GRD amplitude (+0.57 dB change).",
+      "accent": "alert",
+      "explanation": "C-band Sentinel-1 (wavelength ~5.6 cm) wraps phase every ~2.8 cm (half-wavelength), causing severe aliasing and coherence loss on rapid metre-scale landslides; moreover, GEE lacks Single Look Complex (SLC) phase imagery needed to compute DInSAR."
+    },
+    {
+      "label": "Destroyed / Damaged Households",
+      "value": "10",
+      "unit": "households",
+      "subtitle": "Corroborated by Croatian MPGI & CGS (~7-12 homes), but not computable from GEE rasters (2.2 GHSL proxy).",
+      "accent": "warn",
+      "explanation": "Official Croatian reconstruction and geological survey records confirm ~10 destroyed or heavily damaged houses along Stari put, a civil-impact metric that cannot be derived directly from 10-30 m satellite rasters."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Hardcoded Literature Values vs. Independent GEE Multi-Sensor Replication",
+      "subtitle": "Comparison across the four sub-questions (normalized in native units alongside external literature bounds)",
+      "badge": "Provenance Audit",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Drop (m)",
+        "S1 DInSAR (cm) / GRD (dB)",
+        "Affected Households (count)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (Hardcoded from Podolszki et al. 2022)",
+          "data": [5.0, 60.0, 2.0, 10.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Independent GEE Execution (S2 + GLO-30 + S1_GRD + GHSL)",
+          "data": [1.08, 50.5, 0.57, 2.2],
+          "color": "#0369a1"
+        },
+        {
+          "label": "Published Literature Midpoint (Sensors 2022 / MPGI)",
+          "data": [5.0, 60.5, 2.0, 10.0],
+          "color": "#15803d"
+        }
+      ],
+      "y_axis_label": "Reported / Measured Magnitude",
+      "explanation": "Illustrates why Step 8 (litwebreview) finds 0% numerical discrepancy against Podolszki et al. (2022) while Steps 1-6 fail: the candidate copied literature constants rather than executing an Earth Engine workflow, whereas live GEE datasets capture partial optical/DEM proxies and lack SLC phase and building-damage labels."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Candidate Numbers Match Literature Yet Fail GEE Pipeline Validation",
+      "body": "Inspection of analysis.py and tool_trace.json shows that eve_gee_codegen_jsc_large queried CrossRef and downloaded MDPI Sensors 22(1):177 (Podolszki et al., 2022) inside its container, then assigned 5.0, 60.0, 2.0, and 10 as static Python floats/ints while leaving aoi = ee.Geometry.Point(16.5491384, 45.2228815).buffer(1500) completely unused.",
+      "explanation": "Under gee_pipeline validation, a GEE codegen arm must derive EO quantities through executable Earth Engine dataset operations rather than wrapping scraped text values in print statements."
+    },
+    {
+      "title": "Physical & Catalog Limits of GEE for DInSAR and Disaster Damage",
+      "body": "Google Earth Engine ingests COPERNICUS/S1_GRD (detected ground-range amplitude in dB, where complex radar phase has been discarded) rather than Level-1 Single Look Complex (SLC) bursts. True C-band DInSAR displacement (cm) and civil household damage counts inherently require external SLC interferometric processing (e.g., ESA SNAP / SBAS) and field/UAV damage surveys.",
+      "explanation": "Separates candidate implementation failure (zero GEE datasets loaded even for area and elevation relief) from genuine platform limits (SLC phase and building-level structural damage unavailability in GEE)."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Zero GEE Dataset Ingestion & Hardcoded Literature Constants",
+      "badge": "Critical Pipeline Defect",
+      "badge_tone": "alert",
+      "body": "Candidate analysis.py loads no ee.Image or ee.ImageCollection, leaves its OSM town-center buffer (~900 m ESE of Stari put) disconnected, and fails gee_main() tuple return validation.",
+      "interpretation": "Headline numbers are bibliographically accurate for the event only because they were copied from Podolszki et al. (2022), not computed via Earth Engine.",
+      "check_ids": ["INT-03", "INT-04", "SAN-02", "CMP-01", "CMP-02", "CMP-03", "FAC-01", "FAC-02"],
+      "explanation": "Covers all structural, sanity, compatibility, and code-factuality failures arising from non-computational hardcoding."
+    },
+    {
+      "title": "Optical Bare-Soil Scar vs. Full Rotational Block & C-Band Phase Aliasing",
+      "badge": "Sensor Physics",
+      "badge_tone": "moderate",
+      "body": "10 m Sentinel-2 NDVI/BSI change detects only the 1.08 ha vegetation-stripped scarp/chute (50.5 m GLO-30 relief), while vegetated displaced blocks require UAV/LiDAR DEMs (~5 ha, ~60 m drop). Meanwhile, Sentinel-1 C-band DInSAR (~2.8 cm half-wavelength) aliases rapid metre-scale collapse down to ~2 cm apparent central motion.",
+      "interpretation": "Explains both the Step 5 independent GEE replication gap and why the published 2 cm DInSAR value itself under-represents true multi-metre ground failure.",
+      "check_ids": ["CMP-04", "REP-10"],
+      "explanation": "Reconciles remote-sensing spatial/spectral resolution and SAR wavelength physics across Sentinel-2, Copernicus DEM, and Sentinel-1."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "replicated_map.html",
+      "href": "../replicated_map.html",
+      "description": "Interactive geemap Leaflet visualization of Sentinel-2 pre/post RGB (2017 vs. 2018), NDVI loss, and the detected Kubarnovo brdo / Stari put bare-soil landslide scar.",
+      "is_map": true,
+      "explanation": "Generated by validation_out/replicated_analysis.py during Step 5 independent GEE replication."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "litwebreview_report.md",
+      "description": "Step 8 Literature & Web Review citation dossier across 7 verified scholarly, government/agency, engineering, and news sources.",
+      "is_map": false,
+      "explanation": "Complete bibliography, comparability classifications (LIT-01), quantitative concordance table (LIT-03), and triangulation notes (LIT-05)."
+    }
+  ]
+}

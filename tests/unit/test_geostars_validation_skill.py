@@ -51,7 +51,7 @@ def test_live_html_report_lifecycle_and_xss_safety(tmp_path: Path, capsys: objec
         encoding="utf-8",
     )
 
-    # 1. Init from gee-analysis QuestionRecord JSON
+    # 1. Init from geostars-gee-analysis QuestionRecord JSON
     rc = valreport_main(
         [
             "init",

@@ -92,7 +92,7 @@ Every component reserves `<PREFIX>-00` for component-level `skipped` findings (`
 ## 5. `geostars-replication`
 - `prepare_replication(question, graph_raw)` -> returns the independent execution brief.
 - Independently implement and execute the Mermaid DAG on Google Earth Engine (using the
-  `gee-analysis` skill `./scripts/gee exec run --file <rep_script.py>`) without reusing
+  `geostars-gee-analysis` skill `./scripts/gee exec run --file <rep_script.py>`) without reusing
   numbers from the candidate answer.
 - `evaluate_replication(replicated_output=..., ground_truth=..., response_text=..., tolerance=0.1, execution_error=None)`
   - Extracts numbers from `<RESULT>` XML blocks first, then falls back to regex.
@@ -121,7 +121,7 @@ Every component reserves `<PREFIX>-00` for component-level `skipped` findings (`
   1. Call `generate_perturbations(graph_raw, alt_datasets=...)`.
   2. For each applicable perturbation axis (`temporal_shift`, `spatial_shift`,
      `threshold_variation`, `dataset_substitution`), adapt and run the GEE script via
-     `gee-analysis` (`./scripts/gee exec run` or `./scripts/gee sensitivity run`).
+     `geostars-gee-analysis` (`./scripts/gee exec run` or `./scripts/gee sensitivity run`).
   3. Call `evaluate_sensitivity(baseline_value=..., axis_results={...}, tolerance=0.15)` to
      compute `bounds_check`, `variance_check` (CV), and `convergence_check`.
 

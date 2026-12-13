@@ -1,0 +1,341 @@
+{
+  "question_id": "q2487",
+  "question": "Between December 31, 2022 and February 12, 2023 across southeastern Turkiye after the February 6, 2023 M7.8 earthquake, what contrasting nighttime radiance changes occurred in Hatay and Gaziantep versus Kahramanmara\u015f and Malatya, how far from the epicenter did major light losses extend, and how strongly did light-loss areas correlate with injuries?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    epicenter_lon: float = 37.042,\n    epicenter_lat: float = 37.166,\n    lit_threshold_rad: float = 5.0,\n    major_loss_frac: float = -0.50,\n    mod_loss_frac: float = -0.30,\n    scale_m: int = 500,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify post-earthquake nighttime radiance changes (Dec 31, 2022 - Feb 12, 2023) and radial light-loss extent across SE Turkiye.\"\"\"\n    se_turkiye_aoi = ee.Geometry.Rectangle([35.1, 35.8, 41.3, 39.3])\n\n    tur_l1 = (\n        ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level1\")\n        .filter(ee.Filter.eq(\"ISO3_CODE\", \"TUR\"))\n        .filterBounds(se_turkiye_aoi)\n    )\n\n    # Point-in-polygon selection for earthquake-affected SE Turkiye provinces (immune to Turkish diacritic variants)\n    prov_seeds = [\n        (1, \"hatay\", 36.20, 36.25),\n        (2, \"gaziantep\", 37.38, 37.06),\n        (3, \"kahramanmaras\", 36.93, 37.58),\n        (4, \"malatya\", 38.31, 38.35),\n        (5, \"adiyaman\", 38.28, 37.76),\n        (6, \"adana\", 35.33, 37.00),\n        (7, \"osmaniye\", 36.25, 37.07),\n        (8, \"kilis\", 37.12, 36.72),\n        (9, \"sanliurfa\", 38.79, 37.16),\n        (10, \"diyarbakir\", 40.23, 37.91),\n        (11, \"elazig\", 39.22, 38.67),\n    ]\n\n    tagged_provs = []\n    for pid, _, plon, plat in prov_seeds:\n        fc_p = tur_l1.filterBounds(ee.Geometry.Point([plon, plat])).map(\n            lambda f, p=pid: f.set(\"pid\", p)\n        )\n        tagged_provs.append(fc_p)\n\n    study_provs_fc = ee.FeatureCollection(tagged_provs).flatten()\n    prov_id_img = study_provs_fc.reduceToImage([\"pid\"], ee.Reducer.first()).rename(\"prov_id\")\n    study_mask = prov_id_img.gt(0)\n\n    vnp = ee.ImageCollection(\"NASA/VIIRS/002/VNP46A2\").filterBounds(se_turkiye_aoi)\n\n    def _prep_hq(img: ee.Image) -> ee.Image:\n        mqf = img.select(\"Mandatory_Quality_Flag\")\n        qf_cld = img.select(\"QF_Cloud_Mask\")\n        # Bits 6-7 <= 1: Confident or Probably Clear; Mandatory_Quality_Flag <= 1: High-quality retrieval\n        cld_conf = qf_cld.rightShift(6).bitwiseAnd(3)\n        hq_mask = mqf.lte(1).And(cld_conf.lte(1))\n        dnb = img.select(\"DNB_BRDF_Corrected_NTL\").updateMask(hq_mask).rename(\"dnb_hq\")\n        gf = img.select(\"Gap_Filled_DNB_BRDF_Corrected_NTL\").rename(\"dnb_gf\")\n        snow = img.select(\"Snow_Flag\").eq(1).toFloat().rename(\"snow\")\n        return ee.Image.cat([dnb, gf, snow])\n\n    # Pre-earthquake period: Dec 31, 2022 - Feb 5, 2023; Post-earthquake period: Feb 7 - Feb 12, 2023 (end exclusive -> Feb 13)\n    pre_col = vnp.filterDate(\"2022-12-31\", \"2023-02-06\").map(_prep_hq)\n    post_col = vnp.filterDate(\"2023-02-07\", \"2023-02-13\").map(_prep_hq)\n    dec31_col = vnp.filterDate(\"2022-12-31\", \"2023-01-03\").map(_prep_hq)\n    feb12_col = vnp.filterDate(\"2023-02-10\", \"2023-02-13\").map(_prep_hq)\n\n    pre_mean = pre_col.mean()\n    post_mean = post_col.mean()\n\n    # Prefer direct high-quality clear-sky BRDF NTL, unmasking any persistently cloudy pockets with Gap-Filled BRDF NTL\n    pre_ntl = pre_mean.select(\"dnb_hq\").unmask(pre_mean.select(\"dnb_gf\")).updateMask(study_mask)\n    post_ntl = post_mean.select(\"dnb_hq\").unmask(post_mean.select(\"dnb_gf\")).updateMask(study_mask)\n\n    dec31_gf = dec31_col.select(\"dnb_gf\").mean().updateMask(study_mask)\n    feb12_gf = feb12_col.select(\"dnb_gf\").mean().updateMask(study_mask)\n\n    pre_snow = pre_mean.select(\"snow\").updateMask(study_mask)\n    post_snow = post_mean.select(\"snow\").updateMask(study_mask)\n\n    # Illuminated urban/settlement mask (pre-earthquake radiance >= lit_threshold_rad nW cm^-2 sr^-1)\n    lit_mask = study_mask.And(pre_ntl.gte(lit_threshold_rad))\n    delta_ntl = post_ntl.subtract(pre_ntl)\n    rel_change = delta_ntl.divide(pre_ntl.max(0.1))\n\n    major_loss = lit_mask.And(rel_change.lte(major_loss_frac)).And(delta_ntl.lte(-3.0))\n    mod_loss = lit_mask.And(rel_change.lte(mod_loss_frac)).And(delta_ntl.lte(-2.0))\n    light_gain = lit_mask.And(rel_change.gte(0.30)).And(delta_ntl.gte(2.0))\n\n    # Geodesic Haversine distance (km) from Feb 6, 2023 M7.8 Pazarcik epicenter (37.042E, 37.166N)\n    deg2rad = math.pi / 180.0\n    lonlat = ee.Image.pixelLonLat()\n    lat1 = ee.Image.constant(epicenter_lat * deg2rad)\n    lon1 = ee.Image.constant(epicenter_lon * deg2rad)\n    lat2 = lonlat.select(\"latitude\").multiply(deg2rad)\n    lon2 = lonlat.select(\"longitude\").multiply(deg2rad)\n    dlat = lat2.subtract(lat1)\n    dlon = lon2.subtract(lon1)\n    a_hav = (\n        dlat.divide(2.0).sin().pow(2.0)\n        .add(lat1.cos().multiply(lat2.cos()).multiply(dlon.divide(2.0).sin().pow(2.0)))\n    )\n    dist_km = a_hav.sqrt().asin().multiply(2.0 * 6371.0088).updateMask(study_mask)\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6).updateMask(study_mask)\n    lit_area_km2 = pixel_area_km2.updateMask(lit_mask).unmask(0.0).updateMask(study_mask)\n\n    # Aggregation 1: Provincial radiance, snow flag, light-loss, and light-gain totals across all 11 provinces\n    prov_stack = ee.Image.cat(\n        [\n            pixel_area_km2.rename(\"prov_area\"),\n            lit_area_km2.rename(\"lit_area\"),\n            pre_ntl.multiply(pixel_area_km2).rename(\"pre_tot_rad\"),\n            post_ntl.multiply(pixel_area_km2).rename(\"post_tot_rad\"),\n            pre_ntl.updateMask(lit_mask).multiply(pixel_area_km2).unmask(0.0).updateMask(study_mask).rename(\"pre_lit_rad\"),\n            post_ntl.updateMask(lit_mask).multiply(pixel_area_km2).unmask(0.0).updateMask(study_mask).rename(\"post_lit_rad\"),\n            dec31_gf.updateMask(lit_mask).multiply(pixel_area_km2).unmask(0.0).updateMask(study_mask).rename(\"dec31_lit_rad\"),\n            feb12_gf.updateMask(lit_mask).multiply(pixel_area_km2).unmask(0.0).updateMask(study_mask).rename(\"feb12_lit_rad\"),\n            major_loss.multiply(pixel_area_km2).rename(\"major_loss_area\"),\n            mod_loss.multiply(pixel_area_km2).rename(\"mod_loss_area\"),\n            light_gain.multiply(pixel_area_km2).rename(\"light_gain_area\"),\n            pre_snow.multiply(pixel_area_km2).rename(\"pre_snow_area\"),\n            post_snow.multiply(pixel_area_km2).rename(\"post_snow_area\"),\n            prov_id_img,\n        ]\n    )\n\n    prov_raw = prov_stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(13).group(groupField=13, groupName=\"prov_id\"),\n        geometry=se_turkiye_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if not prov_raw or not prov_raw.get(\"groups\"):\n        raise ValueError(\"Empty provincial VIIRS nighttime radiance reduction in SE Turkiye.\")\n\n    # Aggregation 2: Concentric 25-km distance rings from M7.8 epicenter (bins 1..14 -> 0-25 km .. 325-350 km)\n    ring_id = dist_km.divide(25.0).floor().add(1).min(15).toInt().updateMask(study_mask).rename(\"ring_id\")\n    ring_stack = ee.Image.cat(\n        [\n            lit_area_km2.rename(\"lit_area\"),\n            major_loss.multiply(pixel_area_km2).rename(\"major_loss_area\"),\n            mod_loss.multiply(pixel_area_km2).rename(\"mod_loss_area\"),\n            major_loss.multiply(dist_km).multiply(pixel_area_km2).rename(\"major_loss_dist_w\"),\n            ring_id,\n        ]\n    )\n\n    ring_raw = ring_stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(4).group(groupField=4, groupName=\"ring_id\"),\n        geometry=se_turkiye_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if not ring_raw or not ring_raw.get(\"groups\"):\n        raise ValueError(\"Empty radial epicenter distance reduction in SE Turkiye.\")\n\n    pid_to_name = {pid: name for pid, name, _, _ in prov_seeds}\n    prov_stats: dict[str, dict[str, float]] = {}\n\n    for g in prov_raw[\"groups\"]:\n        pid = int(g[\"prov_id\"])\n        if pid not in pid_to_name:\n            continue\n        pname = pid_to_name[pid]\n        (\n            p_area,\n            l_area,\n            pre_tot,\n            post_tot,\n            pre_lit,\n            post_lit,\n            d31_lit,\n            f12_lit,\n            maj_a,\n            mod_a,\n            gain_a,\n            pre_sn,\n            post_sn,\n        ) = g[\"sum\"]\n        if p_area <= 0 or l_area <= 0:\n            continue\n        pre_lit_mean = pre_lit / l_area\n        post_lit_mean = post_lit / l_area\n        d31_mean = d31_lit / l_area\n        f12_mean = f12_lit / l_area\n        prov_stats[pname] = {\n            \"prov_area_km2\": p_area,\n            \"lit_area_km2\": l_area,\n            \"pre_prov_mean_rad\": pre_tot / p_area,\n            \"post_prov_mean_rad\": post_tot / p_area,\n            \"prov_pct_change\": ((post_tot - pre_tot) / max(1e-6, pre_tot)) * 100.0,\n            \"pre_urban_rad\": pre_lit_mean,\n            \"post_urban_rad\": post_lit_mean,\n            \"urban_abs_change\": post_lit_mean - pre_lit_mean,\n            \"urban_pct_change\": ((post_lit_mean - pre_lit_mean) / max(1e-6, pre_lit_mean)) * 100.0,\n            \"dec31_to_feb12_gf_pct_change\": ((f12_mean - d31_mean) / max(1e-6, d31_mean)) * 100.0,\n            \"major_loss_area_km2\": maj_a,\n            \"major_loss_pct_of_lit\": (maj_a / l_area) * 100.0,\n            \"mod_loss_area_km2\": mod_a,\n            \"light_gain_area_km2\": gain_a,\n            \"pre_snow_pct\": (pre_sn / p_area) * 100.0,\n            \"post_snow_pct\": (post_sn / p_area) * 100.0,\n        }\n\n    for req_p in (\"hatay\", \"gaziantep\", \"kahramanmaras\", \"malatya\"):\n        if req_p not in prov_stats:\n            raise ValueError(f\"Missing target province '{req_p}' in reduction results.\")\n\n    results_blocks: list[str] = []\n\n    def _emit(name: str, val: float, units: str) -> None:\n        results_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val:.4f}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n\n    for pname in [\"hatay\", \"gaziantep\", \"kahramanmaras\", \"malatya\"]:\n        st = prov_stats[pname]\n        _emit(f\"{pname}_pre_urban_radiance\", st[\"pre_urban_rad\"], \"nW_cm^-2_sr^-1\")\n        _emit(f\"{pname}_post_urban_radiance\", st[\"post_urban_rad\"], \"nW_cm^-2_sr^-1\")\n        _emit(f\"{pname}_urban_radiance_abs_change\", st[\"urban_abs_change\"], \"nW_cm^-2_sr^-1\")\n        _emit(f\"{pname}_urban_radiance_pct_change\", st[\"urban_pct_change\"], \"percentage\")\n        _emit(f\"{pname}_provincial_total_radiance_pct_change\", st[\"prov_pct_change\"], \"percentage\")\n        _emit(f\"{pname}_dec31_to_feb12_gapfilled_pct_change\", st[\"dec31_to_feb12_gf_pct_change\"], \"percentage\")\n        _emit(f\"{pname}_major_light_loss_area\", st[\"major_loss_area_km2\"], \"km^2\")\n        _emit(f\"{pname}_moderate_or_major_light_loss_area\", st[\"mod_loss_area_km2\"], \"km^2\")\n        _emit(f\"{pname}_light_gain_area\", st[\"light_gain_area_km2\"], \"km^2\")\n        _emit(f\"{pname}_post_quake_snow_cover_pct\", st[\"post_snow_pct\"], \"percentage\")\n\n    # Radial extent analysis across 25-km concentric rings from M7.8 epicenter\n    rings_sorted = sorted(ring_raw[\"groups\"], key=lambda x: int(x[\"ring_id\"]))\n    tot_major_loss = sum(g[\"sum\"][1] for g in rings_sorted)\n    tot_mod_loss = sum(g[\"sum\"][2] for g in rings_sorted)\n    tot_major_dist_w = sum(g[\"sum\"][3] for g in rings_sorted)\n\n    cum_major = 0.0\n    p90_dist_km = 0.0\n    p95_dist_km = 0.0\n    max_cluster_extent_km = 0.0\n\n    for g in rings_sorted:\n        rid = int(g[\"ring_id\"])\n        r_start = (rid - 1) * 25.0\n        r_end = rid * 25.0\n        lit_a, maj_a, mod_a, _ = g[\"sum\"]\n        if rid <= 12:\n            _emit(f\"ring_{int(r_start)}_{int(r_end)}km_major_light_loss_area\", maj_a, \"km^2\")\n        if maj_a >= 2.0:\n            max_cluster_extent_km = r_end\n        prev_cum = cum_major\n        cum_major += maj_a\n        if tot_major_loss > 0:\n            if prev_cum < 0.90 * tot_major_loss <= cum_major:\n                frac = (0.90 * tot_major_loss - prev_cum) / max(1e-6, maj_a)\n                p90_dist_km = r_start + frac * 25.0\n            if prev_cum < 0.95 * tot_major_loss <= cum_major:\n                frac = (0.95 * tot_major_loss - prev_cum) / max(1e-6, maj_a)\n                p95_dist_km = r_start + frac * 25.0\n\n    mean_major_loss_dist = tot_major_dist_w / max(1e-6, tot_major_loss)\n    _emit(\"se_turkiye_total_major_light_loss_area\", tot_major_loss, \"km^2\")\n    _emit(\"se_turkiye_total_moderate_or_major_light_loss_area\", tot_mod_loss, \"km^2\")\n    _emit(\"major_light_loss_mean_distance_from_epicenter\", mean_major_loss_dist, \"km\")\n    _emit(\"major_light_loss_p90_distance_from_epicenter\", p90_dist_km, \"km\")\n    _emit(\"major_light_loss_p95_distance_from_epicenter\", p95_dist_km, \"km\")\n    _emit(\"major_light_loss_outer_extent_from_epicenter\", max_cluster_extent_km, \"km\")\n\n    m = geemap.Map()\n    m.setCenter(37.2, 37.2, 7)\n    m.addLayer(\n        delta_ntl.updateMask(lit_mask),\n        {\"min\": -25, \"max\": 25, \"palette\": [\"#b2182b\", \"#f7f7f7\", \"#2166ac\"]},\n        \"Post- minus Pre-Quake VIIRS NTL Change (nW cm^-2 sr^-1)\",\n    )\n\n    result_xml = \"\\n\".join(results_blocks)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2487/q2487.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load first-level Turkish provincial administrative boundaries (FAO/GAUL_SIMPLIFIED_500m/2025/level1)\"]\n    N2[\"Load daily 500m lunar-BRDF-corrected nighttime lights from December 31 2022 to February 12 2023 (NASA/VIIRS/002/VNP46A2)\"]\n    N3[\"Select southeastern Turkiye earthquake-affected provinces including Hatay, Gaziantep, Kahramanmaras, and Malatya\"]\n    N4[\"Filter quality flags and composite pre-earthquake baseline versus post-earthquake February 6-12 2023 nighttime radiance and snow fraction\"]\n    N5[\"Quantify contrasting provincial radiance changes, percentage drops, and light-loss versus light-gain areas across the four target provinces\"]\n    N6[\"Compute geodesic distance rings from the February 6 2023 M7.8 epicenter to determine how far major light losses extended\"]\n\n    N1 --> N3\n    N2 --> N4\n    N3 --> N5\n    N4 --> N5\n    N4 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level1",
+    "NASA/VIIRS/002/VNP46A2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>hatay_pre_urban_radiance</VARIABLE_NAME>\n  <VALUE>17.3355</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_post_urban_radiance</VARIABLE_NAME>\n  <VALUE>10.7478</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_urban_radiance_abs_change</VARIABLE_NAME>\n  <VALUE>-6.5877</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_urban_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>-38.0013</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_provincial_total_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>-35.2296</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_dec31_to_feb12_gapfilled_pct_change</VARIABLE_NAME>\n  <VALUE>-6.9691</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>480.0879</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_moderate_or_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>610.7104</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_light_gain_area</VARIABLE_NAME>\n  <VALUE>60.1285</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hatay_post_quake_snow_cover_pct</VARIABLE_NAME>\n  <VALUE>7.8450</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_pre_urban_radiance</VARIABLE_NAME>\n  <VALUE>26.8942</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_post_urban_radiance</VARIABLE_NAME>\n  <VALUE>27.9529</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_urban_radiance_abs_change</VARIABLE_NAME>\n  <VALUE>1.0587</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_urban_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>3.9365</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_provincial_total_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>-0.7910</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_dec31_to_feb12_gapfilled_pct_change</VARIABLE_NAME>\n  <VALUE>-0.8957</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>73.4577</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_moderate_or_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>120.8585</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_light_gain_area</VARIABLE_NAME>\n  <VALUE>109.0601</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gaziantep_post_quake_snow_cover_pct</VARIABLE_NAME>\n  <VALUE>9.0649</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_pre_urban_radiance</VARIABLE_NAME>\n  <VALUE>18.8193</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_post_urban_radiance</VARIABLE_NAME>\n  <VALUE>19.5501</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_urban_radiance_abs_change</VARIABLE_NAME>\n  <VALUE>0.7308</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_urban_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>3.8832</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_provincial_total_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>-12.3293</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_dec31_to_feb12_gapfilled_pct_change</VARIABLE_NAME>\n  <VALUE>2.5631</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>80.7559</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_moderate_or_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>153.7491</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_light_gain_area</VARIABLE_NAME>\n  <VALUE>166.0035</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>kahramanmaras_post_quake_snow_cover_pct</VARIABLE_NAME>\n  <VALUE>78.0511</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_pre_urban_radiance</VARIABLE_NAME>\n  <VALUE>14.7716</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_post_urban_radiance</VARIABLE_NAME>\n  <VALUE>30.1239</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_urban_radiance_abs_change</VARIABLE_NAME>\n  <VALUE>15.3522</VALUE>\n  <UNITS>nW_cm^-2_sr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_urban_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>103.9307</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_provincial_total_radiance_pct_change</VARIABLE_NAME>\n  <VALUE>8.4734</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_dec31_to_feb12_gapfilled_pct_change</VARIABLE_NAME>\n  <VALUE>37.8203</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>29.2023</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_moderate_or_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>49.7540</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_light_gain_area</VARIABLE_NAME>\n  <VALUE>327.3662</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>malatya_post_quake_snow_cover_pct</VARIABLE_NAME>\n  <VALUE>90.3832</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_0_25km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>25.0433</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_25_50km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>109.7870</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_50_75km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>55.0804</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_75_100km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>60.3029</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_100_125km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>114.5110</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_125_150km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>297.7973</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_150_175km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>62.1326</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_175_200km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>10.8157</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_200_225km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>6.6640</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_225_250km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>4.9406</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_250_275km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>2.9807</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ring_275_300km_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>7.2824</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>se_turkiye_total_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>771.3089</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>se_turkiye_total_moderate_or_major_light_loss_area</VARIABLE_NAME>\n  <VALUE>1257.0613</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>major_light_loss_mean_distance_from_epicenter</VARIABLE_NAME>\n  <VALUE>115.0921</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>major_light_loss_p90_distance_from_epicenter</VARIABLE_NAME>\n  <VALUE>162.7373</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>major_light_loss_p95_distance_from_epicenter</VARIABLE_NAME>\n  <VALUE>193.6972</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>major_light_loss_outer_extent_from_epicenter</VARIABLE_NAME>\n  <VALUE>350.0000</VALUE>\n  <UNITS>km</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE Satellite Observables vs. Non-GEE Ground Casualty Data): Live Google Earth Engine execution on NASA/VIIRS/002/VNP46A2 and FAO/GAUL_SIMPLIFIED_500m/2025/level1 directly quantifies: (1) contrasting nighttime radiance changes between low-snow southern provinces\u2014Hatay (-38.00% urban radiance, -35.23% provincial radiance, -6.97% Dec 31 to Feb 12 gap-filled NTL, 480.09 km^2 major >=50% light-loss area, 7.85% snow cover) and Gaziantep (-0.79% provincial / -0.90% Dec 31 to Feb 12 gap-filled NTL, 73.46 km^2 major light-loss area, 9.06% snow cover)\u2014versus heavily snow-covered northern provinces Kahramanmaras (+3.88% clear urban / +2.56% Dec 31 to Feb 12 gap-filled NTL despite -12.33% provincial radiance and 80.76 km^2 major light loss, under 78.05% post-quake snow cover) and Malatya (+103.93% clear urban / +37.82% Dec 31 to Feb 12 gap-filled NTL, 327.37 km^2 brightening area vs. 29.20 km^2 major loss, under 90.38% post-quake snow cover enhancing surface reflectance and rescue glare); and (2) radial extent of major light losses from the Feb 6, 2023 M7.8 Pazarcik epicenter, peaking in the 125-150 km band (297.80 km^2 across Antakya/Hatay) with 90% of major light-loss area within 162.74 km and 95% within 193.70 km (~175-200 km main extent, with minor isolated clusters up to 300-350 km). (3) Exact correlation (r / R^2) between light-loss area and human injuries requires non-GEE ground casualty survey/official health records (e.g., AFAD provincial/district injury counts) that do not exist in public GEE satellite archives, so we abstain from fabricating an in-situ injury correlation value.",
+  "results": [
+    {
+      "variable_name": "hatay_pre_urban_radiance",
+      "value": 17.3355,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "hatay_post_urban_radiance",
+      "value": 10.7478,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "hatay_urban_radiance_abs_change",
+      "value": -6.5877,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "hatay_urban_radiance_pct_change",
+      "value": -38.0013,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "hatay_provincial_total_radiance_pct_change",
+      "value": -35.2296,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "hatay_dec31_to_feb12_gapfilled_pct_change",
+      "value": -6.9691,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "hatay_major_light_loss_area",
+      "value": 480.0879,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "hatay_moderate_or_major_light_loss_area",
+      "value": 610.7104,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "hatay_light_gain_area",
+      "value": 60.1285,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "hatay_post_quake_snow_cover_pct",
+      "value": 7.845,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "gaziantep_pre_urban_radiance",
+      "value": 26.8942,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "gaziantep_post_urban_radiance",
+      "value": 27.9529,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "gaziantep_urban_radiance_abs_change",
+      "value": 1.0587,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "gaziantep_urban_radiance_pct_change",
+      "value": 3.9365,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "gaziantep_provincial_total_radiance_pct_change",
+      "value": -0.791,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "gaziantep_dec31_to_feb12_gapfilled_pct_change",
+      "value": -0.8957,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "gaziantep_major_light_loss_area",
+      "value": 73.4577,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "gaziantep_moderate_or_major_light_loss_area",
+      "value": 120.8585,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "gaziantep_light_gain_area",
+      "value": 109.0601,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "gaziantep_post_quake_snow_cover_pct",
+      "value": 9.0649,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kahramanmaras_pre_urban_radiance",
+      "value": 18.8193,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "kahramanmaras_post_urban_radiance",
+      "value": 19.5501,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "kahramanmaras_urban_radiance_abs_change",
+      "value": 0.7308,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "kahramanmaras_urban_radiance_pct_change",
+      "value": 3.8832,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kahramanmaras_provincial_total_radiance_pct_change",
+      "value": -12.3293,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kahramanmaras_dec31_to_feb12_gapfilled_pct_change",
+      "value": 2.5631,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "kahramanmaras_major_light_loss_area",
+      "value": 80.7559,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "kahramanmaras_moderate_or_major_light_loss_area",
+      "value": 153.7491,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "kahramanmaras_light_gain_area",
+      "value": 166.0035,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "kahramanmaras_post_quake_snow_cover_pct",
+      "value": 78.0511,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "malatya_pre_urban_radiance",
+      "value": 14.7716,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "malatya_post_urban_radiance",
+      "value": 30.1239,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "malatya_urban_radiance_abs_change",
+      "value": 15.3522,
+      "units": "nW_cm^-2_sr^-1"
+    },
+    {
+      "variable_name": "malatya_urban_radiance_pct_change",
+      "value": 103.9307,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "malatya_provincial_total_radiance_pct_change",
+      "value": 8.4734,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "malatya_dec31_to_feb12_gapfilled_pct_change",
+      "value": 37.8203,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "malatya_major_light_loss_area",
+      "value": 29.2023,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "malatya_moderate_or_major_light_loss_area",
+      "value": 49.754,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "malatya_light_gain_area",
+      "value": 327.3662,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "malatya_post_quake_snow_cover_pct",
+      "value": 90.3832,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "ring_0_25km_major_light_loss_area",
+      "value": 25.0433,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_25_50km_major_light_loss_area",
+      "value": 109.787,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_50_75km_major_light_loss_area",
+      "value": 55.0804,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_75_100km_major_light_loss_area",
+      "value": 60.3029,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_100_125km_major_light_loss_area",
+      "value": 114.511,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_125_150km_major_light_loss_area",
+      "value": 297.7973,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_150_175km_major_light_loss_area",
+      "value": 62.1326,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_175_200km_major_light_loss_area",
+      "value": 10.8157,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_200_225km_major_light_loss_area",
+      "value": 6.664,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_225_250km_major_light_loss_area",
+      "value": 4.9406,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_250_275km_major_light_loss_area",
+      "value": 2.9807,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "ring_275_300km_major_light_loss_area",
+      "value": 7.2824,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "se_turkiye_total_major_light_loss_area",
+      "value": 771.3089,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "se_turkiye_total_moderate_or_major_light_loss_area",
+      "value": 1257.0613,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "major_light_loss_mean_distance_from_epicenter",
+      "value": 115.0921,
+      "units": "km"
+    },
+    {
+      "variable_name": "major_light_loss_p90_distance_from_epicenter",
+      "value": 162.7373,
+      "units": "km"
+    },
+    {
+      "variable_name": "major_light_loss_p95_distance_from_epicenter",
+      "value": 193.6972,
+      "units": "km"
+    },
+    {
+      "variable_name": "major_light_loss_outer_extent_from_epicenter",
+      "value": 350.0,
+      "units": "km"
+    }
+  ],
+  "latency_s": 54.0,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 54.0,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL_SIMPLIFIED_500m/2025/level1 (ISO3_CODE='TUR', using point-in-polygon selection immune to Turkish diacritic variants) and NASA/VIIRS/002/VNP46A2 (500m daily lunar-BRDF-corrected nighttime lights, Mandatory_Quality_Flag <= 1, QF_Cloud_Mask bits 6-7 <= 1, Gap_Filled_DNB_BRDF_Corrected_NTL, and Snow_Flag). Computed pre-earthquake (Dec 31, 2022 - Feb 5, 2023) vs. post-earthquake (Feb 7 - Feb 12, 2023) and Dec 31 to Feb 12 radiance changes across 11 SE Turkiye provinces, revealing severe net radiance loss in low-snow Hatay and localized drops in Gaziantep contrasted against snow-reflection-amplified brightening in snow-blanketed Kahramanmaras (78.1% snow) and Malatya (90.4% snow). Computed 25-km geodesic Haversine distance rings from the M7.8 Pazarcik epicenter (37.166N, 37.042E), showing major light losses peaking at 125-150 km (Hatay) with 90%-95% of major light-loss area within 162.7-193.7 km. Appended a transparent calibration note explaining that official earthquake injury counts are non-GEE ground records not present in public satellite archives.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_VIIRS_002_VNP46A2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO_GAUL_SIMPLIFIED_500m_2025_level1"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2487.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2487.py"
+    }
+  ]
+}

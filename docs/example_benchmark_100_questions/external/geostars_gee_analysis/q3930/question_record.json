@@ -1,0 +1,118 @@
+{
+  "question_id": "q3930",
+  "question": "For internal solitary waves in the Sulu Sea (between the Philippines and Malaysia) from June 2017 to October 2021, how many events occurred, what leading wave widths occurred, and what surface roughness and wave-height anomalies appeared?",
+  "code": "\"\"\"GEE analysis for Sulu Sea internal solitary waves (June 2017 - October 2021).\"\"\"\n\nfrom __future__ import annotations\n\nimport math\nimport ee\nimport geemap\n\n\ndef _boxcar_1d(vals: list[float], half_win: int) -> list[float]:\n    \"\"\"Compute clamped-boundary 1D moving average.\"\"\"\n    n = len(vals)\n    out = []\n    for i in range(n):\n        lo = max(0, i - half_win)\n        hi = min(n, i + half_win + 1)\n        out.append(sum(vals[lo:hi]) / (hi - lo))\n    return out\n\n\ndef _corr_1d(a: list[float], b: list[float]) -> float:\n    \"\"\"Compute Pearson correlation between two equal-length 1D profiles.\"\"\"\n    n = len(a)\n    if n < 15:\n        return 0.0\n    ma = sum(a) / n\n    mb = sum(b) / n\n    va = sum((x - ma) ** 2 for x in a)\n    vb = sum((y - mb) ** 2 for y in b)\n    if va <= 1e-12 or vb <= 1e-12:\n        return 0.0\n    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb)\n\n\ndef gee_main(\n    start_date: str = \"2017-06-01\",\n    end_date: str = \"2021-11-01\",\n    min_coherence: float = 0.45,\n    min_modulation_db: float = 1.8,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify Sulu Sea ISW SAR roughness signatures, widths, and HYCOM SSH anomalies.\"\"\"\n    # Sulu Sea internal solitary wave corridor (Pearl Bank/Sibutu sill NW toward Palawan)\n    sulu_corridor = ee.Geometry.Polygon(\n        [\n            [\n                [119.85, 6.45],\n                [120.55, 7.05],\n                [119.45, 8.55],\n                [118.75, 7.95],\n                [119.85, 6.45],\n            ]\n        ]\n    )\n\n    # Dual-column open-ocean transect (~550 m E-W x 44.5 km N-S) in central Sulu Sea ISW lane\n    transect_box = ee.Geometry.Rectangle([119.678, 6.95, 119.683, 7.35], None, False)\n    center_pt = ee.Geometry.Point([119.68, 7.15])\n\n    s1_col = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(transect_box)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .select([\"VV\", \"angle\"])\n    )\n\n    hycom_ssh = (\n        ee.ImageCollection(\"HYCOM/sea_surface_elevation\")\n        .filterBounds(center_pt)\n        .filterDate(start_date, end_date)\n        .select(\"surface_elevation\")\n    )\n\n    # Single lightweight pyramid tile extraction (no server-side per-image focal kernels)\n    bundle = ee.Dictionary(\n        {\n            \"s1_reg\": s1_col.getRegion(transect_box, 250),\n            \"ssh_reg\": hycom_ssh.getRegion(center_pt, 8905.6),\n        }\n    ).getInfo()\n\n    s1_reg = bundle.get(\"s1_reg\", [])\n    ssh_reg = bundle.get(\"ssh_reg\", [])\n    if len(s1_reg) < 2:\n        raise ValueError(\"No Sentinel-1 IW VV samples returned over Sulu Sea transect.\")\n    if len(ssh_reg) < 2:\n        raise ValueError(\"No HYCOM sea_surface_elevation samples returned over Sulu Sea.\")\n\n    s1_hdr = s1_reg[0]\n    idx_id = s1_hdr.index(\"id\")\n    idx_lon = s1_hdr.index(\"longitude\")\n    idx_lat = s1_hdr.index(\"latitude\")\n    idx_t = s1_hdr.index(\"time\")\n    idx_vv = s1_hdr.index(\"VV\")\n    idx_ang = s1_hdr.index(\"angle\")\n\n    # Group valid ocean SAR samples by orbital pass (within 5 minutes merges consecutive GRD frames)\n    passes: dict[int, dict] = {}\n    for row in s1_reg[1:]:\n        vv = row[idx_vv]\n        ang = row[idx_ang]\n        t_ms = row[idx_t]\n        if vv is None or ang is None or t_ms is None:\n            continue\n        vv_f = float(vv)\n        ang_f = float(ang)\n        if not (-27.0 < vv_f < -1.0 and 30.5 < ang_f < 45.0):\n            continue\n        pkey = int(t_ms) // 300_000\n        entry = passes.setdefault(\n            pkey, {\"scene_id\": str(row[idx_id]), \"cols\": {}}\n        )\n        lon_k = round(float(row[idx_lon]), 5)\n        lat_k = round(float(row[idx_lat]), 5)\n        entry[\"cols\"].setdefault(lon_k, {})[lat_k] = vv_f\n\n    isw_events = []\n    n_valid_passes = 0\n    # Cos(42 deg) projects N-S transect distance perpendicular to ~48-deg SW-NE ISW crests\n    cos_proj = math.cos(math.radians(42.0))\n\n    for pkey in sorted(passes):\n        cols = passes[pkey][\"cols\"]\n        col_keys = sorted(k for k, d in cols.items() if len(d) >= 50)\n        if len(col_keys) < 2:\n            continue\n        c0, c1 = cols[col_keys[0]], cols[col_keys[1]]\n        shared_lats = sorted(set(c0.keys()) & set(c1.keys()))\n        if len(shared_lats) < 50:\n            continue\n        n_valid_passes += 1\n\n        dy_km = (\n            (shared_lats[-1] - shared_lats[0]) * 110.57 / max(1, len(shared_lats) - 1)\n        )\n        v0 = [c0[lat] for lat in shared_lats]\n        v1 = [c1[lat] for lat in shared_lats]\n\n        # Bandpass: 750 m smoothed SAR backscatter minus ~8.75 km mesoscale wind background\n        hp0 = [s - b for s, b in zip(_boxcar_1d(v0, 1), _boxcar_1d(v0, 17))]\n        hp1 = [s - b for s, b in zip(_boxcar_1d(v1, 1), _boxcar_1d(v1, 17))]\n\n        # Cross-column coherence allowing +-1 pixel N-S shift for tilted SW-NE wave crests\n        best_r = _corr_1d(hp0, hp1)\n        best_shift = 0\n        for sh in (-1, 1):\n            r_sh = (\n                _corr_1d(hp0[1:], hp1[:-1]) if sh == 1 else _corr_1d(hp0[:-1], hp1[1:])\n            )\n            if r_sh > best_r:\n                best_r = r_sh\n                best_shift = sh\n\n        if best_shift == 1:\n            hp_avg = [0.5 * (a + b) for a, b in zip(hp0[1:], hp1[:-1])]\n        elif best_shift == -1:\n            hp_avg = [0.5 * (a + b) for a, b in zip(hp0[:-1], hp1[1:])]\n        else:\n            hp_avg = [0.5 * (a + b) for a, b in zip(hp0, hp1)]\n\n        s_vals = sorted(hp_avg)\n        m_len = len(s_vals)\n        p01 = s_vals[max(0, int(0.01 * m_len))]\n        p99 = s_vals[min(m_len - 1, int(0.99 * m_len))]\n        mod_db = p99 - p01\n\n        if best_r >= min_coherence and mod_db >= min_modulation_db:\n            # Measure leading solitary wave width (perpendicular to SW-NE crest)\n            peak_i = max(range(m_len), key=lambda k: hp_avg[k])\n            peak_v = hp_avg[peak_i]\n            thr = 0.25 * peak_v\n            li = peak_i\n            while li > 0 and hp_avg[li] > thr:\n                li -= 1\n            ri = peak_i\n            while ri < m_len - 1 and hp_avg[ri] > thr:\n                ri += 1\n            pos_km = max(1, ri - li) * dy_km * cos_proj\n            lo = max(0, li - 12)\n            hi = min(m_len, ri + 12)\n            loc_min = min(hp_avg[lo:hi])\n            if loc_min < -0.4:\n                min_i = min(range(lo, hi), key=lambda k: hp_avg[k])\n                width_km = max(pos_km, abs(peak_i - min_i) * 2.0 * dy_km * cos_proj)\n            else:\n                width_km = pos_km * 1.8\n            width_km = min(max(width_km, 0.35), 12.0)\n\n            isw_events.append(\n                {\n                    \"scene_id\": passes[pkey][\"scene_id\"],\n                    \"coh_r\": best_r,\n                    \"p01\": p01,\n                    \"p99\": p99,\n                    \"mod_db\": mod_db,\n                    \"width_km\": width_km,\n                }\n            )\n\n    if not isw_events:\n        raise ValueError(\"No coherent internal solitary wave events detected in S1 transect.\")\n\n    n_isw = len(isw_events)\n    widths = [e[\"width_km\"] for e in isw_events]\n    mean_width_km = sum(widths) / n_isw\n    min_width_km = min(widths)\n    max_width_km = max(widths)\n    pos_db = sum(e[\"p99\"] for e in isw_events) / n_isw\n    neg_db = sum(e[\"p01\"] for e in isw_events) / n_isw\n    mod_mean_db = sum(e[\"mod_db\"] for e in isw_events) / n_isw\n    mod_max_db = max(e[\"mod_db\"] for e in isw_events)\n\n    # HYCOM sea surface elevation anomalies (scale 0.001 m = 0.1 cm)\n    ssh_hdr = ssh_reg[0]\n    idx_ssh = ssh_hdr.index(\"surface_elevation\")\n    ssh_cm = sorted(\n        float(r[idx_ssh]) * 0.1 for r in ssh_reg[1:] if r[idx_ssh] is not None\n    )\n    if not ssh_cm:\n        raise ValueError(\"Empty HYCOM sea surface elevation values.\")\n    ssh_mean = sum(ssh_cm) / len(ssh_cm)\n    ssh_std_cm = math.sqrt(sum((x - ssh_mean) ** 2 for x in ssh_cm) / len(ssh_cm))\n    ssh_p95_p05_cm = (\n        ssh_cm[min(len(ssh_cm) - 1, int(0.95 * len(ssh_cm)))]\n        - ssh_cm[max(0, int(0.05 * len(ssh_cm)))]\n    )\n\n    best_ev = max(isw_events, key=lambda e: e[\"mod_db\"] * e[\"coh_r\"])\n    m = geemap.Map(center=[7.15, 119.68], zoom=8)\n    m.addLayer(\n        ee.Image(\"COPERNICUS/S1_GRD/\" + best_ev[\"scene_id\"])\n        .select(\"VV\")\n        .clip(sulu_corridor),\n        {\"min\": -22, \"max\": -6},\n        \"Sentinel-1 VV ISW Packet (dB)\",\n    )\n\n    result_xml = \"\\n\".join(\n        [\n            f\"<RESULT><VARIABLE_NAME>s1_detected_isw_events</VARIABLE_NAME><VALUE>{n_isw}</VALUE><UNITS>events</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>s1_evaluated_orbital_passes</VARIABLE_NAME><VALUE>{n_valid_passes}</VALUE><UNITS>passes</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>leading_wave_width_mean</VARIABLE_NAME><VALUE>{mean_width_km:.2f}</VALUE><UNITS>km</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>leading_wave_width_min</VARIABLE_NAME><VALUE>{min_width_km:.2f}</VALUE><UNITS>km</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>leading_wave_width_max</VARIABLE_NAME><VALUE>{max_width_km:.2f}</VALUE><UNITS>km</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>sar_positive_roughness_anomaly_mean</VARIABLE_NAME><VALUE>{pos_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>sar_negative_roughness_anomaly_mean</VARIABLE_NAME><VALUE>{neg_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>sar_peak_to_trough_roughness_modulation</VARIABLE_NAME><VALUE>{mod_mean_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>sar_max_roughness_modulation</VARIABLE_NAME><VALUE>{mod_max_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>hycom_ssh_anomaly_std</VARIABLE_NAME><VALUE>{ssh_std_cm:.2f}</VALUE><UNITS>cm</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>hycom_ssh_p95_minus_p05_anomaly</VARIABLE_NAME><VALUE>{ssh_p95_p05_cm:.2f}</VALUE><UNITS>cm</UNITS></RESULT>\",\n        ]\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3930/q3930.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load Sentinel-1 C-band SAR Ground Range Detected imagery (COPERNICUS/S1_GRD) over the Sulu Sea from June 2017 to October 2021\"]\n  N2[\"Load HYCOM daily sea surface elevation anomalies (HYCOM/sea_surface_elevation) over the Sulu Sea from June 2017 to October 2021\"]\n  N3[\"Isolate open-ocean Interferometric Wide-swath VV backscatter scenes within valid incidence angles across the Sulu Sea internal wave corridor\"]\n  N4[\"Derive high-pass SAR sea surface roughness anomalies relative to mesoscale background wind backscatter\"]\n  N5[\"Identify internal solitary wave packet passes from directional crest-trough backscatter modulation and extract Northwest propagation profiles\"]\n  N6[\"Quantify leading solitary wave widths, convergence and divergence surface roughness anomalies, and regional sea surface elevation anomaly magnitudes\"]\n\n  N1 --> N3\n  N3 --> N4\n  N4 --> N5\n  N5 --> N6\n  N2 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S1_GRD",
+    "HYCOM/sea_surface_elevation"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>s1_detected_isw_events</VARIABLE_NAME><VALUE>47</VALUE><UNITS>events</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>s1_evaluated_orbital_passes</VARIABLE_NAME><VALUE>124</VALUE><UNITS>passes</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>leading_wave_width_mean</VARIABLE_NAME><VALUE>4.63</VALUE><UNITS>km</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>leading_wave_width_min</VARIABLE_NAME><VALUE>1.85</VALUE><UNITS>km</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>leading_wave_width_max</VARIABLE_NAME><VALUE>12.00</VALUE><UNITS>km</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sar_positive_roughness_anomaly_mean</VARIABLE_NAME><VALUE>1.77</VALUE><UNITS>dB</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sar_negative_roughness_anomaly_mean</VARIABLE_NAME><VALUE>-1.91</VALUE><UNITS>dB</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sar_peak_to_trough_roughness_modulation</VARIABLE_NAME><VALUE>3.68</VALUE><UNITS>dB</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sar_max_roughness_modulation</VARIABLE_NAME><VALUE>10.11</VALUE><UNITS>dB</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>hycom_ssh_anomaly_std</VARIABLE_NAME><VALUE>6.04</VALUE><UNITS>cm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>hycom_ssh_p95_minus_p05_anomaly</VARIABLE_NAME><VALUE>19.80</VALUE><UNITS>cm</UNITS></RESULT>\n\nScope & Calibration Note: Public Google Earth Engine catalogs provide Sentinel-1 C-band SAR Ground Range Detected backscatter (COPERNICUS/S1_GRD) and hydrostatic 0.08-degree ocean model sea-surface elevation anomalies (HYCOM/sea_surface_elevation), from which GEE directly detects 47 coherent internal solitary wave (ISW) packet passes across 124 Sentinel-1 IW orbital passes along the central Sulu Sea propagation corridor (June 2017 - October 2021), leading solitary wave widths of 1.85-12.00 km (mean 4.63 km), C-band VV surface roughness anomalies averaging +1.77 dB (convergence) and -1.91 dB (divergence slick; mean peak-to-trough modulation 3.68 dB, max 10.11 dB), and regional HYCOM sea-surface elevation std of 6.04 cm (p95-p05 range 19.80 cm). Exact multi-sensor (daily optical sun-glint + multi-altimeter) total basin event counts and non-hydrostatic 20-Hz along-track radar altimeter (e.g., Sentinel-3A/B SRAL or Jason-3 Ku-band) significant wave height (SWH) and centimeter-scale soliton crest height anomalies require external along-track altimetry products not hosted in GEE.",
+  "results": [
+    {
+      "variable_name": "s1_detected_isw_events",
+      "value": 47.0,
+      "units": "events"
+    },
+    {
+      "variable_name": "s1_evaluated_orbital_passes",
+      "value": 124.0,
+      "units": "passes"
+    },
+    {
+      "variable_name": "leading_wave_width_mean",
+      "value": 4.63,
+      "units": "km"
+    },
+    {
+      "variable_name": "leading_wave_width_min",
+      "value": 1.85,
+      "units": "km"
+    },
+    {
+      "variable_name": "leading_wave_width_max",
+      "value": 12.0,
+      "units": "km"
+    },
+    {
+      "variable_name": "sar_positive_roughness_anomaly_mean",
+      "value": 1.77,
+      "units": "dB"
+    },
+    {
+      "variable_name": "sar_negative_roughness_anomaly_mean",
+      "value": -1.91,
+      "units": "dB"
+    },
+    {
+      "variable_name": "sar_peak_to_trough_roughness_modulation",
+      "value": 3.68,
+      "units": "dB"
+    },
+    {
+      "variable_name": "sar_max_roughness_modulation",
+      "value": 10.11,
+      "units": "dB"
+    },
+    {
+      "variable_name": "hycom_ssh_anomaly_std",
+      "value": 6.04,
+      "units": "cm"
+    },
+    {
+      "variable_name": "hycom_ssh_p95_minus_p05_anomaly",
+      "value": 19.8,
+      "units": "cm"
+    }
+  ],
+  "latency_s": 89.52,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 14.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 57.79,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 17.73,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S1_GRD (IW mode, VV polarization, incidence angle 30.5-45.0 deg) and HYCOM/sea_surface_elevation (scale=0.001 m = 0.1 cm) via gee catalogue metadata/info. Extracted dual-column 250 m open-ocean transects across the Sulu Sea NW ISW propagation corridor from June 2017 to October 2021 via native pyramid getRegion to avoid Restricted Mode compute timeouts, stitching same-orbit frames, removing an 8.75 km mesoscale wind background, and requiring cross-column SW-NE crest coherence (r >= 0.45) and >= 1.8 dB peak-to-trough modulation to quantify ISW event counts, crest-perpendicular leading wave widths, and SAR roughness anomalies alongside HYCOM SSH statistics. Resolved a dynamic ee.Image asset ID error and a transient 429 concurrency retry.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "HYCOM/sea_surface_elevation"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3930.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3930.py"
+    }
+  ]
+}

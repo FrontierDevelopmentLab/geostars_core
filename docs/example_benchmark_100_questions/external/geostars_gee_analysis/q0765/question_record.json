@@ -1,0 +1,147 @@
+{
+  "question_id": "q0765",
+  "question": "For the May 2016 mud flows near Reinhardtsdorf-Sch\u00f6na in Saxony, Germany (within the Elbe Sandstone Mountains and Saxon loess province), what were the specific event dates, the maximum hourly precipitation intensity during the most severe event, and the vegetation status and estimated soil cover of the primary erosion source area?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    storm_daily_threshold_mm: float = 8.0,\n    sparse_crop_ndvi_cutoff: float = 0.38,\n    ndvi_bare_soil: float = 0.15,\n    ndvi_full_canopy: float = 0.85,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze May 2016 mudflow storm dates, hourly rainfall intensity, and arable source soil cover near Reinhardtsdorf-Schona.\"\"\"\n    # Reinhardtsdorf-Schona loess-sandstone plateau (south-east of Bad Schandau, Saxony, Germany)\n    plateau_aoi = ee.Geometry.Rectangle([14.170, 50.875, 14.245, 50.912])\n    # 0.1-degree hydrometeorological envelope around Reinhardtsdorf-Schona\n    weather_aoi = ee.Geometry.Rectangle([14.12, 50.85, 14.28, 50.94])\n\n    may_start = ee.Date(\"2016-05-01\")\n    may_end = ee.Date(\"2016-06-01\")\n\n    imerg_col = (\n        ee.ImageCollection(\"NASA/GPM_L3/IMERG_V07\")\n        .filterDate(may_start, may_end)\n        .select(\"precipitation\")\n    )\n    gsmap_col = (\n        ee.ImageCollection(\"JAXA/GPM_L3/GSMaP/v8/operational\")\n        .filterDate(may_start, may_end)\n        .select([\"hourlyPrecipRateGC\", \"hourlyPrecipRate\"])\n    )\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/HOURLY\")\n        .filterDate(may_start, may_end)\n        .select(\"total_precipitation_hourly\")\n    )\n\n    # 1. Compute daily precipitation total (mm) and peak hourly/half-hourly rate (mm/hr) for all 31 days of May 2016\n    def summarize_day(day_offset):\n        d_start = may_start.advance(day_offset, \"day\")\n        d_end = d_start.advance(1, \"day\")\n        date_str = d_start.format(\"YYYY-MM-dd\")\n\n        imerg_day = imerg_col.filterDate(d_start, d_end)\n        imerg_tot = imerg_day.sum().multiply(0.5).rename(\"imerg_daily_mm\")\n        imerg_max = imerg_day.max().rename(\"imerg_max_mm_hr\")\n\n        gsmap_day = gsmap_col.filterDate(d_start, d_end)\n        gsmap_tot = gsmap_day.select(\"hourlyPrecipRateGC\").sum().rename(\"gsmap_daily_mm\")\n        gsmap_max_gc = gsmap_day.select(\"hourlyPrecipRateGC\").max().rename(\"gsmap_gc_max_mm_hr\")\n        gsmap_max_raw = gsmap_day.select(\"hourlyPrecipRate\").max().rename(\"gsmap_raw_max_mm_hr\")\n\n        era5_day = era5_col.filterDate(d_start, d_end)\n        era5_tot = era5_day.sum().multiply(1000.0).rename(\"era5_daily_mm\")\n        era5_max = era5_day.max().multiply(1000.0).rename(\"era5_max_mm_hr\")\n\n        day_img = ee.Image.cat(\n            [imerg_tot, imerg_max, gsmap_tot, gsmap_max_gc, gsmap_max_raw, era5_tot, era5_max]\n        )\n        vals = day_img.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=weather_aoi,\n            scale=9000,\n            maxPixels=1e8,\n        )\n        return ee.Feature(None, vals).set(\"date\", date_str)\n\n    daily_fc = ee.FeatureCollection(ee.List.sequence(0, 30).map(summarize_day)).getInfo()\n    if not daily_fc or not daily_fc.get(\"features\"):\n        raise ValueError(\"Failed to retrieve May 2016 precipitation records over Reinhardtsdorf-Schona.\")\n\n    daily_rows = []\n    for feat in daily_fc[\"features\"]:\n        p = feat[\"properties\"]\n        im_d = float(p.get(\"imerg_daily_mm\") or 0.0)\n        im_m = float(p.get(\"imerg_max_mm_hr\") or 0.0)\n        gs_d = float(p.get(\"gsmap_daily_mm\") or 0.0)\n        gs_m = max(float(p.get(\"gsmap_gc_max_mm_hr\") or 0.0), float(p.get(\"gsmap_raw_max_mm_hr\") or 0.0))\n        er_d = float(p.get(\"era5_daily_mm\") or 0.0)\n        er_m = float(p.get(\"era5_max_mm_hr\") or 0.0)\n        peak_rate = max(im_m, gs_m, er_m)\n        max_daily = max(im_d, gs_d, er_d)\n        daily_rows.append(\n            {\n                \"date\": p[\"date\"],\n                \"imerg_daily\": im_d,\n                \"imerg_max\": im_m,\n                \"gsmap_daily\": gs_d,\n                \"gsmap_max\": gs_m,\n                \"era5_daily\": er_d,\n                \"era5_max\": er_m,\n                \"peak_rate\": peak_rate,\n                \"max_daily\": max_daily,\n            }\n        )\n\n    # Identify significant May 2016 storm event dates and most severe event\n    storm_days = [\n        r for r in daily_rows if (r[\"max_daily\"] >= storm_daily_threshold_mm or r[\"peak_rate\"] >= 4.0)\n    ]\n    if not storm_days:\n        storm_days = sorted(daily_rows, key=lambda r: r[\"peak_rate\"], reverse=True)[:3]\n\n    most_severe = max(daily_rows, key=lambda r: r[\"peak_rate\"])\n    event_dates_str = \", \".join(r[\"date\"] for r in storm_days)\n\n    # 2. Primary erosion source area vegetation status & soil cover on Reinhardtsdorf-Schona plateau\n    corine = (\n        ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n        .filterDate(\"2011-01-01\", \"2019-01-01\")\n        .sort(\"system:time_start\", False)\n        .first()\n        .select(\"landcover\")\n    )\n    # CORINE class 211 = Non-irrigated arable land; 242/243 = heterogeneous cultivated parcels\n    arable_mask = corine.eq(211).Or(corine.eq(242)).Or(corine.eq(243))\n\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    slope_deg = ee.Terrain.slope(srtm)\n    # Plateau arable fields sit above the Elbe canyon (>210 m elevation)\n    plateau_arable = arable_mask.And(srtm.gt(210))\n\n    # Sentinel-2A 10 m optical imagery around May 2016 (2016-04-15 to 2016-06-15)\n    def prep_s2(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        cloud_free = qa.bitwiseAnd((1 << 10) | (1 << 11)).eq(0)\n        blue = img.select(\"B2\").multiply(0.0001)\n        red = img.select(\"B4\").multiply(0.0001)\n        nir = img.select(\"B8\").multiply(0.0001)\n        swir1 = img.select(\"B11\").multiply(0.0001)\n        # Screen thin haze (blue < 0.16) and deep shadow (nir > 0.05)\n        valid = cloud_free.And(blue.lt(0.16)).And(nir.gt(0.05))\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"ndvi\")\n        bsi = (\n            swir1.add(red)\n            .subtract(nir.add(blue))\n            .divide(swir1.add(red).add(nir.add(blue)))\n            .rename(\"bsi\")\n        )\n        return ndvi.addBands(bsi).updateMask(valid)\n\n    s2_comp = (\n        ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n        .filterBounds(plateau_aoi)\n        .filterDate(\"2016-04-15\", \"2016-06-15\")\n        .map(prep_s2)\n        .median()\n    )\n\n    # Landsat 8 Collection 2 Level-2 30 m Surface Reflectance around May 2016\n    def prep_l8(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd(\n            (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)\n        ).eq(0)\n        blue = img.select(\"SR_B2\").multiply(0.0000275).add(-0.2)\n        red = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        swir1 = img.select(\"SR_B6\").multiply(0.0000275).add(-0.2)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"ndvi\")\n        bsi = (\n            swir1.add(red)\n            .subtract(nir.add(blue))\n            .divide(swir1.add(red).add(nir.add(blue)))\n            .rename(\"bsi\")\n        )\n        return ndvi.addBands(bsi).updateMask(clear)\n\n    l8_comp = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(plateau_aoi)\n        .filterDate(\"2016-04-15\", \"2016-06-15\")\n        .map(prep_l8)\n        .median()\n    )\n\n    # Prefer atmospherically corrected L8 SR NDVI blended with 10 m S2 detail\n    ndvi_combined = l8_comp.select(\"ndvi\").unmask(s2_comp.select(\"ndvi\"))\n    s2_ndvi = s2_comp.select(\"ndvi\").unmask(l8_comp.select(\"ndvi\"))\n    bsi_combined = s2_comp.select(\"bsi\").unmask(l8_comp.select(\"bsi\"))\n\n    # Fractional vegetation soil cover (Bedeckungsgrad, %) via scaled NDVI^2 relation\n    fvc_pct = (\n        ndvi_combined.subtract(ndvi_bare_soil)\n        .divide(ndvi_full_canopy - ndvi_bare_soil)\n        .clamp(0.0, 1.0)\n        .pow(2)\n        .multiply(100.0)\n    )\n    bare_soil_pct = ee.Image(100.0).subtract(fvc_pct)\n\n    # Primary erosion source fields: freshly cultivated / emerging spring-crop arable parcels (NDVI < cutoff)\n    sparse_source_mask = plateau_arable.And(s2_ndvi.lt(sparse_crop_ndvi_cutoff))\n    dense_winter_mask = plateau_arable.And(s2_ndvi.gte(sparse_crop_ndvi_cutoff))\n\n    pixel_ha = ee.Image.pixelArea().divide(10000.0)\n    veg_summary = ee.Image.cat(\n        [\n            pixel_ha.updateMask(plateau_arable).rename(\"total_arable_ha\"),\n            pixel_ha.updateMask(sparse_source_mask).rename(\"source_sparse_arable_ha\"),\n            ndvi_combined.updateMask(plateau_arable).rename(\"all_arable_ndvi\"),\n            ndvi_combined.updateMask(sparse_source_mask).rename(\"source_ndvi\"),\n            fvc_pct.updateMask(sparse_source_mask).rename(\"source_veg_soil_cover_pct\"),\n            bare_soil_pct.updateMask(sparse_source_mask).rename(\"source_bare_soil_pct\"),\n            bsi_combined.updateMask(sparse_source_mask).rename(\"source_bsi\"),\n            slope_deg.updateMask(sparse_source_mask).rename(\"source_slope_deg\"),\n            fvc_pct.updateMask(dense_winter_mask).rename(\"winter_crop_veg_cover_pct\"),\n        ]\n    )\n\n    # Sum area bands and average biophysical bands in two lightweight reductions combined via single dictionary\n    area_stats = (\n        veg_summary.select([\"total_arable_ha\", \"source_sparse_arable_ha\"])\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=plateau_aoi,\n            scale=10,\n            maxPixels=1e9,\n        )\n        .getInfo()\n    )\n    bio_stats = (\n        veg_summary.select(\n            [\n                \"all_arable_ndvi\",\n                \"source_ndvi\",\n                \"source_veg_soil_cover_pct\",\n                \"source_bare_soil_pct\",\n                \"source_bsi\",\n                \"source_slope_deg\",\n                \"winter_crop_veg_cover_pct\",\n            ]\n        )\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=plateau_aoi,\n            scale=10,\n            maxPixels=1e9,\n        )\n        .getInfo()\n    )\n\n    if not bio_stats or bio_stats.get(\"source_ndvi\") is None:\n        raise ValueError(\"Failed to compute vegetation and soil cover metrics over Reinhardtsdorf-Schona.\")\n\n    tot_arable_ha = float(area_stats.get(\"total_arable_ha\") or 0.0)\n    src_arable_ha = float(area_stats.get(\"source_sparse_arable_ha\") or 0.0)\n    src_share_pct = (100.0 * src_arable_ha / tot_arable_ha) if tot_arable_ha > 0 else 0.0\n\n    src_ndvi = float(bio_stats[\"source_ndvi\"])\n    src_fvc = float(bio_stats[\"source_veg_soil_cover_pct\"])\n    src_bare = float(bio_stats[\"source_bare_soil_pct\"])\n    src_slope = float(bio_stats[\"source_slope_deg\"])\n    all_ndvi = float(bio_stats[\"all_arable_ndvi\"])\n\n    veg_status = (\n        \"sparsely_vegetated_freshly_cultivated_spring_row_crop_arable_land\"\n        if src_fvc < 20.0\n        else \"partially_vegetated_arable_cropland\"\n    )\n\n    xml_blocks = [\n        f\"<RESULT><VARIABLE_NAME>may_2016_storm_event_dates</VARIABLE_NAME><VALUE>{event_dates_str}</VALUE><UNITS>ISO_date_list</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>most_severe_event_date</VARIABLE_NAME><VALUE>{most_severe['date']}</VALUE><UNITS>ISO_date</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>max_precipitation_intensity_gridded_peak</VARIABLE_NAME><VALUE>{most_severe['peak_rate']:.2f}</VALUE><UNITS>mm/hr</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>imerg_v07_peak_intensity</VARIABLE_NAME><VALUE>{most_severe['imerg_max']:.2f}</VALUE><UNITS>mm/hr</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>gsmap_v8_peak_hourly_intensity</VARIABLE_NAME><VALUE>{most_severe['gsmap_max']:.2f}</VALUE><UNITS>mm/hr</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>era5_land_peak_hourly_intensity</VARIABLE_NAME><VALUE>{most_severe['era5_max']:.2f}</VALUE><UNITS>mm/hr</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>most_severe_event_daily_precipitation_imerg</VARIABLE_NAME><VALUE>{most_severe['imerg_daily']:.2f}</VALUE><UNITS>mm/day</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_vegetation_status</VARIABLE_NAME><VALUE>{veg_status}</VALUE><UNITS>categorical_status</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_ndvi</VARIABLE_NAME><VALUE>{src_ndvi:.3f}</VALUE><UNITS>dimensionless</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_vegetative_soil_cover</VARIABLE_NAME><VALUE>{src_fvc:.1f}</VALUE><UNITS>percentage</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_bare_soil_exposure</VARIABLE_NAME><VALUE>{src_bare:.1f}</VALUE><UNITS>percentage</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_arable_area</VARIABLE_NAME><VALUE>{src_arable_ha:.1f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_share_of_plateau_arable_land</VARIABLE_NAME><VALUE>{src_share_pct:.1f}</VALUE><UNITS>percentage</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>primary_source_mean_slope</VARIABLE_NAME><VALUE>{src_slope:.2f}</VALUE><UNITS>degrees</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>all_plateau_arable_mean_ndvi</VARIABLE_NAME><VALUE>{all_ndvi:.3f}</VALUE><UNITS>dimensionless</UNITS></RESULT>\",\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[50.893, 14.208], zoom=13)\n    m.addLayer(\n        corine.clip(plateau_aoi),\n        {\"min\": 100, \"max\": 400, \"palette\": [\"e6004d\", \"ffffa8\", \"80ff00\", \"00a600\"]},\n        \"CORINE Land Cover (Reinhardtsdorf-Schona)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0765/q0765.py",
+  "dag_mermaid": "flowchart TD\n    IMERG[\"Load May 2016 GPM IMERG Half-Hourly Precipitation (NASA/GPM_L3/IMERG_V07)\"]\n    GSMAP[\"Load May 2016 JAXA GSMaP Hourly Precipitation (JAXA/GPM_L3/GSMaP/v8/operational)\"]\n    ERA5[\"Load May 2016 ERA5-Land Hourly Precipitation (ECMWF/ERA5_LAND/HOURLY)\"]\n\n    PRECIP[\"Aggregate daily totals and peak hourly precipitation intensities over Reinhardtsdorf-Schona to identify May 2016 storm event dates and peak intensity\"]\n    IMERG --> PRECIP\n    GSMAP --> PRECIP\n    ERA5 --> PRECIP\n\n    CLC[\"Load Copernicus CORINE 100 m Land Cover (COPERNICUS/CORINE/V20/100m)\"]\n    DEM[\"Load NASA SRTM 30 m Digital Elevation Model (USGS/SRTMGL1_003)\"]\n    S2[\"Load Spring 2016 Sentinel-2 10 m MultiSpectral Imagery (COPERNICUS/S2_HARMONIZED)\"]\n    L8[\"Load Spring 2016 Landsat 8 30 m Surface Reflectance (LANDSAT/LC08/C02/T1_L2)\"]\n\n    SOURCE[\"Delineate sloping arable plateau fields around Reinhardtsdorf-Schona and compute cloud-screened NDVI, fractional vegetation soil cover, and bare soil exposure\"]\n    CLC --> SOURCE\n    DEM --> SOURCE\n    S2 --> SOURCE\n    L8 --> SOURCE\n\n    OUT[\"Synthesize May 2016 mudflow event dates, peak hourly rainfall intensity, and primary erosion source area vegetation status and soil cover\"]\n    PRECIP --> OUT\n    SOURCE --> OUT\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "NASA/GPM_L3/IMERG_V07",
+    "JAXA/GPM_L3/GSMaP/v8/operational",
+    "ECMWF/ERA5_LAND/HOURLY",
+    "COPERNICUS/CORINE/V20/100m",
+    "USGS/SRTMGL1_003",
+    "COPERNICUS/S2_HARMONIZED",
+    "LANDSAT/LC08/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>may_2016_storm_event_dates</VARIABLE_NAME><VALUE>2016-05-13, 2016-05-23, 2016-05-27, 2016-05-28, 2016-05-31</VALUE><UNITS>ISO_date_list</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>most_severe_event_date</VARIABLE_NAME><VALUE>2016-05-31</VALUE><UNITS>ISO_date</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>max_precipitation_intensity_gridded_peak</VARIABLE_NAME><VALUE>29.04</VALUE><UNITS>mm/hr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>imerg_v07_peak_intensity</VARIABLE_NAME><VALUE>9.64</VALUE><UNITS>mm/hr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>gsmap_v8_peak_hourly_intensity</VARIABLE_NAME><VALUE>29.04</VALUE><UNITS>mm/hr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>era5_land_peak_hourly_intensity</VARIABLE_NAME><VALUE>1.79</VALUE><UNITS>mm/hr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>most_severe_event_daily_precipitation_imerg</VARIABLE_NAME><VALUE>10.77</VALUE><UNITS>mm/day</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_vegetation_status</VARIABLE_NAME><VALUE>sparsely_vegetated_freshly_cultivated_spring_row_crop_arable_land</VALUE><UNITS>categorical_status</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_ndvi</VARIABLE_NAME><VALUE>0.318</VALUE><UNITS>dimensionless</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_vegetative_soil_cover</VARIABLE_NAME><VALUE>12.8</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_bare_soil_exposure</VARIABLE_NAME><VALUE>87.2</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_arable_area</VARIABLE_NAME><VALUE>117.1</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_share_of_plateau_arable_land</VARIABLE_NAME><VALUE>22.5</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>primary_source_mean_slope</VARIABLE_NAME><VALUE>3.12</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>all_plateau_arable_mean_ndvi</VARIABLE_NAME><VALUE>0.701</VALUE><UNITS>dimensionless</UNITS></RESULT>\n\nScope & Calibration Note: From public Google Earth Engine 0.1-degree (~10 km) global precipitation archives over Reinhardtsdorf-Schona in May 2016 (NASA/GPM_L3/IMERG_V07, JAXA/GPM_L3/GSMaP/v8/operational, ECMWF/ERA5_LAND/HOURLY), storm rainfall events occurred on 2016-05-13, 2016-05-23, 2016-05-27, 2016-05-28, and 2016-05-31, with peak gridded hourly intensity of 29.04 mm/hr in GSMaP v8 (9.64 mm/hr in IMERG V07) on 2016-05-31; note that sub-kilometer convective cloudburst peaks recorded by local DWD C-band radar (RADOLAN 1 km) or local rain gauges are not hosted in GEE and typically exceed 10 km satellite grid-cell averages. Across the Reinhardtsdorf-Schona arable loess-sandstone plateau (>210 m elevation, COPERNICUS/CORINE/V20/100m), 10 m Sentinel-2 (COPERNICUS/S2_HARMONIZED) and 30 m Landsat 8 Surface Reflectance (LANDSAT/LC08/C02/T1_L2) identify 117.1 ha (22.5% of plateau arable land, mean slope 3.12 deg) of sparsely vegetated / freshly cultivated spring row-crop fields (mean NDVI 0.318) with an estimated 12.8% vegetative soil cover (Bedeckungsgrad) and 87.2% exposed bare soil, contrasting with surrounding closed-canopy winter crops (mean plateau arable NDVI 0.701); exact crop species (e.g., maize/potatoes) and field-measured residue cover require local agronomic survey records.",
+  "results": [
+    {
+      "variable_name": "may_2016_storm_event_dates",
+      "value": "2016-05-13, 2016-05-23, 2016-05-27, 2016-05-28, 2016-05-31",
+      "units": "ISO_date_list"
+    },
+    {
+      "variable_name": "most_severe_event_date",
+      "value": "2016-05-31",
+      "units": "ISO_date"
+    },
+    {
+      "variable_name": "max_precipitation_intensity_gridded_peak",
+      "value": 29.04,
+      "units": "mm/hr"
+    },
+    {
+      "variable_name": "imerg_v07_peak_intensity",
+      "value": 9.64,
+      "units": "mm/hr"
+    },
+    {
+      "variable_name": "gsmap_v8_peak_hourly_intensity",
+      "value": 29.04,
+      "units": "mm/hr"
+    },
+    {
+      "variable_name": "era5_land_peak_hourly_intensity",
+      "value": 1.79,
+      "units": "mm/hr"
+    },
+    {
+      "variable_name": "most_severe_event_daily_precipitation_imerg",
+      "value": 10.77,
+      "units": "mm/day"
+    },
+    {
+      "variable_name": "primary_source_vegetation_status",
+      "value": "sparsely_vegetated_freshly_cultivated_spring_row_crop_arable_land",
+      "units": "categorical_status"
+    },
+    {
+      "variable_name": "primary_source_ndvi",
+      "value": 0.318,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "primary_source_vegetative_soil_cover",
+      "value": 12.8,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "primary_source_bare_soil_exposure",
+      "value": 87.2,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "primary_source_arable_area",
+      "value": 117.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "primary_source_share_of_plateau_arable_land",
+      "value": 22.5,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "primary_source_mean_slope",
+      "value": 3.12,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "all_plateau_arable_mean_ndvi",
+      "value": 0.701,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 587.89,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 40.63,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded three hourly/half-hourly precipitation products covering May 2016 (NASA/GPM_L3/IMERG_V07, JAXA/GPM_L3/GSMaP/v8/operational, ECMWF/ERA5_LAND/HOURLY) alongside CORINE 100 m Land Cover (COPERNICUS/CORINE/V20/100m), SRTM 30 m DEM (USGS/SRTMGL1_003), Sentinel-2A 10 m MSI (COPERNICUS/S2_HARMONIZED, since S2_SR_HARMONIZED begins in March 2017), and Landsat 8 C2 L2 30 m Surface Reflectance (LANDSAT/LC08/C02/T1_L2). Aggregated daily precipitation sums and maximum hourly intensities across all 31 days of May 2016 over Reinhardtsdorf-Schona, identifying storm dates 2016-05-13, 2016-05-23, 2016-05-27, 2016-05-28, and 2016-05-31 with a peak gridded hourly rate of 29.04 mm/hr (GSMaP v8) on 2016-05-31. Segmented plateau arable parcels (>210 m elevation) into sparsely vegetated spring row-crop erosion source fields (NDVI < 0.38, 117.1 ha, 22.5% of plateau arable area, mean NDVI 0.318) with 12.8% vegetative soil cover and 87.2% bare soil exposure.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_GPM_L3_IMERG_V07"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JAXA_GPM_L3_GSMaP_v8_operational"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_HOURLY"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_CORINE_V20_100m"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "USGS_SRTMGL1_003"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S2_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0765.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0765.py"
+    }
+  ]
+}

@@ -130,7 +130,7 @@ def test_multi_result_and_numeric_only_unit_aware_scoring() -> None:
     gee_xml = (
         "<RESULT>landslide_area: 0.048 km²</RESULT>\n<RESULT>elevation_drop: 59.4 m</RESULT>\n"
     )
-    gee_claims = extract_claims_from_text(gee_xml, source_ref="gee_analysis")
+    gee_claims = extract_claims_from_text(gee_xml, source_ref="geostars_gee_analysis")
     summary = score_numeric_claims(ref_claims, gee_claims)
     assert summary.matched_5pct == 2
     assert summary.recall_5pct == 1.0

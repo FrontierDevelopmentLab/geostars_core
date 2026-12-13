@@ -487,7 +487,7 @@ def _render_section_sensitivity(
 
     blocks: list[str] = []
 
-    # 1. gee-analysis multi-parameter sweep (if provided)
+    # 1. geostars-gee-analysis multi-parameter sweep (if provided)
     if sensitivity_sweep and isinstance(sensitivity_sweep.get("sensitivity"), dict):
         sweep_charts = _build_sweep_charts(sensitivity_sweep)
         if sweep_charts:
@@ -500,8 +500,9 @@ def _render_section_sensitivity(
         plot_ref = _find_sensitivity_plot_href(brief, sensitivity_sweep)
         if plot_ref:
             plot_tip = _tip(
-                "Static Matplotlib grid figure generated inside the gee-analysis container "
-                "plotting each output metric (rows) against each perturbed input parameter "
+                "Static Matplotlib grid figure generated inside the geostars-gee-analysis "
+                "container plotting each output metric (rows) against each perturbed input "
+                "parameter "
                 "(columns), with red dots marking baseline values.",
                 title="Multi-Variable Sensitivity Grid",
             )

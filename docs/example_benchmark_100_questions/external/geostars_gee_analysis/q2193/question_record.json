@@ -1,0 +1,109 @@
+{
+  "question_id": "q2193",
+  "question": "What was the total extent of the summer 2021 (July\u2013August 2021) wildfires in Northern Euboea, Greece, and what proportions of this fire-affected region are situated on medium to high slopes (>10\u00b0) that significantly exacerbate post-fire surface runoff erosion risk?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    dnbr_threshold: float = 0.10,\n    medium_slope_deg: float = 10.0,\n    high_slope_deg: float = 20.0,\n    very_high_slope_deg: float = 30.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify the total burned extent of the summer 2021 (July-August 2021)\n    wildfires in Northern Euboea, Greece, and the proportions of the burned\n    region situated on medium to high slopes (>10 degrees).\"\"\"\n\n    # Marine-channel-bounded polygon isolating Northern Euboea (Istiaia-Aidipsos & Mantoudi-Limni-Agia Anna)\n    # with zero mainland Phthiotis/Magnesia overlap\n    aoi = ee.Geometry.Polygon([\n        [\n            [23.20, 38.65],\n            [23.00, 38.76],\n            [22.79, 38.82],\n            [22.79, 38.87],\n            [22.97, 38.925],\n            [23.08, 39.02],\n            [23.35, 39.07],\n            [23.65, 38.95],\n            [23.62, 38.65],\n            [23.20, 38.65],\n        ]\n    ])\n\n    # 1. Load SRTM 30m DEM for terrestrial coastline mask and native topographic slope (degrees)\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    land_mask = srtm.gt(0)\n    slope_deg = ee.Terrain.slope(srtm).rename(\"slope_deg\")\n\n    # 2. Localize July-August 2021 fire zones via MODIS MCD64A1 (buffered 3 km at 500m scale)\n    mcd64 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterBounds(aoi)\n        .filterDate(\"2021-07-01\", \"2021-09-05\")\n        .select(\"BurnDate\")\n    )\n    fire_zone_mask = (\n        mcd64.max()\n        .gt(0)\n        .unmask(0)\n        .reproject(crs=\"EPSG:4326\", scale=500)\n        .focal_max(radius=6, units=\"pixels\")\n        .gt(0)\n        .And(land_mask)\n    )\n\n    # 3. Sentinel-2 Level-2A (COPERNICUS/S2_SR_HARMONIZED) cloud/shadow/water screening & 0.0001 scaling\n    # Preserve SCL == 2 (dark pixels) so severe black charcoal/ash is not falsely masked out\n    def prep_s2(img: ee.Image) -> ee.Image:\n        qa60 = img.select(\"QA60\")\n        qa_clear = qa60.bitwiseAnd(1 << 10).eq(0).And(qa60.bitwiseAnd(1 << 11).eq(0))\n        scl = img.select(\"SCL\")\n        scl_valid = (\n            scl.neq(0)\n            .And(scl.neq(1))\n            .And(scl.neq(3))\n            .And(scl.neq(6))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        sr = (\n            img.select([\"B4\", \"B8\", \"B12\"])\n            .multiply(0.0001)\n            .clamp(0.0001, 1.0)\n        )\n        ndvi = sr.normalizedDifference([\"B8\", \"B4\"]).rename(\"NDVI\")\n        nbr = sr.normalizedDifference([\"B8\", \"B12\"]).rename(\"NBR\")\n        return (\n            ee.Image.cat([ndvi, nbr])\n            .updateMask(qa_clear)\n            .updateMask(scl_valid)\n            .updateMask(land_mask)\n        )\n\n    s2_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(aoi)\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 35))\n    )\n\n    # Pre-fire (June 15 - July 28, 2021) and Post-fire (August 18 - September 30, 2021)\n    pre_comp = s2_col.filterDate(\"2021-06-15\", \"2021-07-28\").map(prep_s2).median()\n    post_comp = s2_col.filterDate(\"2021-08-18\", \"2021-09-30\").map(prep_s2).median()\n\n    dnbr = pre_comp.select(\"NBR\").subtract(post_comp.select(\"NBR\")).rename(\"dNBR\")\n\n    burned_mask = (\n        dnbr.gte(dnbr_threshold)\n        .And(pre_comp.select(\"NDVI\").gt(0.16))\n        .And(post_comp.select(\"NBR\").lt(0.16))\n        .And(fire_zone_mask)\n        .rename(\"burned\")\n    )\n\n    # 4. Stratify burned region by topographic slope classes\n    low_slope_mask = burned_mask.And(slope_deg.lte(medium_slope_deg))\n    gt_10_mask = burned_mask.And(slope_deg.gt(medium_slope_deg))\n    med_10_20_mask = burned_mask.And(slope_deg.gt(medium_slope_deg)).And(slope_deg.lte(high_slope_deg))\n    high_gt_20_mask = burned_mask.And(slope_deg.gt(high_slope_deg))\n    high_20_30_mask = burned_mask.And(slope_deg.gt(high_slope_deg)).And(slope_deg.lte(very_high_slope_deg))\n    vhigh_gt_30_mask = burned_mask.And(slope_deg.gt(very_high_slope_deg))\n    med_10_25_mask = burned_mask.And(slope_deg.gt(10.0)).And(slope_deg.lte(25.0))\n    high_gt_25_mask = burned_mask.And(slope_deg.gt(25.0))\n\n    pixel_km2 = ee.Image.pixelArea().divide(1e6)\n    pixel_ha = ee.Image.pixelArea().divide(1e4)\n\n    # Single server-side reduction at Sentinel-2 SWIR native 20m resolution\n    stack = ee.Image.cat([\n        pixel_km2.updateMask(burned_mask).rename(\"total_burned_km2\"),\n        pixel_ha.updateMask(burned_mask).rename(\"total_burned_ha\"),\n        pixel_km2.updateMask(low_slope_mask).rename(\"slope_le_10_km2\"),\n        pixel_km2.updateMask(gt_10_mask).rename(\"slope_gt_10_km2\"),\n        pixel_ha.updateMask(gt_10_mask).rename(\"slope_gt_10_ha\"),\n        pixel_km2.updateMask(med_10_20_mask).rename(\"slope_10_to_20_km2\"),\n        pixel_km2.updateMask(high_gt_20_mask).rename(\"slope_gt_20_km2\"),\n        pixel_km2.updateMask(high_20_30_mask).rename(\"slope_20_to_30_km2\"),\n        pixel_km2.updateMask(vhigh_gt_30_mask).rename(\"slope_gt_30_km2\"),\n        pixel_km2.updateMask(med_10_25_mask).rename(\"slope_10_to_25_km2\"),\n        pixel_km2.updateMask(high_gt_25_mask).rename(\"slope_gt_25_km2\"),\n        slope_deg.multiply(pixel_km2).updateMask(burned_mask).rename(\"area_weighted_slope_sum\"),\n    ])\n\n    stats = stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=20,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    total_km2 = float(stats.get(\"total_burned_km2\") or 0.0)\n    total_ha = float(stats.get(\"total_burned_ha\") or 0.0)\n    if total_km2 <= 0.0:\n        raise ValueError(\"Computed Northern Euboea 2021 burned area is zero.\")\n\n    le_10_km2 = float(stats.get(\"slope_le_10_km2\") or 0.0)\n    gt_10_km2 = float(stats.get(\"slope_gt_10_km2\") or 0.0)\n    gt_10_ha = float(stats.get(\"slope_gt_10_ha\") or 0.0)\n    s_10_20_km2 = float(stats.get(\"slope_10_to_20_km2\") or 0.0)\n    s_gt_20_km2 = float(stats.get(\"slope_gt_20_km2\") or 0.0)\n    s_20_30_km2 = float(stats.get(\"slope_20_to_30_km2\") or 0.0)\n    s_gt_30_km2 = float(stats.get(\"slope_gt_30_km2\") or 0.0)\n    s_10_25_km2 = float(stats.get(\"slope_10_to_25_km2\") or 0.0)\n    s_gt_25_km2 = float(stats.get(\"slope_gt_25_km2\") or 0.0)\n    mean_slope_deg = float(stats.get(\"area_weighted_slope_sum\") or 0.0) / total_km2\n\n    pct = lambda x: round((x / total_km2) * 100.0, 2)\n\n    results = [\n        (\"total_burned_extent_km2\", round(total_km2, 2), \"km^2\"),\n        (\"total_burned_extent_ha\", round(total_ha, 2), \"ha\"),\n        (\"burned_area_medium_to_high_slope_gt_10_deg_km2\", round(gt_10_km2, 2), \"km^2\"),\n        (\"burned_area_medium_to_high_slope_gt_10_deg_ha\", round(gt_10_ha, 2), \"ha\"),\n        (\"burned_proportion_medium_to_high_slope_gt_10_deg_pct\", pct(gt_10_km2), \"percentage\"),\n        (\"burned_proportion_low_slope_le_10_deg_pct\", pct(le_10_km2), \"percentage\"),\n        (\"burned_proportion_medium_slope_10_to_20_deg_pct\", pct(s_10_20_km2), \"percentage\"),\n        (\"burned_proportion_high_slope_gt_20_deg_pct\", pct(s_gt_20_km2), \"percentage\"),\n        (\"burned_proportion_high_slope_20_to_30_deg_pct\", pct(s_20_30_km2), \"percentage\"),\n        (\"burned_proportion_very_high_slope_gt_30_deg_pct\", pct(s_gt_30_km2), \"percentage\"),\n        (\"burned_proportion_medium_slope_10_to_25_deg_pct\", pct(s_10_25_km2), \"percentage\"),\n        (\"burned_proportion_high_slope_gt_25_deg_pct\", pct(s_gt_25_km2), \"percentage\"),\n        (\"mean_burned_terrain_slope_deg\", round(mean_slope_deg, 2), \"deg\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[38.87, 23.32], zoom=10)\n    m.addLayer(aoi, {\"color\": \"blue\"}, \"Northern Euboea AOI\")\n    m.addLayer(\n        slope_deg.updateMask(burned_mask),\n        {\"min\": 0, \"max\": 35, \"palette\": [\"#ffffb2\", \"#fecc5c\", \"#fd8d3c\", \"#f03b20\", \"#bd0026\"]},\n        \"2021 Northern Euboea Burned Slope (deg)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2193/q2193.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load Sentinel-2 Level-2A Surface Reflectance scenes for June to September 2021 over Northern Euboea (COPERNICUS/S2_SR_HARMONIZED)\"]\n  A2[\"Load MODIS Monthly Burned Area product for July and August 2021 to localize summer fire zones (MODIS/061/MCD64A1)\"]\n  A3[\"Load SRTM 30m Digital Elevation Model for coastline masking and topographic slope derivation (USGS/SRTMGL1_003)\"]\n\n  B1[\"Apply scene classification cloud, shadow, cirrus, and water screening and radiometric scaling to Sentinel-2 bands\"]\n  B2[\"Compute pre-fire June-July 2021 and post-fire late-August-September 2021 Normalized Burn Ratio composites at 20m resolution\"]\n  B3[\"Delineate summer 2021 Northern Euboea wildfire extent from differenced Normalized Burn Ratio within terrestrial fire zones\"]\n\n  C1[\"Derive topographic terrain slope in degrees from 30m elevation model\"]\n  C2[\"Stratify fire-affected terrain into gentle slopes up to 10 degrees and medium to high erosion-prone slope classes above 10 degrees\"]\n  C3[\"Quantify total summer 2021 burned area and percentage proportions across medium and high slope tiers\"]\n\n  A1 --> B1\n  A3 --> B1\n  B1 --> B2\n  A2 --> B3\n  B2 --> B3\n  A3 --> C1\n  B3 --> C2\n  C1 --> C2\n  C2 --> C3\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "MODIS/061/MCD64A1",
+    "USGS/SRTMGL1_003"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_burned_extent_km2</VARIABLE_NAME>\n  <VALUE>450.21</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_extent_ha</VARIABLE_NAME>\n  <VALUE>45020.99</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_area_medium_to_high_slope_gt_10_deg_km2</VARIABLE_NAME>\n  <VALUE>311.56</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_area_medium_to_high_slope_gt_10_deg_ha</VARIABLE_NAME>\n  <VALUE>31155.59</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_medium_to_high_slope_gt_10_deg_pct</VARIABLE_NAME>\n  <VALUE>69.2</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_low_slope_le_10_deg_pct</VARIABLE_NAME>\n  <VALUE>30.8</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_medium_slope_10_to_20_deg_pct</VARIABLE_NAME>\n  <VALUE>48.34</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_high_slope_gt_20_deg_pct</VARIABLE_NAME>\n  <VALUE>20.87</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_high_slope_20_to_30_deg_pct</VARIABLE_NAME>\n  <VALUE>17.63</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_very_high_slope_gt_30_deg_pct</VARIABLE_NAME>\n  <VALUE>3.23</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_medium_slope_10_to_25_deg_pct</VARIABLE_NAME>\n  <VALUE>60.32</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>burned_proportion_high_slope_gt_25_deg_pct</VARIABLE_NAME>\n  <VALUE>8.88</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_burned_terrain_slope_deg</VARIABLE_NAME>\n  <VALUE>14.33</VALUE>\n  <UNITS>deg</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "total_burned_extent_km2",
+      "value": 450.21,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_burned_extent_ha",
+      "value": 45020.99,
+      "units": "ha"
+    },
+    {
+      "variable_name": "burned_area_medium_to_high_slope_gt_10_deg_km2",
+      "value": 311.56,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "burned_area_medium_to_high_slope_gt_10_deg_ha",
+      "value": 31155.59,
+      "units": "ha"
+    },
+    {
+      "variable_name": "burned_proportion_medium_to_high_slope_gt_10_deg_pct",
+      "value": 69.2,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_low_slope_le_10_deg_pct",
+      "value": 30.8,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_medium_slope_10_to_20_deg_pct",
+      "value": 48.34,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_high_slope_gt_20_deg_pct",
+      "value": 20.87,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_high_slope_20_to_30_deg_pct",
+      "value": 17.63,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_very_high_slope_gt_30_deg_pct",
+      "value": 3.23,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_medium_slope_10_to_25_deg_pct",
+      "value": 60.32,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "burned_proportion_high_slope_gt_25_deg_pct",
+      "value": 8.88,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "mean_burned_terrain_slope_deg",
+      "value": 14.33,
+      "units": "deg"
+    }
+  ],
+  "latency_s": 183.05,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 65.69,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S2_SR_HARMONIZED, MODIS/061/MCD64A1, and USGS/SRTMGL1_003 via GEE STAC metadata. Bounded Northern Euboea along the surrounding sea channels (excluding mainland Phthiotis/Magnesia), localized July-August 2021 fire zones via MCD64A1 buffered 3 km at 500m scale, and applied Sentinel-2 Level-2A QA60/SCL cloud, shadow, cirrus, and water screening (preserving SCL=2 dark pixels so severe black charcoal is retained) with 0.0001 reflectance scaling. Computed 20m dNBR between pre-fire (June 15 - July 28, 2021) and post-fire (August 18 - September 30, 2021) composites and stratified burned pixels by 30m SRTM terrain slope. Total summer 2021 burned extent is 450.21 km^2 (45,020.99 ha), with 69.20% (311.56 km^2 / 31,155.59 ha) on medium-to-high slopes >10 deg (48.34% on medium slopes 10-20 deg and 20.87% on high slopes >20 deg; or 60.32% on 10-25 deg and 8.88% on >25 deg) versus 30.80% on low slopes <=10 deg.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2193.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2193.py"
+    }
+  ]
+}

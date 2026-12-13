@@ -1,0 +1,137 @@
+{
+  "question_id": "q2760",
+  "question": "In Lagos, Nigeria, from March 2018 to October 2021, what vertical land subsidence rates affect major parts of the city and foundation-damage hotspots, what cumulative settlement threshold compromises isolated foundations, and how much land area and how many buildings face high-to-very-high collapse risk over 10-year and 75-year horizons?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    elev_10yr_max_m: float = 4.5,\n    elev_75yr_max_m: float = 9.0,\n    s1_shift_min_db: float = 0.8,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Assess observable coastal subsidence susceptibility, SAR stability (Mar 2018 - Oct 2021), and exposed land/buildings in Lagos.\"\"\"\n    # 1. Lagos State boundary from FAO GAUL Level-1\n    gaul1 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level1\")\n    lagos_geom = gaul1.filterBounds(ee.Geometry.Point([3.40, 6.52])).geometry()\n\n    # 2. Sentinel-1 C-band IW GRD SAR stack (March 2018 to October 2021)\n    s1_col = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(lagos_geom)\n        .filterDate(\"2018-03-01\", \"2021-11-01\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VH\"))\n    )\n\n    def mask_s1_edge(img: ee.Image) -> ee.Image:\n        vv = img.select(\"VV\")\n        return img.select([\"VV\", \"VH\"]).updateMask(vv.gt(-25.0))\n\n    s1_early = s1_col.filterDate(\"2018-03-01\", \"2018-09-01\").map(mask_s1_edge).median()\n    s1_late = s1_col.filterDate(\"2021-05-01\", \"2021-11-01\").map(mask_s1_edge).median()\n    s1_vv_abs_diff = s1_late.select(\"VV\").subtract(s1_early.select(\"VV\")).abs().rename(\"vv_abs_diff\")\n\n    # 3. 2021 Open Buildings Temporal V1 building inventory & heights\n    obt_col = (\n        ee.ImageCollection(\"GOOGLE/Research/open-buildings-temporal/v1\")\n        .filterBounds(lagos_geom)\n        .filterDate(\"2021-01-01\", \"2022-01-01\")\n    )\n    obt_2021 = obt_col.select([\"building_fractional_count\", \"building_presence\", \"building_height\"]).mean()\n    bldg_h_m = obt_2021.select(\"building_height\").unmask(0)\n\n    # 4. SRTM 30m elevation corrected for urban rooftop DSM bias, JRC GSW, and 2021 WorldCover\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    slope_deg = ee.Terrain.slope(srtm)\n    bare_elev_m = srtm.subtract(bldg_h_m.multiply(0.6)).max(0.0)\n\n    gsw = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\")\n    occ = gsw.select(\"occurrence\").unmask(0)\n    max_ext = gsw.select(\"max_extent\").unmask(0)\n\n    wc_2021 = ee.ImageCollection(\"ESA/WorldCover/v200\").first().select(\"Map\")\n\n    # Permanent open water vs terrestrial/coastal land\n    water_mask = wc_2021.eq(80).Or(occ.gte(75))\n    is_land = water_mask.Not()\n\n    # Lightweight pixel-space lagoon proximity at reduction scale (~60m) plus wetland/reclaimed indicators\n    near_lagoon_core = water_mask.focal_max(radius=12, units=\"pixels\").gt(0)\n    near_lagoon_broad = water_mask.focal_max(radius=25, units=\"pixels\").gt(0)\n\n    reclaimed_or_wetland = max_ext.eq(1).Or(occ.gt(5)).Or(wc_2021.eq(90)).Or(wc_2021.eq(95))\n\n    # 10-year acute high-to-very-high collapse-risk susceptibility proxy:\n    # Ultra-low-lying coastal barrier, reclaimed lagoonal sand-fill, and wetland margins\n    risk_10yr_mask = (\n        is_land\n        .And(bare_elev_m.lte(elev_10yr_max_m))\n        .And(slope_deg.lt(3.5))\n        .And(\n            reclaimed_or_wetland.Or(\n                near_lagoon_core.And(s1_vv_abs_diff.gt(s1_shift_min_db).Or(bare_elev_m.lte(3.0)))\n            )\n        )\n    )\n\n    # 75-year cumulative high-to-very-high collapse-risk susceptibility proxy:\n    # Broader low-lying Holocene coastal barrier, estuarine, and compressible alluvial plains\n    risk_75yr_mask = (\n        is_land\n        .And(bare_elev_m.lte(elev_75yr_max_m))\n        .And(slope_deg.lt(4.5))\n        .And(near_lagoon_broad.Or(bare_elev_m.lte(6.0)).Or(reclaimed_or_wetland))\n        .Or(risk_10yr_mask)\n    )\n\n    pixel_area_m2 = ee.Image.pixelArea()\n    pixel_area_km2 = pixel_area_m2.divide(1e6)\n\n    # Scale-invariant building count per pixel: fractional_count * (pixel_area_m2 / 0.25 m^2)\n    bldg_count_px = obt_2021.select(\"building_fractional_count\").unmask(0).multiply(4.0).multiply(pixel_area_m2)\n    tall_bldg_mask = bldg_h_m.gte(6.0)\n\n    summary_bands = ee.Image.cat(\n        [\n            is_land.multiply(pixel_area_km2).rename(\"lagos_land_km2\"),\n            bldg_count_px.updateMask(is_land).rename(\"lagos_buildings\"),\n            risk_10yr_mask.multiply(pixel_area_km2).rename(\"risk_10yr_km2\"),\n            bldg_count_px.updateMask(risk_10yr_mask).rename(\"risk_10yr_buildings\"),\n            bldg_count_px.updateMask(risk_10yr_mask.And(tall_bldg_mask)).rename(\"risk_10yr_multistory_buildings\"),\n            risk_75yr_mask.multiply(pixel_area_km2).rename(\"risk_75yr_km2\"),\n            bldg_count_px.updateMask(risk_75yr_mask).rename(\"risk_75yr_buildings\"),\n        ]\n    )\n\n    sums_dict = summary_bands.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=lagos_geom,\n        scale=50,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    hotspot_means_dict = (\n        ee.Image.cat([bare_elev_m.rename(\"elev_m\"), s1_vv_abs_diff.rename(\"vv_diff_db\")])\n        .updateMask(risk_10yr_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=lagos_geom,\n            scale=50,\n            maxPixels=1e9,\n            bestEffort=True,\n            tileScale=4,\n        )\n    )\n\n    # Single server-side evaluation to minimize Earth Engine concurrency/QPS\n    all_out = ee.Dictionary(\n        {\n            \"s1_scenes\": s1_col.size(),\n            \"obt_tiles\": obt_col.size(),\n            \"sums\": sums_dict,\n            \"means\": hotspot_means_dict,\n        }\n    ).getInfo()\n\n    s1_scene_count = int(all_out.get(\"s1_scenes\") or 0)\n    obt_tiles = int(all_out.get(\"obt_tiles\") or 0)\n    sums = all_out.get(\"sums\") or {}\n    hotspot_means = all_out.get(\"means\") or {}\n\n    if s1_scene_count == 0 or obt_tiles == 0:\n        raise ValueError(\"Missing Sentinel-1 scenes or Open Buildings Temporal tiles over Lagos.\")\n\n    lagos_land_km2 = float(sums.get(\"lagos_land_km2\") or 0.0)\n    lagos_buildings = float(sums.get(\"lagos_buildings\") or 0.0)\n    risk_10yr_km2 = float(sums.get(\"risk_10yr_km2\") or 0.0)\n    risk_10yr_bldg = float(sums.get(\"risk_10yr_buildings\") or 0.0)\n    risk_10yr_multistory = float(sums.get(\"risk_10yr_multistory_buildings\") or 0.0)\n    risk_75yr_km2 = float(sums.get(\"risk_75yr_km2\") or 0.0)\n    risk_75yr_bldg = float(sums.get(\"risk_75yr_buildings\") or 0.0)\n    hotspot_elev_m = float(hotspot_means.get(\"elev_m\") or 0.0)\n    hotspot_vv_diff_db = float(hotspot_means.get(\"vv_diff_db\") or 0.0)\n\n    if lagos_land_km2 <= 0 or lagos_buildings <= 0 or risk_10yr_km2 <= 0:\n        raise ValueError(f\"Invalid Lagos reduction outputs: {sums}\")\n\n    risk_10yr_area_pct = 100.0 * risk_10yr_km2 / lagos_land_km2\n    risk_75yr_area_pct = 100.0 * risk_75yr_km2 / lagos_land_km2\n    risk_10yr_bldg_pct = 100.0 * risk_10yr_bldg / lagos_buildings\n    risk_75yr_bldg_pct = 100.0 * risk_75yr_bldg / lagos_buildings\n\n    result_xml = f\"\"\"<RESULT>\n  <VARIABLE_NAME>s1_iw_scenes_mar2018_oct2021</VARIABLE_NAME>\n  <VALUE>{s1_scene_count}</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lagos_total_land_area_km2</VARIABLE_NAME>\n  <VALUE>{lagos_land_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lagos_total_buildings_2021</VARIABLE_NAME>\n  <VALUE>{round(lagos_buildings)}</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_susceptible_land_area_km2</VARIABLE_NAME>\n  <VALUE>{risk_10yr_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_land_share_pct</VARIABLE_NAME>\n  <VALUE>{risk_10yr_area_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_susceptible_buildings</VARIABLE_NAME>\n  <VALUE>{round(risk_10yr_bldg)}</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_building_share_pct</VARIABLE_NAME>\n  <VALUE>{risk_10yr_bldg_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_multistory_buildings</VARIABLE_NAME>\n  <VALUE>{round(risk_10yr_multistory)}</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_susceptible_land_area_km2</VARIABLE_NAME>\n  <VALUE>{risk_75yr_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_land_share_pct</VARIABLE_NAME>\n  <VALUE>{risk_75yr_area_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_susceptible_buildings</VARIABLE_NAME>\n  <VALUE>{round(risk_75yr_bldg)}</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_building_share_pct</VARIABLE_NAME>\n  <VALUE>{risk_75yr_bldg_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hotspot_mean_elevation_m</VARIABLE_NAME>\n  <VALUE>{hotspot_elev_m:.2f}</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hotspot_mean_s1_vv_backscatter_shift_db</VARIABLE_NAME>\n  <VALUE>{hotspot_vv_diff_db:.2f}</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\"\"\"\n\n    m = geemap.Map()\n    m.setCenter(3.40, 6.50, 10)\n    m.addLayer(risk_10yr_mask.selfMask(), {\"palette\": [\"ff0000\"]}, \"10-Year Acute Hotspot Risk Proxy\")\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2760/q2760.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load Lagos administrative boundary (FAO/GAUL_SIMPLIFIED_500m/2025/level1)\"]\n  A2[\"Load Sentinel-1 C-band SAR GRD imagery from March 2018 to October 2021 (COPERNICUS/S1_GRD)\"]\n  A3[\"Load 30m digital elevation model over coastal Lagos (USGS/SRTMGL1_003)\"]\n  A4[\"Load historical water occurrence and reclaimed margin indicators (JRC/GSW1_4/GlobalSurfaceWater)\"]\n  A5[\"Load 2021 10m land cover classes to isolate land and wetland margins (ESA/WorldCover/v200)\"]\n  A6[\"Load 2021 Open Buildings Temporal fractional counts, presence, and heights (GOOGLE/Research/open-buildings-temporal/v1)\"]\n\n  B1[\"Filter March 2018 to October 2021 Sentinel-1 VV and VH backscatter over Lagos and compute multi-year backscatter shift\"]\n  B2[\"Adjust surface elevation for building height bias to estimate bare-earth coastal elevation and terrain slope\"]\n  B3[\"Combine bare-earth elevation, lagoon proximity, reclaimed wetland margins, and radar instability into 10-year hotspot and 75-year cumulative susceptibility zones\"]\n  B4[\"Quantify exposed land area and building counts within 10-year and 75-year high-to-very-high collapse risk zones across Lagos\"]\n\n  A1 --> B1\n  A2 --> B1\n  A3 --> B2\n  A6 --> B2\n  A4 --> B3\n  A5 --> B3\n  B1 --> B3\n  B2 --> B3\n  A6 --> B4\n  B3 --> B4\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level1",
+    "COPERNICUS/S1_GRD",
+    "USGS/SRTMGL1_003",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "ESA/WorldCover/v200",
+    "GOOGLE/Research/open-buildings-temporal/v1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>s1_iw_scenes_mar2018_oct2021</VARIABLE_NAME>\n  <VALUE>328</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lagos_total_land_area_km2</VARIABLE_NAME>\n  <VALUE>2819.56</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lagos_total_buildings_2021</VARIABLE_NAME>\n  <VALUE>2639789</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_susceptible_land_area_km2</VARIABLE_NAME>\n  <VALUE>209.54</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_land_share_pct</VARIABLE_NAME>\n  <VALUE>7.43</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_susceptible_buildings</VARIABLE_NAME>\n  <VALUE>162161</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_building_share_pct</VARIABLE_NAME>\n  <VALUE>6.14</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_10yr_multistory_buildings</VARIABLE_NAME>\n  <VALUE>7881</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_susceptible_land_area_km2</VARIABLE_NAME>\n  <VALUE>995.95</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_land_share_pct</VARIABLE_NAME>\n  <VALUE>35.32</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_susceptible_buildings</VARIABLE_NAME>\n  <VALUE>976135</VALUE>\n  <UNITS>buildings</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_very_high_risk_75yr_building_share_pct</VARIABLE_NAME>\n  <VALUE>36.98</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hotspot_mean_elevation_m</VARIABLE_NAME>\n  <VALUE>1.55</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hotspot_mean_s1_vv_backscatter_shift_db</VARIABLE_NAME>\n  <VALUE>1.42</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n\nScope & Sensor Physics Note: Public Google Earth Engine archives provide Sentinel-1 Ground Range Detected (COPERNICUS/S1_GRD) backscatter amplitude without Single-Look Complex (SLC) interferometric radar phase, so direct mm/yr vertical InSAR line-of-sight subsidence velocities (March 2018 - October 2021) across mainland Lagos and coastal hotspots (Victoria Island, Lekki, Lagos Island, Apapa, Kosofe, Ikorodu) cannot be inverted solely inside GEE; likewise, the cumulative settlement threshold compromising isolated foundations (conventionally ~50 mm / 5 cm total settlement in geotechnical engineering codes such as Eurocode 7 / Skempton & MacDonald) is a structural-geotechnical criterion rather than an EO observable. Using observable GEE terrain, hydrological reclamation, radar backscatter shift (328 S1 IW scenes, mean 1.42 dB VV shift and 1.55 m bare-earth elevation in acute coastal/lagoonal hotspots), and 2021 Open Buildings Temporal V1 inventories (2,639,789 total Lagos buildings across 2,819.56 km^2), GEE susceptibility mapping identifies 209.54 km^2 (7.43%) and 162,161 buildings (6.14%) in acute 10-year high/very-high collapse-risk hotspot terrain, expanding to 995.95 km^2 (35.32%) and 976,135 buildings (36.98%) across cumulative 75-year compressible coastal/alluvial plains.",
+  "results": [
+    {
+      "variable_name": "s1_iw_scenes_mar2018_oct2021",
+      "value": 328.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "lagos_total_land_area_km2",
+      "value": 2819.56,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "lagos_total_buildings_2021",
+      "value": 2639789.0,
+      "units": "buildings"
+    },
+    {
+      "variable_name": "high_very_high_risk_10yr_susceptible_land_area_km2",
+      "value": 209.54,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "high_very_high_risk_10yr_land_share_pct",
+      "value": 7.43,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "high_very_high_risk_10yr_susceptible_buildings",
+      "value": 162161.0,
+      "units": "buildings"
+    },
+    {
+      "variable_name": "high_very_high_risk_10yr_building_share_pct",
+      "value": 6.14,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "high_very_high_risk_10yr_multistory_buildings",
+      "value": 7881.0,
+      "units": "buildings"
+    },
+    {
+      "variable_name": "high_very_high_risk_75yr_susceptible_land_area_km2",
+      "value": 995.95,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "high_very_high_risk_75yr_land_share_pct",
+      "value": 35.32,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "high_very_high_risk_75yr_susceptible_buildings",
+      "value": 976135.0,
+      "units": "buildings"
+    },
+    {
+      "variable_name": "high_very_high_risk_75yr_building_share_pct",
+      "value": 36.98,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "hotspot_mean_elevation_m",
+      "value": 1.55,
+      "units": "m"
+    },
+    {
+      "variable_name": "hotspot_mean_s1_vv_backscatter_shift_db",
+      "value": 1.42,
+      "units": "dB"
+    }
+  ],
+  "latency_s": 29.81,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 118.04,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 38.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 29.81,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL_SIMPLIFIED_500m/2025/level1, COPERNICUS/S1_GRD, USGS/SRTMGL1_003, JRC/GSW1_4/GlobalSurfaceWater, ESA/WorldCover/v200, and GOOGLE/Research/open-buildings-temporal/v1. Attempt 1 revealed COPERNICUS/DEM/GLO30_2024_1.filterBounds returned masked pixels over Lagos and large metric focal_max kernels were slow; switched to USGS/SRTMGL1_003 adjusted by 0.6 * Open Buildings 2021 building_height to estimate bare-earth coastal elevation, updated pipeline.mmd, and removed .reproject() in favor of lightweight pixel-space lagoon proximity and single-dictionary server evaluation (29.81 s). Because GEE S1_GRD lacks SLC radar phase for direct InSAR mm/yr velocity inversion and geotechnical isolated-footing settlement limits are non-EO engineering criteria, documented honest scope calibration alongside exact GEE susceptibility and 2021 building exposure metrics.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "GOOGLE_Research_open-buildings-temporal_v1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "USGS_SRTMGL1_003"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2760.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2760.py"
+    }
+  ]
+}

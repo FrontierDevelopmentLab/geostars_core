@@ -1,0 +1,140 @@
+{
+  "question_id": "q4332",
+  "question": "Across the globe from 2016 to the end of 2018, how many commercial-, industrial-, and utility-scale photovoltaic solar facilities (>10 kW) were operating worldwide, what total generating capacity did they reach following post-2009 annual growth, and which pre-existing land-cover classes hosted the largest shares?",
+  "code": "\"\"\"GEE analysis for q4332: Global solar PV facilities, capacity growth, and pre-existing land cover.\"\"\"\n\nimport ee\nimport geemap\n\n\ndef gee_main(\n    min_capacity_mw: float = 0.01,\n    baseline_lc_year: int = 2008,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify global solar power facilities, capacity growth, and 2008 pre-existing land-cover shares.\"\"\"\n    # 1. Load Global Power Plant Database (June 2018 release) and filter to Solar facilities > 10 kW (0.01 MW)\n    gppd = ee.FeatureCollection(\"WRI/GPPD/power_plants\")\n    solar_fc = gppd.filter(ee.Filter.eq(\"fuel1\", \"Solar\")).filter(\n        ee.Filter.gte(\"capacitymw\", min_capacity_mw)\n    )\n\n    # 2. Load pre-existing (2008, pre-2009 expansion) MODIS IGBP 500m global land cover\n    lc_col = (\n        ee.ImageCollection(\"MODIS/061/MCD12Q1\")\n        .filterDate(f\"{baseline_lc_year}-01-01\", f\"{baseline_lc_year + 1}-01-01\")\n        .select(\"LC_Type1\")\n    )\n    lc_img = lc_col.first()\n\n    # 3. Sample pre-existing land cover at each solar facility point\n    sampled = lc_img.reduceRegions(\n        collection=solar_fc.select([\"capacitymw\", \"comm_year\"]),\n        reducer=ee.Reducer.first(),\n        scale=500,\n    )\n    valid_sampled = sampled.filter(ee.Filter.notNull([\"first\"]))\n\n    # Group counts and capacities by IGBP land-cover class on the server\n    count_by_lc = valid_sampled.reduceColumns(\n        reducer=ee.Reducer.count().group(groupField=0, groupName=\"lc_class\"),\n        selectors=[\"first\", \"capacitymw\"],\n    )\n    cap_by_lc = valid_sampled.reduceColumns(\n        reducer=ee.Reducer.sum().group(groupField=0, groupName=\"lc_class\"),\n        selectors=[\"first\", \"capacitymw\"],\n    )\n\n    # Group capacities by comm_year string to evaluate post-2009 annual growth where dated\n    cap_by_year = solar_fc.reduceColumns(\n        reducer=ee.Reducer.sum().group(groupField=0, groupName=\"comm_year\"),\n        selectors=[\"comm_year\", \"capacitymw\"],\n    )\n\n    stats = ee.Dictionary(\n        {\n            \"total_facilities\": solar_fc.size(),\n            \"total_capacity_mw\": solar_fc.aggregate_sum(\"capacitymw\"),\n            \"valid_lc_facilities\": valid_sampled.size(),\n            \"count_groups\": count_by_lc.get(\"groups\"),\n            \"cap_groups\": cap_by_lc.get(\"groups\"),\n            \"year_groups\": cap_by_year.get(\"groups\"),\n        }\n    ).getInfo()\n\n    if not stats or stats.get(\"total_facilities\", 0) == 0:\n        raise ValueError(\"No solar facilities found in WRI/GPPD/power_plants.\")\n\n    total_facilities = int(stats[\"total_facilities\"])\n    total_capacity_mw = float(stats[\"total_capacity_mw\"])\n    total_capacity_gw = total_capacity_mw / 1000.0\n    valid_lc_n = int(stats[\"valid_lc_facilities\"])\n    if valid_lc_n == 0:\n        raise ValueError(\"No valid MODIS land-cover samples extracted at solar facilities.\")\n\n    # Aggregate into major pre-existing land-cover macro-classes matching global PV literature\n    # IGBP codes:\n    # Croplands: 12 (Croplands), 14 (Cropland/Natural Vegetation Mosaics)\n    # Grasslands: 10 (Grasslands)\n    # Shrublands: 6 (Closed Shrublands), 7 (Open Shrublands)\n    # Barren/Arid: 16 (Barren or Sparsely Vegetated)\n    # Urban/Built-up: 13 (Urban and Built-up Lands)\n    # Savannas: 8 (Woody Savannas), 9 (Savannas)\n    # Forests: 1, 2, 3, 4, 5\n    # Water/Wetlands/Snow: 11, 15, 17\n    macro_map = {\n        1: \"forest\",\n        2: \"forest\",\n        3: \"forest\",\n        4: \"forest\",\n        5: \"forest\",\n        6: \"shrubland\",\n        7: \"shrubland\",\n        8: \"savanna\",\n        9: \"savanna\",\n        10: \"grassland\",\n        11: \"wetland_water\",\n        12: \"cropland\",\n        13: \"urban_built_up\",\n        14: \"cropland\",\n        15: \"wetland_water\",\n        16: \"barren_sparsely_vegetated\",\n        17: \"wetland_water\",\n    }\n\n    macro_counts: dict[str, int] = {}\n    for g in stats[\"count_groups\"]:\n        cls_id = int(round(float(g[\"lc_class\"])))\n        cat = macro_map.get(cls_id, \"other\")\n        macro_counts[cat] = macro_counts.get(cat, 0) + int(g[\"count\"])\n\n    macro_caps: dict[str, float] = {}\n    total_valid_cap_mw = 0.0\n    for g in stats[\"cap_groups\"]:\n        cls_id = int(round(float(g[\"lc_class\"])))\n        cat = macro_map.get(cls_id, \"other\")\n        val = float(g[\"sum\"])\n        macro_caps[cat] = macro_caps.get(cat, 0.0) + val\n        total_valid_cap_mw += val\n\n    # Compute post-2009 CAGR among facilities with reported commissioning years\n    yearly_added_mw: dict[int, float] = {}\n    dated_capacity_mw = 0.0\n    for g in stats[\"year_groups\"]:\n        yr_raw = str(g.get(\"comm_year\", \"\")).strip()\n        if yr_raw:\n            try:\n                yr = int(round(float(yr_raw)))\n                if 1980 <= yr <= 2018:\n                    cap_val = float(g[\"sum\"])\n                    yearly_added_mw[yr] = yearly_added_mw.get(yr, 0.0) + cap_val\n                    dated_capacity_mw += cap_val\n            except ValueError:\n                pass\n\n    cum_2009_mw = sum(v for y, v in yearly_added_mw.items() if y <= 2009)\n    cum_2017_mw = sum(v for y, v in yearly_added_mw.items() if y <= 2017)\n    cum_2018_mw = sum(v for y, v in yearly_added_mw.items() if y <= 2018)\n    # 2009 to 2017 (8 full years in June 2018 snapshot) compound annual growth rate\n    if cum_2009_mw > 0 and cum_2017_mw > cum_2009_mw:\n        cagr_2009_2017_pct = ((cum_2017_mw / cum_2009_mw) ** (1.0 / 8.0) - 1.0) * 100.0\n    else:\n        cagr_2009_2017_pct = 0.0\n\n    def pct_count(cat: str) -> float:\n        return 100.0 * macro_counts.get(cat, 0) / valid_lc_n\n\n    def pct_cap(cat: str) -> float:\n        return 100.0 * macro_caps.get(cat, 0.0) / total_valid_cap_mw if total_valid_cap_mw > 0 else 0.0\n\n    results_list = [\n        (\"gppd_operating_solar_facilities_count\", f\"{total_facilities}\", \"facilities\"),\n        (\"gppd_total_solar_capacity_gw\", f\"{total_capacity_gw:.4f}\", \"GW\"),\n        (\"gppd_total_solar_capacity_mw\", f\"{total_capacity_mw:.2f}\", \"MW\"),\n        (\"gppd_dated_solar_capacity_share\", f\"{100.0 * dated_capacity_mw / total_capacity_mw:.2f}\", \"percentage\"),\n        (\"gppd_post2009_annual_capacity_cagr_2009_2017\", f\"{cagr_2009_2017_pct:.2f}\", \"percentage_per_year\"),\n        (\"preexisting_cropland_facility_share\", f\"{pct_count('cropland'):.2f}\", \"percentage\"),\n        (\"preexisting_cropland_capacity_share\", f\"{pct_cap('cropland'):.2f}\", \"percentage\"),\n        (\"preexisting_grassland_facility_share\", f\"{pct_count('grassland'):.2f}\", \"percentage\"),\n        (\"preexisting_grassland_capacity_share\", f\"{pct_cap('grassland'):.2f}\", \"percentage\"),\n        (\"preexisting_urban_builtup_facility_share\", f\"{pct_count('urban_built_up'):.2f}\", \"percentage\"),\n        (\"preexisting_urban_builtup_capacity_share\", f\"{pct_cap('urban_built_up'):.2f}\", \"percentage\"),\n        (\"preexisting_shrubland_facility_share\", f\"{pct_count('shrubland'):.2f}\", \"percentage\"),\n        (\"preexisting_shrubland_capacity_share\", f\"{pct_cap('shrubland'):.2f}\", \"percentage\"),\n        (\"preexisting_barren_facility_share\", f\"{pct_count('barren_sparsely_vegetated'):.2f}\", \"percentage\"),\n        (\"preexisting_barren_capacity_share\", f\"{pct_cap('barren_sparsely_vegetated'):.2f}\", \"percentage\"),\n        (\"preexisting_savanna_facility_share\", f\"{pct_count('savanna'):.2f}\", \"percentage\"),\n        (\"preexisting_forest_facility_share\", f\"{pct_count('forest'):.2f}\", \"percentage\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val_str, units in results_list:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val_str}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(10.0, 25.0, 2)\n    lc_vis = {\n        \"min\": 1,\n        \"max\": 17,\n        \"palette\": [\n            \"05450a\", \"086a10\", \"54a708\", \"78d203\", \"009900\",\n            \"c6b044\", \"dcd159\", \"dade48\", \"fbff13\", \"b6ff05\",\n            \"27ff87\", \"c24f44\", \"a5a5a5\", \"ff6d4c\", \"69fff8\",\n            \"f9ffa4\", \"1c0dff\",\n        ],\n    }\n    m.addLayer(lc_img, lc_vis, \"MODIS 2008 Pre-existing Land Cover (IGBP)\")\n    m.addLayer(solar_fc, {\"color\": \"ff7f00\"}, \"WRI GPPD Solar Facilities\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4332/q4332.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load global power plant inventory snapshot through 2018 (WRI/GPPD/power_plants)\"]\n    N2[\"Load pre-expansion 2008 global 500m IGBP land cover classification (MODIS/061/MCD12Q1)\"]\n    N3[\"Select commercial and utility-scale solar photovoltaic facilities exceeding 10 kW capacity\"]\n    N4[\"Aggregate operating solar facility count, total generating capacity, and post-2009 annual commissioning growth\"]\n    N5[\"Extract pre-existing 2008 IGBP land-cover class at each global solar facility location\"]\n    N6[\"Compute facility count shares and generating capacity shares across pre-existing land-cover classes\"]\n    N7[\"Compile global solar facility count, capacity, growth rate, and dominant host land-cover shares\"]\n\n    N1 --> N3\n    N3 --> N4\n    N3 --> N5\n    N2 --> N5\n    N5 --> N6\n    N4 --> N7\n    N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "WRI/GPPD/power_plants",
+    "MODIS/061/MCD12Q1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>gppd_operating_solar_facilities_count</VARIABLE_NAME>\n  <VALUE>5424</VALUE>\n  <UNITS>facilities</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gppd_total_solar_capacity_gw</VARIABLE_NAME>\n  <VALUE>57.6453</VALUE>\n  <UNITS>GW</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gppd_total_solar_capacity_mw</VARIABLE_NAME>\n  <VALUE>57645.33</VALUE>\n  <UNITS>MW</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gppd_dated_solar_capacity_share</VARIABLE_NAME>\n  <VALUE>48.31</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gppd_post2009_annual_capacity_cagr_2009_2017</VARIABLE_NAME>\n  <VALUE>67.64</VALUE>\n  <UNITS>percentage_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_cropland_facility_share</VARIABLE_NAME>\n  <VALUE>39.07</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_cropland_capacity_share</VARIABLE_NAME>\n  <VALUE>32.90</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_grassland_facility_share</VARIABLE_NAME>\n  <VALUE>14.53</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_grassland_capacity_share</VARIABLE_NAME>\n  <VALUE>21.84</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_urban_builtup_facility_share</VARIABLE_NAME>\n  <VALUE>14.69</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_urban_builtup_capacity_share</VARIABLE_NAME>\n  <VALUE>6.20</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_shrubland_facility_share</VARIABLE_NAME>\n  <VALUE>3.32</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_shrubland_capacity_share</VARIABLE_NAME>\n  <VALUE>10.55</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_barren_facility_share</VARIABLE_NAME>\n  <VALUE>3.01</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_barren_capacity_share</VARIABLE_NAME>\n  <VALUE>10.53</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_savanna_facility_share</VARIABLE_NAME>\n  <VALUE>22.42</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>preexisting_forest_facility_share</VARIABLE_NAME>\n  <VALUE>2.43</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Calibration Note (Public GEE Catalog vs. Literature Inventory): Public Google Earth Engine archives provide global geolocated power-plant records via WRI/GPPD/power_plants (June 2018 release; primarily utility-scale plants >=1 MW, recording 5,424 solar facilities totaling 57.65 GW, with a 67.64%/yr post-2009 capacity CAGR from 2009 to 2017 among dated plants) paired with MODIS/061/MCD12Q1 500 m pre-existing (2008) IGBP land cover. In GEE, pre-existing Croplands (classes 12 & 14) host the largest share of global solar facilities (39.07% of facilities; 32.90% of capacity), followed by Savannas (22.42% of facilities), Urban/Built-up lands (14.69% of facilities; 6.20% of capacity), Grasslands (14.53% of facilities; 21.84% of capacity), Shrublands (3.32% of facilities; 10.55% of capacity), and Barren/Sparsely Vegetated arid lands (3.01% of facilities; 10.53% of capacity). Exhaustive 2016-2018 commercial-, industrial-, and utility-scale (>10 kW) PV polygon inventories derived from Sentinel-2/SPOT deep-learning segmentation (e.g., Kruitwagen et al. global PV inventory) and full IRENA/IEA cumulative capacity statistics through end-2018 are external study datasets not ingested into the public GEE catalog.",
+  "results": [
+    {
+      "variable_name": "gppd_operating_solar_facilities_count",
+      "value": 5424.0,
+      "units": "facilities"
+    },
+    {
+      "variable_name": "gppd_total_solar_capacity_gw",
+      "value": 57.6453,
+      "units": "GW"
+    },
+    {
+      "variable_name": "gppd_total_solar_capacity_mw",
+      "value": 57645.33,
+      "units": "MW"
+    },
+    {
+      "variable_name": "gppd_dated_solar_capacity_share",
+      "value": 48.31,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "gppd_post2009_annual_capacity_cagr_2009_2017",
+      "value": 67.64,
+      "units": "percentage_per_year"
+    },
+    {
+      "variable_name": "preexisting_cropland_facility_share",
+      "value": 39.07,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_cropland_capacity_share",
+      "value": 32.9,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_grassland_facility_share",
+      "value": 14.53,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_grassland_capacity_share",
+      "value": 21.84,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_urban_builtup_facility_share",
+      "value": 14.69,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_urban_builtup_capacity_share",
+      "value": 6.2,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_shrubland_facility_share",
+      "value": 3.32,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_shrubland_capacity_share",
+      "value": 10.55,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_barren_facility_share",
+      "value": 3.01,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_barren_capacity_share",
+      "value": 10.53,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_savanna_facility_share",
+      "value": 22.42,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "preexisting_forest_facility_share",
+      "value": 2.43,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 14.92,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 11.21,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded global power plant records in WRI/GPPD/power_plants (June 2018 snapshot) and pre-expansion 2008 global land cover in MODIS/061/MCD12Q1 (LC_Type1 IGBP, 500 m). Filtered solar plants >=0.01 MW (>10 kW), extracted pre-existing 2008 IGBP land cover at each facility via server-side reduceRegions at 500 m scale, grouped facility counts and capacity sums by macro land-cover class, and computed post-2009 capacity CAGR across dated commissioning years. Added transparent calibration note distinguishing public GEE WRI/GPPD utility-scale coverage from external >10 kW Sentinel-2/SPOT polygon inventories.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "power"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "WRI_GPPD_power_plants"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MCD12Q1"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q4332.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4332.py"
+    }
+  ]
+}

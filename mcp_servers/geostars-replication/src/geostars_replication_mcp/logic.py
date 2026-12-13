@@ -19,7 +19,7 @@ from geostars_core.validation import (
 
 _REPLICATION_BRIEF = """\
 Independently execute the following Earth Observation analysis on Google Earth Engine
-(for example via the `gee-analysis` skill `./scripts/gee exec run ...`) without copying
+(for example via the `geostars-gee-analysis` skill `./scripts/gee exec run ...`) without copying
 numbers from the candidate answer.
 
 Report all intermediate and final numerical outputs using `<RESULT>` XML blocks:

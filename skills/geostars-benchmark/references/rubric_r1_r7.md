@@ -14,7 +14,7 @@ ordered pair (`arm_a` vs. `arm_b`) across the evaluated arms receives one compar
 - **0**: Completely incorrect, fabricated, or empty/failed response.
 - **Modality-fairness rules**:
   - *Multi-result retrieval* (`EVE RAG`, `geostars-litwebreview`): Credit clearly attributed multi-estimates (time span, spatial extent, sensor/method); do not penalize extra `partially_comparable`/`contextual_only` estimates that are explicitly labeled.
-  - *Numeric-only code outputs* (`gee-analysis`, `eve_agentic`, `*_gee_codegen`): Grade bare `<RESULT>` values directly via unit-normalized relative error with **zero prose penalty**.
+  - *Numeric-only code outputs* (`geostars-gee-analysis`, `eve_agentic`, `*_gee_codegen`): Grade bare `<RESULT>` values directly via unit-normalized relative error with **zero prose penalty**.
 
 ### `R2` — Provenance & Grounding
 - **Retrieval / Web arms** (`EVE RAG`, `geostars-litwebreview`):
@@ -22,7 +22,7 @@ ordered pair (`arm_a` vs. `arm_b`) across the evaluated arms receives one compar
   - **3–4**: Valid verifiable sources with partial comparability or indirect attribution.
   - **1–2**: Weak/unverified sources or misattributed scope.
   - **0**: Fabricated citations/DOIs or zero provenance.
-- **Code / Tool arms** (`gee-analysis`, `eve_agentic`, `*_gee_codegen` — **final script only**):
+- **Code / Tool arms** (`geostars-gee-analysis`, `eve_agentic`, `*_gee_codegen` — **final script only**):
   - **5**: Final script executes cleanly (`exec_ok = true`), 100% valid GEE datasets/bands (`SAN-03`/`SAN-04`), or verified real MCP tool-call trace.
   - **3–4**: Executes cleanly with minor provenance gaps or partial tool-trace grounding.
   - **1–2**: Partial dataset validity or failed execution with valid asset references.

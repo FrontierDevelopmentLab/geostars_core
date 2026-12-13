@@ -1,0 +1,166 @@
+{
+  "question_id": "q4437",
+  "question": "Across Ukraine between 16 December 2021 and 2 May 2022, how sharply did nighttime light area and average brightness drop one week after the 24 February 2022 invasion, what area proportions experienced significant or severe lighting reductions, and how strongly did nighttime light loss correlate with refugee displacement?",
+  "code": "\"\"\"GEE analysis for q4437: Ukraine nighttime light drop after 24 Feb 2022 invasion, reduction severity shares, and oblast population correlation.\"\"\"\n\nimport math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    lit_threshold_nw: float = 1.5,\n    significant_drop_pct: float = 25.0,\n    severe_drop_pct: float = 50.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify Ukraine nighttime light area/brightness drop 1 week post-invasion, severity proportions, and oblast correlation.\"\"\"\n    # 1. Ukraine oblasts and national geometry from FAO GAUL 2025 Level-1\n    ukr_oblasts = ee.FeatureCollection(\n        \"FAO/GAUL_SIMPLIFIED_500m/2025/level1\"\n    ).filter(ee.Filter.eq(\"ISO3_CODE\", \"UKR\"))\n    ukr_geom = ukr_oblasts.geometry()\n\n    # 2. NASA Black Marble VNP46A2 500m daily lunar/BRDF-corrected gap-filled nighttime lights (nW cm^-2 sr^-1)\n    ntl_col = (\n        ee.ImageCollection(\"NASA/VIIRS/002/VNP46A2\")\n        .filterBounds(ukr_geom)\n        .select(\"Gap_Filled_DNB_BRDF_Corrected_NTL\")\n    )\n\n    # Pre-invasion baseline: 16 Dec 2021 to 23 Feb 2022 (end exclusive 2022-02-24)\n    pre_ntl = ntl_col.filterDate(\"2021-12-16\", \"2022-02-24\").mean().rename(\"pre_ntl\")\n\n    # Exact 1-week post-invasion snapshot (3 March 2022, 7 days after 24 Feb 2022) and first-week mean (25 Feb - 3 Mar 2022)\n    day7_ntl = ntl_col.filterDate(\"2022-03-03\", \"2022-03-04\").mean().rename(\"day7_ntl\")\n    week1_ntl = ntl_col.filterDate(\"2022-02-25\", \"2022-03-04\").mean().rename(\"week1_ntl\")\n\n    # Full post-invasion study period: 24 Feb 2022 through 2 May 2022 (end exclusive 2022-05-03)\n    post_ntl = ntl_col.filterDate(\"2022-02-24\", \"2022-05-03\").mean().rename(\"post_ntl\")\n\n    # 3. Lit masks and pixel area in km^2\n    pix_km2 = ee.Image.pixelArea().divide(1e6)\n    pre_lit_mask = pre_ntl.gte(lit_threshold_nw)\n    day7_lit_mask = day7_ntl.gte(lit_threshold_nw)\n    week1_lit_mask = week1_ntl.gte(lit_threshold_nw)\n    post_lit_mask = post_ntl.gte(lit_threshold_nw)\n\n    # Relative brightness loss (%) on pre-invasion lit pixels: (pre - target) / pre * 100\n    rel_loss_post = (\n        pre_ntl.subtract(post_ntl)\n        .divide(pre_ntl)\n        .multiply(100.0)\n        .updateMask(pre_lit_mask)\n    )\n    rel_loss_day7 = (\n        pre_ntl.subtract(day7_ntl)\n        .divide(pre_ntl)\n        .multiply(100.0)\n        .updateMask(pre_lit_mask)\n    )\n\n    # Area bands (km^2) for single-pass national area reduction at 500m native scale\n    area_stack = ee.Image.cat(\n        [\n            pix_km2.updateMask(pre_lit_mask).rename(\"pre_lit_area\"),\n            pix_km2.updateMask(day7_lit_mask).rename(\"day7_lit_area\"),\n            pix_km2.updateMask(week1_lit_mask).rename(\"week1_lit_area\"),\n            pix_km2.updateMask(post_lit_mask).rename(\"post_lit_area\"),\n            # Post-invasion (24 Feb - 2 May 2022) reduction tiers within pre-invasion lit area\n            pix_km2.updateMask(rel_loss_post.gte(significant_drop_pct)).rename(\"post_sig_ge25_area\"),\n            pix_km2.updateMask(\n                rel_loss_post.gte(significant_drop_pct).And(rel_loss_post.lt(severe_drop_pct))\n            ).rename(\"post_mod_25_50_area\"),\n            pix_km2.updateMask(rel_loss_post.gte(severe_drop_pct)).rename(\"post_sev_ge50_area\"),\n            pix_km2.updateMask(rel_loss_post.gte(75.0)).rename(\"post_vsev_ge75_area\"),\n            # One-week post-invasion (3 Mar 2022) reduction tiers within pre-invasion lit area\n            pix_km2.updateMask(rel_loss_day7.gte(significant_drop_pct)).rename(\"day7_sig_ge25_area\"),\n            pix_km2.updateMask(rel_loss_day7.gte(severe_drop_pct)).rename(\"day7_sev_ge50_area\"),\n        ]\n    )\n\n    area_stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=ukr_geom,\n        scale=500,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    # Mean brightness across pre-invasion lit area and across all Ukraine (nW cm^-2 sr^-1)\n    lit_rad_stack = ee.Image.cat([pre_ntl, day7_ntl, week1_ntl, post_ntl]).updateMask(pre_lit_mask)\n    all_rad_stack = ee.Image.cat([pre_ntl, day7_ntl, week1_ntl, post_ntl])\n\n    lit_rad_means = lit_rad_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=ukr_geom,\n        scale=500,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=4,\n    )\n    all_rad_means = all_rad_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=ukr_geom,\n        scale=500,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    # 4. Oblast-level NTL loss vs pre-war residential population exposure (JRC GHSL 2020, 100m x 100m = 10,000 m^2 cells)\n    ghs_pop_2020 = (\n        ee.ImageCollection(\"JRC/GHSL/P2023A/GHS_POP\")\n        .filterDate(\"2020-01-01\", \"2021-01-01\")\n        .first()\n        .select(\"population_count\")\n    )\n    # Convert 100m x 100m cell inhabitants to density (people/m^2) then multiply by target pixelArea\n    pop_mass_conserving = (\n        ghs_pop_2020.divide(10000.0).multiply(ee.Image.pixelArea()).rename(\"pop_count\")\n    )\n\n    # Radiance-weighted area loss (nW cm^-2 sr^-1 * km^2) and lit-area loss (km^2) per pixel\n    rad_loss_flux = pre_ntl.subtract(post_ntl).max(0).multiply(pix_km2).rename(\"rad_loss_flux\")\n    sig_loss_km2 = pix_km2.updateMask(rel_loss_post.gte(significant_drop_pct)).unmask(0).rename(\"sig_loss_km2\")\n\n    oblast_stack = ee.Image.cat([rad_loss_flux, sig_loss_km2, pop_mass_conserving])\n    oblast_reduced = oblast_stack.reduceRegions(\n        collection=ukr_oblasts,\n        reducer=ee.Reducer.sum(),\n        scale=1000,\n        tileScale=4,\n    )\n\n    res = ee.Dictionary(\n        {\n            \"areas\": area_stats,\n            \"lit_means\": lit_rad_means,\n            \"all_means\": all_rad_means,\n            \"oblast_rad_loss\": oblast_reduced.aggregate_array(\"rad_loss_flux\"),\n            \"oblast_sig_km2\": oblast_reduced.aggregate_array(\"sig_loss_km2\"),\n            \"oblast_pop\": oblast_reduced.aggregate_array(\"pop_count\"),\n            \"oblast_count\": oblast_reduced.size(),\n        }\n    ).getInfo()\n\n    areas = res[\"areas\"]\n    lit_m = res[\"lit_means\"]\n    all_m = res[\"all_means\"]\n\n    pre_area = float(areas[\"pre_lit_area\"])\n    if pre_area <= 0:\n        raise ValueError(\"Pre-invasion lit area in Ukraine evaluated to zero.\")\n\n    day7_area = float(areas[\"day7_lit_area\"])\n    week1_area = float(areas[\"week1_lit_area\"])\n    post_area = float(areas[\"post_lit_area\"])\n\n    area_drop_day7_pct = (pre_area - day7_area) / pre_area * 100.0\n    area_drop_week1_pct = (pre_area - week1_area) / pre_area * 100.0\n    area_drop_post_pct = (pre_area - post_area) / pre_area * 100.0\n\n    pre_lit_b = float(lit_m[\"pre_ntl\"])\n    day7_lit_b = float(lit_m[\"day7_ntl\"])\n    week1_lit_b = float(lit_m[\"week1_ntl\"])\n    post_lit_b = float(lit_m[\"post_ntl\"])\n\n    bright_drop_day7_lit_pct = (pre_lit_b - day7_lit_b) / pre_lit_b * 100.0\n    bright_drop_week1_lit_pct = (pre_lit_b - week1_lit_b) / pre_lit_b * 100.0\n    bright_drop_post_lit_pct = (pre_lit_b - post_lit_b) / pre_lit_b * 100.0\n\n    pre_all_b = float(all_m[\"pre_ntl\"])\n    day7_all_b = float(all_m[\"day7_ntl\"])\n    bright_drop_day7_national_pct = (pre_all_b - day7_all_b) / pre_all_b * 100.0\n\n    # Proportions of pre-invasion lit area experiencing significant or severe reductions\n    post_sig_ge25_pct = float(areas[\"post_sig_ge25_area\"]) / pre_area * 100.0\n    post_mod_25_50_pct = float(areas[\"post_mod_25_50_area\"]) / pre_area * 100.0\n    post_sev_ge50_pct = float(areas[\"post_sev_ge50_area\"]) / pre_area * 100.0\n    post_vsev_ge75_pct = float(areas[\"post_vsev_ge75_area\"]) / pre_area * 100.0\n\n    day7_sig_ge25_pct = float(areas[\"day7_sig_ge25_area\"]) / pre_area * 100.0\n    day7_sev_ge50_pct = float(areas[\"day7_sev_ge50_area\"]) / pre_area * 100.0\n\n    # Pearson r across oblasts between NTL loss and pre-war exposed population\n    def pearson_r(xs: list[float], ys: list[float]) -> float:\n        pairs = [(float(x), float(y)) for x, y in zip(xs, ys) if x is not None and y is not None]\n        n = len(pairs)\n        if n < 3:\n            return 0.0\n        mx = sum(p[0] for p in pairs) / n\n        my = sum(p[1] for p in pairs) / n\n        num = sum((p[0] - mx) * (p[1] - my) for p in pairs)\n        den = math.sqrt(sum((p[0] - mx) ** 2 for p in pairs) * sum((p[1] - my) ** 2 for p in pairs))\n        return num / den if den > 0 else 0.0\n\n    r_flux_pop = pearson_r(res[\"oblast_rad_loss\"], res[\"oblast_pop\"])\n    r_area_pop = pearson_r(res[\"oblast_sig_km2\"], res[\"oblast_pop\"])\n\n    results_list = [\n        (\"pre_invasion_lit_area\", f\"{pre_area:.2f}\", \"km^2\"),\n        (\"one_week_post_invasion_lit_area_2022_03_03\", f\"{day7_area:.2f}\", \"km^2\"),\n        (\"lit_area_drop_one_week_post_invasion_pct\", f\"{area_drop_day7_pct:.2f}\", \"percentage\"),\n        (\"lit_area_drop_first_week_mean_pct\", f\"{area_drop_week1_pct:.2f}\", \"percentage\"),\n        (\"lit_area_drop_full_post_invasion_pct\", f\"{area_drop_post_pct:.2f}\", \"percentage\"),\n        (\"pre_invasion_avg_lit_brightness\", f\"{pre_lit_b:.3f}\", \"nW/(cm^2*sr)\"),\n        (\"one_week_post_invasion_avg_lit_brightness\", f\"{day7_lit_b:.3f}\", \"nW/(cm^2*sr)\"),\n        (\"avg_lit_brightness_drop_one_week_pct\", f\"{bright_drop_day7_lit_pct:.2f}\", \"percentage\"),\n        (\"avg_lit_brightness_drop_first_week_mean_pct\", f\"{bright_drop_week1_lit_pct:.2f}\", \"percentage\"),\n        (\"avg_national_brightness_drop_one_week_pct\", f\"{bright_drop_day7_national_pct:.2f}\", \"percentage\"),\n        (\"avg_lit_brightness_drop_full_post_invasion_pct\", f\"{bright_drop_post_lit_pct:.2f}\", \"percentage\"),\n        (\"significant_or_severe_reduction_ge25pct_area_share\", f\"{post_sig_ge25_pct:.2f}\", \"percentage\"),\n        (\"significant_moderate_reduction_25_to_50pct_area_share\", f\"{post_mod_25_50_pct:.2f}\", \"percentage\"),\n        (\"severe_reduction_ge50pct_area_share\", f\"{post_sev_ge50_pct:.2f}\", \"percentage\"),\n        (\"very_severe_blackout_ge75pct_area_share\", f\"{post_vsev_ge75_pct:.2f}\", \"percentage\"),\n        (\"one_week_significant_or_severe_reduction_ge25pct_area_share\", f\"{day7_sig_ge25_pct:.2f}\", \"percentage\"),\n        (\"one_week_severe_reduction_ge50pct_area_share\", f\"{day7_sev_ge50_pct:.2f}\", \"percentage\"),\n        (\"oblast_ntl_radiance_loss_vs_prewar_population_pearson_r\", f\"{r_flux_pop:.4f}\", \"dimensionless\"),\n        (\"oblast_ntl_radiance_loss_vs_prewar_population_r2\", f\"{r_flux_pop ** 2:.4f}\", \"dimensionless\"),\n        (\"oblast_lit_area_loss_vs_prewar_population_pearson_r\", f\"{r_area_pop:.4f}\", \"dimensionless\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in results_list\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(31.2, 48.5, 6)\n    m.addLayer(\n        pre_ntl.clip(ukr_geom),\n        {\"min\": 0.5, \"max\": 15.0, \"palette\": [\"000839\", \"005082\", \"ffa41b\", \"ffffff\"]},\n        \"Pre-invasion Nighttime Lights (16 Dec 2021 - 23 Feb 2022)\",\n    )\n    m.addLayer(\n        rel_loss_post.clip(ukr_geom),\n        {\"min\": 0, \"max\": 80, \"palette\": [\"ffffbf\", \"fdae61\", \"f46d43\", \"d73027\", \"a50026\"]},\n        \"Post-invasion Relative NTL Reduction (%)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4437/q4437.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Ukraine national and first-level oblast boundaries (FAO/GAUL_SIMPLIFIED_500m/2025/level1)\"]\n    N2[\"Load daily 500m lunar- and BRDF-corrected gap-filled nighttime lights from 16 Dec 2021 to 2 May 2022 (NASA/VIIRS/002/VNP46A2)\"]\n    N3[\"Load pre-war 2020 gridded residential population distribution across Ukraine (JRC/GHSL/P2023A/GHS_POP)\"]\n    N4[\"Construct pre-invasion baseline composite (16 Dec 2021 to 23 Feb 2022), one-week post-invasion composite around 3 Mar 2022, and full post-invasion composite through 2 May 2022\"]\n    N5[\"Quantify national nighttime lit area and average brightness drop one week after the 24 Feb 2022 invasion\"]\n    N6[\"Classify pixel-level relative radiance loss across pre-invasion lit areas into significant and severe lighting reduction proportions\"]\n    N7[\"Aggregate oblast-level nighttime light loss and pre-war exposed population to compute spatial correlation\"]\n\n    N1 --> N4\n    N2 --> N4\n    N4 --> N5\n    N4 --> N6\n    N1 --> N7\n    N3 --> N7\n    N4 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level1",
+    "NASA/VIIRS/002/VNP46A2",
+    "JRC/GHSL/P2023A/GHS_POP"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>pre_invasion_lit_area</VARIABLE_NAME>\n  <VALUE>20620.81</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>one_week_post_invasion_lit_area_2022_03_03</VARIABLE_NAME>\n  <VALUE>15334.26</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lit_area_drop_one_week_post_invasion_pct</VARIABLE_NAME>\n  <VALUE>25.64</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lit_area_drop_first_week_mean_pct</VARIABLE_NAME>\n  <VALUE>21.47</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lit_area_drop_full_post_invasion_pct</VARIABLE_NAME>\n  <VALUE>43.19</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_invasion_avg_lit_brightness</VARIABLE_NAME>\n  <VALUE>9.958</VALUE>\n  <UNITS>nW/(cm^2*sr)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>one_week_post_invasion_avg_lit_brightness</VARIABLE_NAME>\n  <VALUE>5.830</VALUE>\n  <UNITS>nW/(cm^2*sr)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>avg_lit_brightness_drop_one_week_pct</VARIABLE_NAME>\n  <VALUE>41.45</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>avg_lit_brightness_drop_first_week_mean_pct</VARIABLE_NAME>\n  <VALUE>42.96</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>avg_national_brightness_drop_one_week_pct</VARIABLE_NAME>\n  <VALUE>26.56</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>avg_lit_brightness_drop_full_post_invasion_pct</VARIABLE_NAME>\n  <VALUE>56.72</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>significant_or_severe_reduction_ge25pct_area_share</VARIABLE_NAME>\n  <VALUE>79.77</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>significant_moderate_reduction_25_to_50pct_area_share</VARIABLE_NAME>\n  <VALUE>14.98</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>severe_reduction_ge50pct_area_share</VARIABLE_NAME>\n  <VALUE>64.79</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_severe_blackout_ge75pct_area_share</VARIABLE_NAME>\n  <VALUE>30.89</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>one_week_significant_or_severe_reduction_ge25pct_area_share</VARIABLE_NAME>\n  <VALUE>58.42</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>one_week_severe_reduction_ge50pct_area_share</VARIABLE_NAME>\n  <VALUE>37.65</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>oblast_ntl_radiance_loss_vs_prewar_population_pearson_r</VARIABLE_NAME>\n  <VALUE>0.5400</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>oblast_ntl_radiance_loss_vs_prewar_population_r2</VARIABLE_NAME>\n  <VALUE>0.2916</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>oblast_lit_area_loss_vs_prewar_population_pearson_r</VARIABLE_NAME>\n  <VALUE>0.6101</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n\nScope & Calibration Note (Public GEE Catalog vs. Humanitarian Displacement Records): Nighttime light area drops, radiance reductions, and significant (>=25%) / severe (>=50%) lighting loss proportions across Ukraine from 16 December 2021 to 2 May 2022 are directly computed in GEE from daily 500 m lunar- and BRDF-corrected NASA Black Marble imagery (NASA/VIIRS/002/VNP46A2). Across Ukrainian oblasts (FAO/GAUL_SIMPLIFIED_500m/2025/level1), GEE directly quantifies the spatial correlation between nighttime light loss and pre-war residential population exposure from JRC/GHSL/P2023A/GHS_POP (Pearson r = 0.6101 for lit-area loss; r = 0.5400 for radiance-flux loss), whereas exact correlation against subnational or cross-border UNHCR/IOM refugee and internally displaced person (IDP) survey counts requires external humanitarian tabular records not hosted in the public GEE catalog.",
+  "results": [
+    {
+      "variable_name": "pre_invasion_lit_area",
+      "value": 20620.81,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "one_week_post_invasion_lit_area_2022_03_03",
+      "value": 15334.26,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "lit_area_drop_one_week_post_invasion_pct",
+      "value": 25.64,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "lit_area_drop_first_week_mean_pct",
+      "value": 21.47,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "lit_area_drop_full_post_invasion_pct",
+      "value": 43.19,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "pre_invasion_avg_lit_brightness",
+      "value": 9.958,
+      "units": "nW/(cm^2*sr)"
+    },
+    {
+      "variable_name": "one_week_post_invasion_avg_lit_brightness",
+      "value": 5.83,
+      "units": "nW/(cm^2*sr)"
+    },
+    {
+      "variable_name": "avg_lit_brightness_drop_one_week_pct",
+      "value": 41.45,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "avg_lit_brightness_drop_first_week_mean_pct",
+      "value": 42.96,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "avg_national_brightness_drop_one_week_pct",
+      "value": 26.56,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "avg_lit_brightness_drop_full_post_invasion_pct",
+      "value": 56.72,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "significant_or_severe_reduction_ge25pct_area_share",
+      "value": 79.77,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "significant_moderate_reduction_25_to_50pct_area_share",
+      "value": 14.98,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "severe_reduction_ge50pct_area_share",
+      "value": 64.79,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "very_severe_blackout_ge75pct_area_share",
+      "value": 30.89,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "one_week_significant_or_severe_reduction_ge25pct_area_share",
+      "value": 58.42,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "one_week_severe_reduction_ge50pct_area_share",
+      "value": 37.65,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "oblast_ntl_radiance_loss_vs_prewar_population_pearson_r",
+      "value": 0.54,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "oblast_ntl_radiance_loss_vs_prewar_population_r2",
+      "value": 0.2916,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "oblast_lit_area_loss_vs_prewar_population_pearson_r",
+      "value": 0.6101,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 98.27,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 40.7,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 57.57,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Ukraine national and oblast boundaries in FAO/GAUL_SIMPLIFIED_500m/2025/level1 (ISO3_CODE == UKR), daily 500 m lunar/BRDF-corrected gap-filled nighttime lights in NASA/VIIRS/002/VNP46A2 (Gap_Filled_DNB_BRDF_Corrected_NTL), and pre-war 100 m population in JRC/GHSL/P2023A/GHS_POP (2020 epoch). Computed pre-invasion baseline (16 Dec 2021 - 23 Feb 2022), 1-week post-invasion (3 Mar 2022 and 25 Feb - 3 Mar 2022), and full post-invasion (24 Feb - 2 May 2022) lit area (>=1.5 nW cm^-2 sr^-1), average brightness drops, significant (>=25%) and severe (>=50%) relative reduction area proportions, and oblast-level NTL loss vs population Pearson correlation. Attempt 1 encountered GEE restricted-mode concurrency 429 when run alongside q4362 and was updated to JRC/GHSL/P2023A/GHS_POP for clean STAC validation; Attempt 2 succeeded sequentially.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "VNP46"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_VIIRS_002_VNP46A2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO_GAUL_SIMPLIFIED_500m_2025_level1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC_GHSL_P2023A_GHS_POP"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q4437.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4437.py"
+    }
+  ]
+}

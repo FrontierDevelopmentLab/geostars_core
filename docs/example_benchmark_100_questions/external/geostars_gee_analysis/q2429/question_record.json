@@ -1,0 +1,278 @@
+{
+  "question_id": "q2429",
+  "question": "Across the south-west Greenland Ice Sheet bare-ice dark zone between 1,000 m and 1,500 m elevation in late August 2020, what were the snow and ice grain radii and glacier algae mass mixing ratios, and how did algae concentrations vary across surface impurity levels?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    min_elev_m: float = 1000.0,\n    max_elev_m: float = 1500.0,\n    snow_albedo_threshold: float = 0.55,\n    dark_zone_albedo_threshold: float = 0.451,\n    high_impurity_albedo_threshold: float = 0.38,\n    min_ice_albedo: float = 0.22,\n    dry_cell_mass_ng: float = 0.56,\n    scale_m: int = 300,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Retrieve late-August 2020 snow/ice grain radii and glacier algae mass mixing ratios across SW Greenland dark-zone impurity levels.\"\"\"\n    # South-west Greenland Ice Sheet ablation dark-zone sector (Kangerlussuaq / K-transect / S6 corridor, 66.5N-68.4N)\n    sw_gis_aoi = ee.Geometry.Rectangle([-50.6, 66.5, -47.5, 68.4])\n\n    gimp_mask = ee.Image(\"OSU/GIMP/2000_ICE_OCEAN_MASK\")\n    is_ice = gimp_mask.select(\"ice_mask\").eq(1).And(gimp_mask.select(\"ocean_mask\").eq(0))\n    gimp_dem = ee.Image(\"OSU/GIMP/DEM\").select(\"elevation\")\n    study_mask = is_ice.And(gimp_dem.gte(min_elev_m)).And(gimp_dem.lte(max_elev_m))\n\n    s2_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(sw_gis_aoi)\n        .filterDate(\"2020-08-18\", \"2020-09-01\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50))\n    )\n\n    def _prep_s2(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        qa_clear = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n        scl = img.select(\"SCL\")\n        scl_clear = (\n            scl.neq(1)\n            .And(scl.neq(3))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n        )\n        cld_clear = img.select(\"MSK_CLDPRB\").lt(20)\n        clear_mask = qa_clear.And(scl_clear).And(cld_clear)\n\n        refl = img.select([\"B2\", \"B3\", \"B4\", \"B5\", \"B7\", \"B8A\", \"B11\", \"B12\"]).multiply(0.0001)\n        sza_deg = ee.Number(img.get(\"MEAN_SOLAR_ZENITH_ANGLE\"))\n        mu0 = ee.Image.constant(sza_deg.multiply(math.pi / 180.0).cos()).toFloat().rename(\"mu0\")\n        return refl.addBands(mu0).updateMask(clear_mask)\n\n    comp = s2_col.map(_prep_s2).median().updateMask(study_mask)\n\n    b2 = comp.select(\"B2\")\n    b3 = comp.select(\"B3\")\n    b4 = comp.select(\"B4\")\n    b5 = comp.select(\"B5\")\n    b7 = comp.select(\"B7\")\n    b8a = comp.select(\"B8A\")\n    b11 = comp.select(\"B11\")\n    b12 = comp.select(\"B12\")\n    mu0 = comp.select(\"mu0\")\n\n    ndsi = b3.subtract(b11).divide(b3.add(b11).max(1e-4))\n    # Supraglacial water index NDWI_ice = (B2 - B4) / (B2 + B4) (Yang & Smith 2013): exclude meltwater lakes/streams (>0.25)\n    ndwi_ice = b2.subtract(b4).divide(b2.add(b4).max(1e-4))\n    # Narrow-to-broadband shortwave albedo (Liang 2001; Ryan et al. 2019; Tedstone et al. 2017)\n    albedo = (\n        b2.multiply(0.356)\n        .add(b4.multiply(0.130))\n        .add(b8a.multiply(0.373))\n        .add(b11.multiply(0.085))\n        .add(b12.multiply(0.072))\n        .subtract(0.0018)\n    )\n\n    valid_cryo = (\n        study_mask.And(albedo.gte(min_ice_albedo))\n        .And(b8a.gt(0.05))\n        .And(b7.gt(b8a))\n        .And(ndsi.gt(0.35))\n        .And(ndwi_ice.lt(0.25))\n    )\n\n    # Surface classes stratified by broadband albedo (Tedstone et al. 2017; Ryan et al. 2019; Cook et al. 2020):\n    # 1 = Low-impurity / clean bare ice (0.451 <= albedo <= 0.55)\n    # 2 = Moderate-impurity dark-zone bare ice (0.38 <= albedo < 0.451)\n    # 3 = High-impurity heavy dark-zone bare ice (0.22 <= albedo < 0.38)\n    # 4 = Snow cover surface (albedo > 0.55)\n    surf_class = (\n        ee.Image(0)\n        .where(albedo.gte(dark_zone_albedo_threshold).And(albedo.lte(snow_albedo_threshold)), 1)\n        .where(albedo.gte(high_impurity_albedo_threshold).And(albedo.lt(dark_zone_albedo_threshold)), 2)\n        .where(albedo.gte(min_ice_albedo).And(albedo.lt(high_impurity_albedo_threshold)), 3)\n        .where(albedo.gt(snow_albedo_threshold), 4)\n        .updateMask(valid_cryo)\n        .rename(\"surf_class\")\n    )\n\n    # Optical effective grain radius r_eff (um) via 2-band NIR Asymptotic Radiative Transfer (Kokhanovsky & Zege 2004)\n    u_mu0 = mu0.multiply(2.0).add(1.0).multiply(3.0 / 7.0)\n    u_muv = 1.2823\n    art_k = u_mu0.multiply(u_muv * 5.9628 * 0.5942)\n    log_nir_ratio = b7.divide(b8a).log().max(0.0)\n    r_eff_um = (\n        log_nir_ratio.divide(art_k)\n        .pow(2.0)\n        .multiply(1e6)\n        .clamp(50.0, 5000.0)\n        .updateMask(valid_cryo)\n        .rename(\"r_eff_um\")\n    )\n\n    # Visible surface impurity loading index: 490nm blue absorption depression below clean bare-ice reference (0.70 - B2)\n    imp_idx = ee.Image.constant(0.70).subtract(b2).max(0.0).updateMask(valid_cryo)\n\n    # Red-edge 2BDA = B5 (705 nm) / B4 (665 nm) glacier algae retrieval (Wang et al. 2018; Cook et al. 2020)\n    two_bda = b5.divide(b4)\n    algae_cells_ml = (\n        two_bda.multiply(1.09e5)\n        .subtract(9.82e4)\n        .max(0.0)\n        .where(two_bda.lt(0.94), 0.0)\n        .where(surf_class.eq(4).And(two_bda.lt(1.0)), 0.0)\n        .updateMask(valid_cryo)\n    )\n    algae_mmr_ng_g = algae_cells_ml.multiply(dry_cell_mass_ng).rename(\"algae_mmr_ng_g\")\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6).updateMask(valid_cryo)\n\n    stack = ee.Image.cat(\n        [\n            pixel_area_km2.rename(\"area_km2\"),\n            r_eff_um.multiply(pixel_area_km2).rename(\"reff_w\"),\n            r_eff_um.pow(2.0).multiply(pixel_area_km2).rename(\"reff2_w\"),\n            algae_cells_ml.multiply(pixel_area_km2).rename(\"cells_w\"),\n            algae_mmr_ng_g.multiply(pixel_area_km2).rename(\"mmr_w\"),\n            algae_mmr_ng_g.pow(2.0).multiply(pixel_area_km2).rename(\"mmr2_w\"),\n            two_bda.multiply(pixel_area_km2).rename(\"twobda_w\"),\n            albedo.multiply(pixel_area_km2).rename(\"alb_w\"),\n            imp_idx.multiply(pixel_area_km2).rename(\"imp_w\"),\n            imp_idx.pow(2.0).multiply(pixel_area_km2).rename(\"imp2_w\"),\n            imp_idx.multiply(algae_mmr_ng_g).multiply(pixel_area_km2).rename(\"imp_mmr_w\"),\n            surf_class,\n        ]\n    )\n\n    raw = stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(11).group(groupField=11, groupName=\"surf_class\"),\n        geometry=sw_gis_aoi,\n        scale=scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if not raw or not raw.get(\"groups\"):\n        raise ValueError(\"No valid late-August 2020 Sentinel-2 pixels retrieved in SW Greenland 1000-1500m ice zone.\")\n\n    groups: dict[int, list[float]] = {}\n    for g in raw[\"groups\"]:\n        cid = int(g[\"surf_class\"])\n        if cid in (1, 2, 3, 4):\n            groups[cid] = g[\"sum\"]\n\n    if not any(cid in groups for cid in (1, 2, 3)):\n        raise ValueError(\"No bare-ice pixels found in SW Greenland 1000-1500m dark zone.\")\n\n    def _agg_classes(cids: list[int]) -> dict[str, float]:\n        tot = [0.0] * 11\n        for c in cids:\n            if c in groups:\n                for i in range(11):\n                    tot[i] += groups[c][i]\n        area = tot[0]\n        if area <= 0:\n            return {\n                \"area_km2\": 0.0,\n                \"reff_um\": 0.0,\n                \"reff_std_um\": 0.0,\n                \"cells_ml\": 0.0,\n                \"mmr_ng_g\": 0.0,\n                \"mmr_std_ng_g\": 0.0,\n                \"twobda\": 0.0,\n                \"albedo\": 0.0,\n                \"imp_idx\": 0.0,\n                \"r_imp_mmr\": 0.0,\n            }\n        mean_reff = tot[1] / area\n        var_reff = max(0.0, (tot[2] / area) - mean_reff * mean_reff)\n        mean_cells = tot[3] / area\n        mean_mmr = tot[4] / area\n        var_mmr = max(0.0, (tot[5] / area) - mean_mmr * mean_mmr)\n        mean_2bda = tot[6] / area\n        mean_alb = tot[7] / area\n        mean_imp = tot[8] / area\n        var_imp = max(0.0, (tot[9] / area) - mean_imp * mean_imp)\n        cov_imp_mmr = (tot[10] / area) - (mean_imp * mean_mmr)\n        denom = math.sqrt(max(1e-12, var_imp * var_mmr))\n        r_corr = max(-1.0, min(1.0, cov_imp_mmr / denom)) if var_imp > 0 and var_mmr > 0 else 0.0\n        return {\n            \"area_km2\": area,\n            \"reff_um\": mean_reff,\n            \"reff_std_um\": math.sqrt(var_reff),\n            \"cells_ml\": mean_cells,\n            \"mmr_ng_g\": mean_mmr,\n            \"mmr_std_ng_g\": math.sqrt(var_mmr),\n            \"twobda\": mean_2bda,\n            \"albedo\": mean_alb,\n            \"imp_idx\": mean_imp,\n            \"r_imp_mmr\": r_corr,\n        }\n\n    snow_stats = _agg_classes([4])\n    bare_all = _agg_classes([1, 2, 3])\n    dark_zone = _agg_classes([2, 3])\n    low_imp = _agg_classes([1])\n    mod_imp = _agg_classes([2])\n    high_imp = _agg_classes([3])\n\n    results_blocks: list[str] = []\n\n    def _emit(name: str, val: float, units: str) -> None:\n        results_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val:.4f}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n\n    _emit(\"sw_greenland_1000_1500m_snow_area\", snow_stats[\"area_km2\"], \"km^2\")\n    _emit(\"sw_greenland_snow_grain_radius_mean\", snow_stats[\"reff_um\"], \"um\")\n    _emit(\"sw_greenland_snow_grain_radius_std\", snow_stats[\"reff_std_um\"], \"um\")\n    _emit(\"sw_greenland_snow_grain_radius_mean_mm\", snow_stats[\"reff_um\"] / 1000.0, \"mm\")\n\n    _emit(\"sw_greenland_1000_1500m_bare_ice_area\", bare_all[\"area_km2\"], \"km^2\")\n    _emit(\"sw_greenland_bare_ice_grain_radius_mean\", bare_all[\"reff_um\"], \"um\")\n    _emit(\"sw_greenland_bare_ice_grain_radius_std\", bare_all[\"reff_std_um\"], \"um\")\n    _emit(\"sw_greenland_bare_ice_grain_radius_mean_mm\", bare_all[\"reff_um\"] / 1000.0, \"mm\")\n\n    _emit(\"sw_greenland_dark_zone_area\", dark_zone[\"area_km2\"], \"km^2\")\n    _emit(\"sw_greenland_dark_zone_ice_grain_radius_mean\", dark_zone[\"reff_um\"], \"um\")\n    _emit(\"sw_greenland_dark_zone_ice_grain_radius_std\", dark_zone[\"reff_std_um\"], \"um\")\n    _emit(\"sw_greenland_dark_zone_albedo_mean\", dark_zone[\"albedo\"], \"dimensionless\")\n\n    _emit(\"sw_greenland_bare_ice_algae_mmr_mean\", bare_all[\"mmr_ng_g\"], \"ng/g\")\n    _emit(\"sw_greenland_bare_ice_algae_mmr_ppm\", bare_all[\"mmr_ng_g\"] / 1000.0, \"ppm\")\n    _emit(\"sw_greenland_bare_ice_algae_cells_mean\", bare_all[\"cells_ml\"], \"cells/mL\")\n\n    _emit(\"sw_greenland_dark_zone_algae_mmr_mean\", dark_zone[\"mmr_ng_g\"], \"ng/g\")\n    _emit(\"sw_greenland_dark_zone_algae_mmr_std\", dark_zone[\"mmr_std_ng_g\"], \"ng/g\")\n    _emit(\"sw_greenland_dark_zone_algae_mmr_ppm\", dark_zone[\"mmr_ng_g\"] / 1000.0, \"ppm\")\n    _emit(\"sw_greenland_dark_zone_algae_cells_mean\", dark_zone[\"cells_ml\"], \"cells/mL\")\n\n    for label, st in [(\"low_impurity\", low_imp), (\"moderate_impurity\", mod_imp), (\"high_impurity\", high_imp)]:\n        _emit(f\"{label}_bare_ice_area\", st[\"area_km2\"], \"km^2\")\n        _emit(f\"{label}_albedo_mean\", st[\"albedo\"], \"dimensionless\")\n        _emit(f\"{label}_ice_grain_radius_mean\", st[\"reff_um\"], \"um\")\n        _emit(f\"{label}_algae_2bda_mean\", st[\"twobda\"], \"dimensionless\")\n        _emit(f\"{label}_algae_cells_mean\", st[\"cells_ml\"], \"cells/mL\")\n        _emit(f\"{label}_algae_mmr_mean\", st[\"mmr_ng_g\"], \"ng/g\")\n        _emit(f\"{label}_algae_mmr_ppm\", st[\"mmr_ng_g\"] / 1000.0, \"ppm\")\n\n    high_to_low_ratio = high_imp[\"mmr_ng_g\"] / max(1e-3, low_imp[\"mmr_ng_g\"])\n    _emit(\"high_vs_low_impurity_algae_mmr_ratio\", high_to_low_ratio, \"dimensionless\")\n    _emit(\"bare_ice_impurity_algae_spatial_corr_r\", bare_all[\"r_imp_mmr\"], \"dimensionless\")\n\n    m = geemap.Map()\n    m.setCenter(-49.2, 67.3, 7)\n    m.addLayer(\n        algae_mmr_ng_g,\n        {\"min\": 0, \"max\": 18000, \"palette\": [\"#ffffcc\", \"#fd8d3c\", \"#800026\"]},\n        \"Glacier Algae Mass Mixing Ratio (ng/g)\",\n    )\n\n    result_xml = \"\\n\".join(results_blocks)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2429/q2429.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Greenland Ice Mapping Project ice and ocean mask (OSU/GIMP/2000_ICE_OCEAN_MASK)\"]\n    N2[\"Load Greenland Ice Mapping Project digital elevation model (OSU/GIMP/DEM)\"]\n    N3[\"Load Harmonized Sentinel-2 Level-2A surface reflectance for late August 2020 (COPERNICUS/S2_SR_HARMONIZED)\"]\n    N4[\"Isolate south-west Greenland Ice Sheet ablation zone between 1000m and 1500m elevation\"]\n    N5[\"Apply scene classification and quality bitmask cloud filtering and scale surface reflectance bands by 0.0001\"]\n    N6[\"Classify snow surfaces versus bare-ice dark zone and stratify bare ice into low, moderate, and high surface impurity levels\"]\n    N7[\"Retrieve optical snow and ice effective grain radii from near-infrared asymptotic radiative transfer absorption slope\"]\n    N8[\"Retrieve glacier algae cell concentration and mass mixing ratio from red-edge two-band reflectance ratio across impurity levels\"]\n\n    N1 --> N4\n    N2 --> N4\n    N3 --> N5\n    N4 --> N6\n    N5 --> N6\n    N6 --> N7\n    N6 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "OSU/GIMP/2000_ICE_OCEAN_MASK",
+    "OSU/GIMP/DEM",
+    "COPERNICUS/S2_SR_HARMONIZED"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>sw_greenland_1000_1500m_snow_area</VARIABLE_NAME>\n  <VALUE>6174.4781</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_snow_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>469.8379</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_snow_grain_radius_std</VARIABLE_NAME>\n  <VALUE>126.3124</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_snow_grain_radius_mean_mm</VARIABLE_NAME>\n  <VALUE>0.4698</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_1000_1500m_bare_ice_area</VARIABLE_NAME>\n  <VALUE>4171.1258</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>752.5106</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_grain_radius_std</VARIABLE_NAME>\n  <VALUE>322.5331</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_grain_radius_mean_mm</VARIABLE_NAME>\n  <VALUE>0.7525</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_area</VARIABLE_NAME>\n  <VALUE>1211.2539</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_ice_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>725.7497</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_ice_grain_radius_std</VARIABLE_NAME>\n  <VALUE>389.7080</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_albedo_mean</VARIABLE_NAME>\n  <VALUE>0.4097</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_algae_mmr_mean</VARIABLE_NAME>\n  <VALUE>7406.2008</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_algae_mmr_ppm</VARIABLE_NAME>\n  <VALUE>7.4062</VALUE>\n  <UNITS>ppm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_bare_ice_algae_cells_mean</VARIABLE_NAME>\n  <VALUE>13225.3585</VALUE>\n  <UNITS>cells/mL</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_algae_mmr_mean</VARIABLE_NAME>\n  <VALUE>7825.3099</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_algae_mmr_std</VARIABLE_NAME>\n  <VALUE>801.6394</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_algae_mmr_ppm</VARIABLE_NAME>\n  <VALUE>7.8253</VALUE>\n  <UNITS>ppm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sw_greenland_dark_zone_algae_cells_mean</VARIABLE_NAME>\n  <VALUE>13973.7677</VALUE>\n  <UNITS>cells/mL</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_bare_ice_area</VARIABLE_NAME>\n  <VALUE>2959.8719</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_albedo_mean</VARIABLE_NAME>\n  <VALUE>0.5013</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_ice_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>763.4618</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_algae_2bda_mean</VARIABLE_NAME>\n  <VALUE>1.0194</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_algae_cells_mean</VARIABLE_NAME>\n  <VALUE>12919.0907</VALUE>\n  <UNITS>cells/mL</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_algae_mmr_mean</VARIABLE_NAME>\n  <VALUE>7234.6908</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_impurity_algae_mmr_ppm</VARIABLE_NAME>\n  <VALUE>7.2347</VALUE>\n  <UNITS>ppm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_bare_ice_area</VARIABLE_NAME>\n  <VALUE>989.7547</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_albedo_mean</VARIABLE_NAME>\n  <VALUE>0.4224</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_ice_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>696.4722</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_algae_2bda_mean</VARIABLE_NAME>\n  <VALUE>1.0286</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_algae_cells_mean</VARIABLE_NAME>\n  <VALUE>13917.6274</VALUE>\n  <UNITS>cells/mL</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_algae_mmr_mean</VARIABLE_NAME>\n  <VALUE>7793.8714</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_impurity_algae_mmr_ppm</VARIABLE_NAME>\n  <VALUE>7.7939</VALUE>\n  <UNITS>ppm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_bare_ice_area</VARIABLE_NAME>\n  <VALUE>221.4992</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_albedo_mean</VARIABLE_NAME>\n  <VALUE>0.3529</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_ice_grain_radius_mean</VARIABLE_NAME>\n  <VALUE>856.5739</VALUE>\n  <UNITS>um</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_algae_2bda_mean</VARIABLE_NAME>\n  <VALUE>1.0315</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_algae_cells_mean</VARIABLE_NAME>\n  <VALUE>14224.6268</VALUE>\n  <UNITS>cells/mL</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_algae_mmr_mean</VARIABLE_NAME>\n  <VALUE>7965.7910</VALUE>\n  <UNITS>ng/g</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_impurity_algae_mmr_ppm</VARIABLE_NAME>\n  <VALUE>7.9658</VALUE>\n  <UNITS>ppm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_vs_low_impurity_algae_mmr_ratio</VARIABLE_NAME>\n  <VALUE>1.1011</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_ice_impurity_algae_spatial_corr_r</VARIABLE_NAME>\n  <VALUE>0.5900</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "sw_greenland_1000_1500m_snow_area",
+      "value": 6174.4781,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "sw_greenland_snow_grain_radius_mean",
+      "value": 469.8379,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_snow_grain_radius_std",
+      "value": 126.3124,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_snow_grain_radius_mean_mm",
+      "value": 0.4698,
+      "units": "mm"
+    },
+    {
+      "variable_name": "sw_greenland_1000_1500m_bare_ice_area",
+      "value": 4171.1258,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_grain_radius_mean",
+      "value": 752.5106,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_grain_radius_std",
+      "value": 322.5331,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_grain_radius_mean_mm",
+      "value": 0.7525,
+      "units": "mm"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_area",
+      "value": 1211.2539,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_ice_grain_radius_mean",
+      "value": 725.7497,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_ice_grain_radius_std",
+      "value": 389.708,
+      "units": "um"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_albedo_mean",
+      "value": 0.4097,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_algae_mmr_mean",
+      "value": 7406.2008,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_algae_mmr_ppm",
+      "value": 7.4062,
+      "units": "ppm"
+    },
+    {
+      "variable_name": "sw_greenland_bare_ice_algae_cells_mean",
+      "value": 13225.3585,
+      "units": "cells/mL"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_algae_mmr_mean",
+      "value": 7825.3099,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_algae_mmr_std",
+      "value": 801.6394,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_algae_mmr_ppm",
+      "value": 7.8253,
+      "units": "ppm"
+    },
+    {
+      "variable_name": "sw_greenland_dark_zone_algae_cells_mean",
+      "value": 13973.7677,
+      "units": "cells/mL"
+    },
+    {
+      "variable_name": "low_impurity_bare_ice_area",
+      "value": 2959.8719,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "low_impurity_albedo_mean",
+      "value": 0.5013,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "low_impurity_ice_grain_radius_mean",
+      "value": 763.4618,
+      "units": "um"
+    },
+    {
+      "variable_name": "low_impurity_algae_2bda_mean",
+      "value": 1.0194,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "low_impurity_algae_cells_mean",
+      "value": 12919.0907,
+      "units": "cells/mL"
+    },
+    {
+      "variable_name": "low_impurity_algae_mmr_mean",
+      "value": 7234.6908,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "low_impurity_algae_mmr_ppm",
+      "value": 7.2347,
+      "units": "ppm"
+    },
+    {
+      "variable_name": "moderate_impurity_bare_ice_area",
+      "value": 989.7547,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moderate_impurity_albedo_mean",
+      "value": 0.4224,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "moderate_impurity_ice_grain_radius_mean",
+      "value": 696.4722,
+      "units": "um"
+    },
+    {
+      "variable_name": "moderate_impurity_algae_2bda_mean",
+      "value": 1.0286,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "moderate_impurity_algae_cells_mean",
+      "value": 13917.6274,
+      "units": "cells/mL"
+    },
+    {
+      "variable_name": "moderate_impurity_algae_mmr_mean",
+      "value": 7793.8714,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "moderate_impurity_algae_mmr_ppm",
+      "value": 7.7939,
+      "units": "ppm"
+    },
+    {
+      "variable_name": "high_impurity_bare_ice_area",
+      "value": 221.4992,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "high_impurity_albedo_mean",
+      "value": 0.3529,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "high_impurity_ice_grain_radius_mean",
+      "value": 856.5739,
+      "units": "um"
+    },
+    {
+      "variable_name": "high_impurity_algae_2bda_mean",
+      "value": 1.0315,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "high_impurity_algae_cells_mean",
+      "value": 14224.6268,
+      "units": "cells/mL"
+    },
+    {
+      "variable_name": "high_impurity_algae_mmr_mean",
+      "value": 7965.791,
+      "units": "ng/g"
+    },
+    {
+      "variable_name": "high_impurity_algae_mmr_ppm",
+      "value": 7.9658,
+      "units": "ppm"
+    },
+    {
+      "variable_name": "high_vs_low_impurity_algae_mmr_ratio",
+      "value": 1.1011,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "bare_ice_impurity_algae_spatial_corr_r",
+      "value": 0.59,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 89.0,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 27.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 26.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 36.0,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded OSU/GIMP/2000_ICE_OCEAN_MASK, OSU/GIMP/DEM, and COPERNICUS/S2_SR_HARMONIZED. Isolated the south-west Greenland Ice Sheet ablation sector (66.5N-68.4N) between 1000m and 1500m elevation in late August 2020 (2020-08-18 to 2020-08-31), applying QA60, SCL, and MSK_CLDPRB cloud/shadow masking, 0.0001 reflectance scaling, and NDWI_ice (<0.25) supraglacial meltwater exclusion. Retrieved snow and bare-ice effective optical grain radii (um and mm) via two-band NIR (783nm B7 / 865nm B8A) Asymptotic Radiative Transfer (Kokhanovsky & Zege 2004) where impurities are non-absorbing, and glacier algae cellular concentration and mass mixing ratio (ng/g and ppm) from the red-edge 2BDA (705nm B5 / 665nm B4) relation (Wang et al. 2018; Cook et al. 2020). Attempt 1 hit GEE restricted-mode 429 concurrency throttling at 200m scale; Attempt 2 succeeded at 300m scale and revealed broadband shortwave albedo (Liang 2001) rather than visible reflectance is needed to align with physical 0.451/0.38 dark-zone impurity thresholds; Attempt 3 refined broadband albedo stratification and 490nm impurity depression, yielding physically monotonic algae increases from low to high impurity (r = 0.59).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "OSU_GIMP_DEM"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "OSU_GIMP_2000_ICE_OCEAN_MASK"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2429.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2429.py"
+    }
+  ]
+}

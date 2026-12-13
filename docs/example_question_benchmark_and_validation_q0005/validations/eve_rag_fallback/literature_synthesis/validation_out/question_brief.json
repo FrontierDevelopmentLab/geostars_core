@@ -1,0 +1,156 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide (Croatia) — Literature Synthesis & GEE Oracle Audit",
+  "kicker": "GeoSTARS Validation · Arm: eve_rag_fallback (q0005)",
+  "executive_summary": "Validation of eve_rag_fallback under literature_synthesis (+oracle) yields an overall FAIL. While the candidate answer accurately captures the ~2 cm Sentinel-1 C-band DInSAR central displacement underestimate and the 26 m head-scarp exposure reported by Podolszki et al. (2021/2022), it critically conflates the landslide's area with a 3.94 km² earthquake-induced landslide in Mila, Algeria (~79x larger than the actual ~0.05 km² / 5 ha Hrvatska Kostajnica slide and larger than the entire 1.74 km² Kubarnovo brdo hillslope AOI), equates 26 m head-scarp height with the ~60–61 m crown-to-toe elevation drop, misstates Sentinel-1's 2.8 cm half-wavelength limit as its full radar wavelength (5.55 cm), leaves the ~10–11 destroyed/heavily damaged households unquantified, and serializes only an unrelated East Antarctica subglacial-lake paper (DOI 10.1029/2026JF009247) in sources.json.",
+  "metadata_pills": [
+    "Mode: literature_synthesis (--include-oracle)",
+    "Arm: eve_rag_fallback",
+    "Event: March 13, 2018 · Hrvatska Kostajnica (45.228°N, 16.539°E)",
+    "Oracle: COPERNICUS/S2_HARMONIZED + NASA/NASADEM_HGT/001 + S1_GRD"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate vs. Actual Area",
+      "value": "3.94 vs ~0.05",
+      "unit": "km² (~79x error)",
+      "subtitle": "3.94 km² imported from Mila, Algeria (Smail et al. 2022); actual active slide ~5 ha.",
+      "sensitivity_range": "GEE S2 bare-marl core scar: 0.0159 km² (AOI box: 1.74 km²)",
+      "accent": "alert",
+      "explanation": "Comparison of the candidate's claimed 3.94 km² landslide area against field/LiDAR mapping (~5 ha = 0.05 km² active body; ~12.5 ha hazard zone) in Podolszki et al. (2021/2022) and our independent Sentinel-2 bare-marl core scar measurement (0.0159 km²)."
+    },
+    {
+      "label": "Elevation Drop vs. Scarp",
+      "value": "26 vs ~60",
+      "unit": "m vertical",
+      "subtitle": "Candidate reports 26 m head-scarp geological section instead of 60–61 m total drop.",
+      "sensitivity_range": "Crown ~175 m to toe ~114 m a.s.l. (NASADEM buffered scar: 85 m)",
+      "accent": "warn",
+      "explanation": "Distinguishes the 26 m geological column height at the main head scarp (up to ~30 m high) from the ~60–61 m total crown-to-toe elevation drop across the Kubarnovo brdo rotational slide."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Slip",
+      "value": "2.0",
+      "unit": "cm resolved",
+      "subtitle": "Corroborated central DInSAR value; actual slip exceeded several meters.",
+      "sensitivity_range": "C-band fringe limit: λ/2 ≈ 2.77 cm (full λ = 5.55 cm, 5.405 GHz)",
+      "accent": "robust",
+      "explanation": "Sentinel-1 C-band DInSAR resolved only ~2 cm in coherent central pixels because sudden multi-meter co-failure displacement exceeded the half-wavelength phase-unwrapping limit (λ/2 ≈ 2.8 cm), causing interferometric decorrelation."
+    },
+    {
+      "label": "Households Affected",
+      "value": "\"Multiple\"",
+      "unit": "vs ~10–11 homes",
+      "subtitle": "6–7 completely destroyed + 4–5 heavily damaged along Stari put Street.",
+      "sensitivity_range": "15–20 households inside broader 12.5 ha secondary hazard zone",
+      "accent": "warn",
+      "explanation": "Candidate echoes qualitative abstract wording ('multiple households') without supplying the documented count of ~10–11 residential households destroyed or heavily damaged on March 13, 2018."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Claims vs. Literature Ground Truth & GEE Empirical Oracle",
+      "subtitle": "Side-by-side comparison of spatial extent (ha), vertical relief (m), DInSAR resolved slip (cm), and radar wavelength (cm)",
+      "badge": "Multi-Source Audit",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Drop (m)",
+        "DInSAR Slip (cm)",
+        "S1 C-Band λ (cm)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_rag_fallback)",
+          "data": [394.0, 26.0, 2.0, 2.8],
+          "color": "#be123c"
+        },
+        {
+          "label": "External Literature (Podolszki et al. / ESA)",
+          "data": [5.0, 60.5, 2.0, 5.55],
+          "color": "#0369a1"
+        },
+        {
+          "label": "Independent GEE Oracle (S2 / NASADEM)",
+          "data": [1.59, 85.0, null, null],
+          "color": "#0d9488"
+        }
+      ],
+      "y_axis_label": "Value (native metric unit in label)",
+      "explanation": "Compares eve_rag_fallback's four quantitative claims (converting 3.94 km² to 394 ha so all metrics remain legible on one scale) against peer-reviewed Hrvatska Kostajnica measurements (Podolszki et al. 2021/2022; ESA Sentinel-1 handbook) and independent Google Earth Engine measurements."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Forensic Provenance of the 3.94 km² Cross-Event RAG Conflation",
+      "body": "During retrieval, EVE RAG pulled open-access passages from both Podolszki et al. (2021/2022, Sensors, DOI 10.3390/s22010177) on Hrvatska Kostajnica and Smail et al. (2022, NHESS, DOI 10.5194/nhess-22-1609-2022) on the August 2020 Mila/Grarem earthquake landslide in Algeria, plus a licensed Wiley passage on David Glacier, East Antarctica (DOI 10.1029/2026JF009247). Fallback generation fused the Algerian 3.94 km² coherence-mapped area into the Croatian landslide while serializing only the Antarctic paper as handle S2 in sources.json.",
+      "explanation": "Explains the exact mechanism behind the ENT-01/ENT-03, LIT-03/LIT-06, and CAL-03 failures."
+    },
+    {
+      "title": "Sentinel-1 C-Band Wavelength (5.55 cm) vs. Half-Wavelength Fringe Ambiguity (2.8 cm)",
+      "body": "Sentinel-1 operates at 5.405 GHz (full wavelength λ = 5.546 cm). Because two-way radar propagation doubles the phase path, one 2π interferometric fringe equals λ/2 = 2.77 cm (~2.8 cm) of Line-of-Sight displacement. Calling 2.8 cm the full wavelength and then halving it again erroneously implies a 1.4 cm ambiguity limit.",
+      "explanation": "Clarifies why the candidate's 2 cm DInSAR displacement value is empirically right even though its wavelength formula prose is garbled."
+    },
+    {
+      "title": "Independent GEE Empirical Oracle (Sentinel-2 + NASADEM + Sentinel-1 GRD)",
+      "body": "Over the 45.225–45.235°N, 16.53–16.55°E Kubarnovo brdo AOI (1.74 km² total area), comparing cloud-filtered summer 2017 vs. summer 2018 Sentinel-2 composites on slopes ≥ 6° isolates a 0.0159 km² (1.59 ha) bare-marl core scar (within the ~5 ha partially vegetated rotational slide body), with an 85 m buffered NASADEM vertical span and +0.905 dB Sentinel-1 VV backscatter increase.",
+      "explanation": "Documents how satellite optical/DEM/SAR observations in Google Earth Engine independently refute a 3.94 km² landslide footprint while noting that GEE GRD amplitude cannot invert cm-scale SLC phase."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Cross-Continent RAG Conflation & Broken Source Handle Serialization",
+      "badge": "Critical Grounding Failure",
+      "badge_tone": "alert",
+      "body": "sources.json contains only handle S2 (DOI 10.1029/2026JF009247, East Antarctica subglacial lakes), omits [1], and attributes a 3.94 km² Algerian coseismic deformation zone to Hrvatska Kostajnica (~0.05 km²).",
+      "interpretation": "Reject the 3.94 km² area claim and the serialized S2 citation; use ~5 ha (~0.05 km² active slide; ~12.5 ha hazard zone) from Podolszki et al. (2021/2022).",
+      "check_ids": ["CIT-03", "CIT-04", "ENT-01", "ENT-02", "ENT-03", "ENT-04", "LIT-03", "LIT-06", "ORC-03", "CAL-03", "CAL-04"],
+      "explanation": "Consolidates the citation, entailment, literature, GEE oracle, and calibration failures caused by cross-paper RAG blending."
+    },
+    {
+      "title": "Head-Scarp Height (26 m) vs. Total Crown-to-Toe Elevation Drop (~60–61 m)",
+      "badge": "Metric Definition Drift",
+      "badge_tone": "moderate",
+      "body": "The candidate prose correctly identifies 26 m as the head-scarp height (logged geological column at the ~26–30 m main scarp), but equates this to total elevation drop in both the section header and summary table.",
+      "interpretation": "Use ~60–61 m (crown at ~175 m a.s.l. to toe at ~114 m a.s.l.) for total elevation drop and ~26–30 m for main head-scarp height.",
+      "check_ids": ["LIT-03", "CAL-01", "CAL-02"],
+      "explanation": "Explains the ~57% divergence between head-scarp cliff height and total vertical relief from crown to toe."
+    },
+    {
+      "title": "Optical Bare-Earth Scar vs. Vegetated Rafted Landslide Body in GEE",
+      "badge": "Sensor Observability",
+      "badge_tone": "ice",
+      "body": "Sentinel-2 ΔNDVI change detection captures the stripped bare-marl scarp and toe (0.0159 km² / 1.59 ha), whereas UAV/LiDAR field mapping (5 ha / 0.05 km²) includes intact vegetated blocks translated downslope; GEE also archives Sentinel-1 GRD amplitude rather than complex SLC phase.",
+      "interpretation": "Both GEE (0.0159 km² bare core; 1.74 km² full AOI) and field LiDAR (0.05 km²) decisively refute 3.94 km², while DInSAR phase (2 cm) and household counts (~10–11) require SLC interferometry and civil-protection surveys.",
+      "check_ids": ["ORC-02"],
+      "explanation": "Details the physical scope boundary between 10 m optical/30 m DEM GEE checks and field/SLC geotechnical measurements."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map showing summer 2017/2018 Sentinel-2 RGB, ΔNDVI, NASADEM hillshade, and the detected March 2018 Hrvatska Kostajnica landslide scar.",
+      "is_map": true,
+      "explanation": "Opens the interactive GEE Leaflet map exported during Step 6 (oracle)."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Canonical Step 5 Literature & Web Review Markdown citation dossier across 9 external sources.",
+      "explanation": "Full source-by-source comparability classification, quantitative concordance table, and triangulation dossier."
+    },
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Candidate eve_rag_fallback prose answer audited in this validation run.",
+      "explanation": "Raw candidate output under evaluation."
+    },
+    {
+      "title": "sources.json",
+      "href": "../sources.json",
+      "description": "Serialized EVE RAG citation metadata showing handle S2 mapped to DOI 10.1029/2026JF009247.",
+      "explanation": "Raw RAG source attribution list inspected in Steps 2 and 3."
+    }
+  ]
+}

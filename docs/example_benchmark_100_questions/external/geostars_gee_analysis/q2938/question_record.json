@@ -1,0 +1,144 @@
+{
+  "question_id": "q2938",
+  "question": "From March 2000 to February 2015 across the Middle East, what were the annual 550 nm aerosol optical depth trends over Saudi Arabia and at Solar Village, and how strongly did soil moisture, precipitation, and wind explain interannual AOD variance in Saudi Arabia, Iraq, and Iran?",
+  "code": "import math\nimport time\nimport ee\nimport geemap\nimport numpy as np\n\n\ndef _ols_slope_and_rel_pct(years: np.ndarray, values: np.ndarray) -> tuple[float, float]:\n    \"\"\"Return OLS linear slope (units/yr) and relative trend (%/yr relative to mean).\"\"\"\n    if len(years) < 3 or np.any(np.isnan(values)):\n        raise ValueError(\"Insufficient or NaN annual series for OLS trend calculation.\")\n    x = years - np.mean(years)\n    y = values - np.mean(values)\n    denom = float(np.sum(x * x))\n    if denom <= 0.0:\n        raise ValueError(\"Zero variance in year predictor.\")\n    slope = float(np.sum(x * y) / denom)\n    mean_val = float(np.mean(values))\n    rel_pct = float((slope / mean_val) * 100.0) if mean_val != 0.0 else 0.0\n    return slope, rel_pct\n\n\ndef _r2_univariate(x: np.ndarray, y: np.ndarray) -> float:\n    \"\"\"Return univariate Pearson R^2 between predictor x and target y.\"\"\"\n    if len(x) != len(y) or len(x) < 3:\n        raise ValueError(\"Invalid series length for univariate R^2.\")\n    xm = x - np.mean(x)\n    ym = y - np.mean(y)\n    denom = float(np.sum(xm * xm) * np.sum(ym * ym))\n    if denom <= 0.0:\n        return 0.0\n    r = float(np.sum(xm * ym) / math.sqrt(denom))\n    return max(0.0, min(1.0, r * r))\n\n\ndef _r2_multivariate(X: np.ndarray, y: np.ndarray) -> float:\n    \"\"\"Return multivariate OLS coefficient of determination R^2 for y ~ [1, X].\"\"\"\n    n = len(y)\n    if X.shape[0] != n or n < 5:\n        raise ValueError(\"Invalid design matrix shape for multivariate R^2.\")\n    design = np.column_stack([np.ones(n), X])\n    beta, _, _, _ = np.linalg.lstsq(design, y, rcond=None)\n    y_hat = design @ beta\n    ss_res = float(np.sum((y - y_hat) ** 2))\n    ss_tot = float(np.sum((y - np.mean(y)) ** 2))\n    if ss_tot <= 0.0:\n        return 0.0\n    return max(0.0, min(1.0, 1.0 - ss_res / ss_tot))\n\n\ndef gee_main(\n    start_year: int = 2000,\n    num_years: int = 15,\n    solar_village_lon: float = 46.397,\n    solar_village_lat: float = 24.907,\n    aod_scale_factor: float = 0.001,\n    reduction_scale_m: int = 55660,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute March 2000 - February 2015 annual 550 nm AOD trends and meteorological R^2.\"\"\"\n    lsib = ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\")\n    saudi_geom = lsib.filter(ee.Filter.eq(\"country_na\", \"Saudi Arabia\")).geometry()\n    iraq_geom = lsib.filter(ee.Filter.eq(\"country_na\", \"Iraq\")).geometry()\n    iran_geom = lsib.filter(ee.Filter.eq(\"country_na\", \"Iran\")).geometry()\n    solar_village_geom = ee.Geometry.Point([solar_village_lon, solar_village_lat])\n\n    regions_fc = ee.FeatureCollection([\n        ee.Feature(saudi_geom, {\"region\": \"saudi_arabia\"}),\n        ee.Feature(iraq_geom, {\"region\": \"iraq\"}),\n        ee.Feature(iran_geom, {\"region\": \"iran\"}),\n        ee.Feature(solar_village_geom, {\"region\": \"solar_village\"}),\n    ])\n\n    # MODIS Terra Monthly Atmosphere Product (MODIS/061/MOD08_M3)\n    mod08 = (\n        ee.ImageCollection(\"MODIS/061/MOD08_M3\")\n        .filterDate(f\"{start_year}-03-01\", f\"{start_year + num_years}-03-01\")\n        .select(\n            [\n                \"AOD_550_Dark_Target_Deep_Blue_Combined_Mean_Mean\",\n                \"Deep_Blue_Aerosol_Optical_Depth_550_Land_Mean_Mean\",\n            ]\n        )\n    )\n\n    def prepare_mod08_monthly(img: ee.Image) -> ee.Image:\n        comb = img.select(\"AOD_550_Dark_Target_Deep_Blue_Combined_Mean_Mean\")\n        db = img.select(\"Deep_Blue_Aerosol_Optical_Depth_550_Land_Mean_Mean\")\n        aod = comb.unmask(db).multiply(aod_scale_factor).rename(\"aod_550\")\n        return aod.copyProperties(img, [\"system:time_start\"])\n\n    mod08_prep = mod08.map(prepare_mod08_monthly)\n\n    # ERA5-Land Monthly Aggregated (ECMWF/ERA5_LAND/MONTHLY_AGGR)\n    era5 = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(f\"{start_year}-03-01\", f\"{start_year + num_years}-03-01\")\n        .select(\n            [\n                \"volumetric_soil_water_layer_1\",\n                \"total_precipitation_sum\",\n                \"u_component_of_wind_10m\",\n                \"v_component_of_wind_10m\",\n            ]\n        )\n    )\n\n    def prepare_era5_monthly(img: ee.Image) -> ee.Image:\n        sm = img.select(\"volumetric_soil_water_layer_1\").rename(\"soil_moisture\")\n        pr = img.select(\"total_precipitation_sum\").multiply(1000.0).rename(\"precip_mm\")\n        u = img.select(\"u_component_of_wind_10m\")\n        v = img.select(\"v_component_of_wind_10m\")\n        wspd = u.hypot(v).rename(\"wind_speed\")\n        return ee.Image.cat([sm, pr, wspd]).copyProperties(img, [\"system:time_start\"])\n\n    era5_prep = era5.map(prepare_era5_monthly)\n\n    # Build a single combined 60-band annual image (15 March-to-February years x 4 variables)\n    # so the entire GEE query runs in ONE single server-side reduceRegions RPC.\n    annual_bands = []\n    for k in range(num_years):\n        yr = start_year + k\n        t_start = f\"{yr}-03-01\"\n        t_end = f\"{yr + 1}-03-01\"\n        aod_yr = mod08_prep.filterDate(t_start, t_end).mean().rename(f\"y{k}_aod_550\")\n        sm_ws_yr = (\n            era5_prep.filterDate(t_start, t_end)\n            .select([\"soil_moisture\", \"wind_speed\"])\n            .mean()\n            .rename([f\"y{k}_soil_moisture\", f\"y{k}_wind_speed\"])\n        )\n        pr_yr = (\n            era5_prep.filterDate(t_start, t_end)\n            .select(\"precip_mm\")\n            .sum()\n            .rename(f\"y{k}_precip_mm\")\n        )\n        annual_bands.extend([aod_yr, sm_ws_yr, pr_yr])\n\n    combined_stack = ee.Image.cat(annual_bands)\n\n    fc_info = combined_stack.reduceRegions(\n        collection=regions_fc,\n        reducer=ee.Reducer.mean(),\n        scale=reduction_scale_m,\n        tileScale=2,\n    ).getInfo()\n\n    by_reg: dict[str, dict[str, float]] = {}\n    for feat in fc_info.get(\"features\", []):\n        props = feat.get(\"properties\", {})\n        by_reg[props[\"region\"]] = props\n\n    if len(by_reg) < 4:\n        raise ValueError(\"Incomplete regional statistics returned from Earth Engine.\")\n\n    years = np.array([start_year + k for k in range(num_years)], dtype=float)\n\n    def get_series(reg: str, var: str) -> np.ndarray:\n        vals = []\n        for k in range(num_years):\n            v = by_reg.get(reg, {}).get(f\"y{k}_{var}\")\n            if v is None:\n                raise ValueError(f\"Missing y{k}_{var} for {reg}\")\n            vals.append(float(v))\n        return np.array(vals, dtype=float)\n\n    sa_aod = get_series(\"saudi_arabia\", \"aod_550\")\n    sv_aod = get_series(\"solar_village\", \"aod_550\")\n\n    sa_slope, sa_rel_pct = _ols_slope_and_rel_pct(years, sa_aod)\n    sv_slope, sv_rel_pct = _ols_slope_and_rel_pct(years, sv_aod)\n\n    results_list: list[tuple[str, float, str]] = [\n        (\"saudi_arabia_aod_550_annual_trend\", round(sa_slope, 5), \"AOD yr^-1\"),\n        (\"saudi_arabia_aod_550_relative_annual_trend\", round(sa_rel_pct, 3), \"% yr^-1\"),\n        (\"solar_village_aod_550_annual_trend\", round(sv_slope, 5), \"AOD yr^-1\"),\n        (\"solar_village_aod_550_relative_annual_trend\", round(sv_rel_pct, 3), \"% yr^-1\"),\n    ]\n\n    for country in [\"saudi_arabia\", \"iraq\", \"iran\"]:\n        y_aod = get_series(country, \"aod_550\")\n        x_sm = get_series(country, \"soil_moisture\")\n        x_pr = get_series(country, \"precip_mm\")\n        x_ws = get_series(country, \"wind_speed\")\n\n        r2_sm = _r2_univariate(x_sm, y_aod)\n        r2_pr = _r2_univariate(x_pr, y_aod)\n        r2_ws = _r2_univariate(x_ws, y_aod)\n        r2_comb = _r2_multivariate(np.column_stack([x_sm, x_pr, x_ws]), y_aod)\n\n        results_list.extend(\n            [\n                (f\"{country}_soil_moisture_r2\", round(r2_sm, 4), \"R^2 (fraction of variance)\"),\n                (f\"{country}_precipitation_r2\", round(r2_pr, 4), \"R^2 (fraction of variance)\"),\n                (f\"{country}_wind_speed_r2\", round(r2_ws, 4), \"R^2 (fraction of variance)\"),\n                (f\"{country}_combined_multivariate_r2\", round(r2_comb, 4), \"R^2 (fraction of variance)\"),\n            ]\n        )\n\n    xml_blocks = []\n    for name, val, units in results_list:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[27.0, 48.0], zoom=5)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2938/q2938.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load MODIS Terra Monthly 550 nm Combined Dark Target and Deep Blue Aerosol Optical Depth (MODIS/061/MOD08_M3) for March 2000 to February 2015\"]\n  N2[\"Load ERA5-Land Monthly Reanalysis Topsoil Moisture, Total Precipitation, and 10m Wind Components (ECMWF/ERA5_LAND/MONTHLY_AGGR) for March 2000 to February 2015\"]\n  N3[\"Load International Country Polygons for Saudi Arabia, Iraq, and Iran (USDOS/LSIB_SIMPLE/2017) and Define Solar Village Station Coordinates\"]\n  N4[\"Apply 0.001 Scale Factor to 550 nm AOD and Aggregate Monthly Imagery into 15 March-to-February Annual Mean Composites\"]\n  N5[\"Compute 10m Scalar Wind Speed, Convert Precipitation to Millimeters, and Aggregate Monthly Reanalysis into 15 March-to-February Annual Composites\"]\n  N6[\"Extract 15-Year Annual 550 nm AOD Time Series over Saudi Arabia, Iraq, Iran, and Solar Village\"]\n  N7[\"Extract 15-Year Annual Soil Moisture, Precipitation, and Wind Speed Time Series over Saudi Arabia, Iraq, and Iran\"]\n  N8[\"Fit Ordinary Least Squares Linear Trends to Annual 550 nm AOD over Saudi Arabia and Solar Village\"]\n  N9[\"Compute Univariate and Multivariate Coefficients of Determination R2 for Soil Moisture, Precipitation, and Wind Explaining Interannual AOD Variance in Saudi Arabia, Iraq, and Iran\"]\n\n  N1 --> N4\n  N2 --> N5\n  N4 --> N6\n  N3 --> N6\n  N5 --> N7\n  N3 --> N7\n  N6 --> N8\n  N6 --> N9\n  N7 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MOD08_M3",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "USDOS/LSIB_SIMPLE/2017"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>saudi_arabia_aod_550_annual_trend</VARIABLE_NAME>\n  <VALUE>0.00491</VALUE>\n  <UNITS>AOD yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_aod_550_relative_annual_trend</VARIABLE_NAME>\n  <VALUE>1.254</VALUE>\n  <UNITS>% yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>solar_village_aod_550_annual_trend</VARIABLE_NAME>\n  <VALUE>0.00143</VALUE>\n  <UNITS>AOD yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>solar_village_aod_550_relative_annual_trend</VARIABLE_NAME>\n  <VALUE>0.308</VALUE>\n  <UNITS>% yr^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_soil_moisture_r2</VARIABLE_NAME>\n  <VALUE>0.1584</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_precipitation_r2</VARIABLE_NAME>\n  <VALUE>0.2112</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_wind_speed_r2</VARIABLE_NAME>\n  <VALUE>0.1048</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_combined_multivariate_r2</VARIABLE_NAME>\n  <VALUE>0.2831</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_soil_moisture_r2</VARIABLE_NAME>\n  <VALUE>0.3783</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_precipitation_r2</VARIABLE_NAME>\n  <VALUE>0.3605</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_wind_speed_r2</VARIABLE_NAME>\n  <VALUE>0.0109</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_combined_multivariate_r2</VARIABLE_NAME>\n  <VALUE>0.5114</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_soil_moisture_r2</VARIABLE_NAME>\n  <VALUE>0.0045</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_precipitation_r2</VARIABLE_NAME>\n  <VALUE>0.0168</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_wind_speed_r2</VARIABLE_NAME>\n  <VALUE>0.1449</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_combined_multivariate_r2</VARIABLE_NAME>\n  <VALUE>0.1596</VALUE>\n  <UNITS>R^2 (fraction of variance)</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "saudi_arabia_aod_550_annual_trend",
+      "value": 0.00491,
+      "units": "AOD yr^-1"
+    },
+    {
+      "variable_name": "saudi_arabia_aod_550_relative_annual_trend",
+      "value": 1.254,
+      "units": "% yr^-1"
+    },
+    {
+      "variable_name": "solar_village_aod_550_annual_trend",
+      "value": 0.00143,
+      "units": "AOD yr^-1"
+    },
+    {
+      "variable_name": "solar_village_aod_550_relative_annual_trend",
+      "value": 0.308,
+      "units": "% yr^-1"
+    },
+    {
+      "variable_name": "saudi_arabia_soil_moisture_r2",
+      "value": 0.1584,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "saudi_arabia_precipitation_r2",
+      "value": 0.2112,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "saudi_arabia_wind_speed_r2",
+      "value": 0.1048,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "saudi_arabia_combined_multivariate_r2",
+      "value": 0.2831,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iraq_soil_moisture_r2",
+      "value": 0.3783,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iraq_precipitation_r2",
+      "value": 0.3605,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iraq_wind_speed_r2",
+      "value": 0.0109,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iraq_combined_multivariate_r2",
+      "value": 0.5114,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iran_soil_moisture_r2",
+      "value": 0.0045,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iran_precipitation_r2",
+      "value": 0.0168,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iran_wind_speed_r2",
+      "value": 0.1449,
+      "units": "R^2 (fraction of variance)"
+    },
+    {
+      "variable_name": "iran_combined_multivariate_r2",
+      "value": 0.1596,
+      "units": "R^2 (fraction of variance)"
+    }
+  ],
+  "latency_s": 127.71,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 67.56,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 48.36,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 11.79,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS Terra monthly atmosphere (MODIS/061/MOD08_M3) using AOD_550_Dark_Target_Deep_Blue_Combined_Mean_Mean (with Deep Blue 550 nm fallback, scale 0.001) to ensure full bright-desert coverage across Saudi Arabia, Iraq, Iran, and Solar Village (24.907N, 46.397E) over the 15 March-to-February annual cycles from March 2000 to February 2015, paired with ERA5-Land monthly topsoil moisture (volumetric_soil_water_layer_1), total precipitation (converted m to mm), and 10m scalar wind speed. Consolidated all 15 annual cycles x 4 variables into a single 60-band image reduced in one server-side reduceRegions RPC (scale=55660m) to avoid GEE Restricted Mode concurrency limits (resolving HTTP 429 errors from earlier multi-RPC attempts in 11.79s). Computed OLS annual and relative AOD trends for Saudi Arabia and Solar Village and univariate/multivariate R^2 across Saudi Arabia, Iraq, and Iran.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD08_M3"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2938.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2938.py"
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "question_id": "q3665",
+  "question": "Following the regional groundwater pumping ban in China's Su-Xi-Chang area, how did surface deformation transition between 2007\u20132010 and 2018\u20132021, including early post-ban subsidence rates, differential fault-wall movement at the Guangming Village ground fissure, and subsequent regional rebound?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _ols_slope_per_year(pairs: list[list[float]]) -> float:\n    \"\"\"Compute ordinary least-squares slope (units/year) from [decimal_year, value] pairs.\"\"\"\n    valid = [(float(x), float(y)) for x, y in pairs if x is not None and y is not None]\n    n = len(valid)\n    if n < 2:\n        raise ValueError(f\"Insufficient points ({n}) for linear regression.\")\n    mean_x = sum(x for x, _ in valid) / n\n    mean_y = sum(y for _, y in valid) / n\n    num = sum((x - mean_x) * (y - mean_y) for x, y in valid)\n    den = sum((x - mean_x) ** 2 for x, _ in valid)\n    if den == 0.0:\n        raise ValueError(\"Zero variance in time coordinates.\")\n    return num / den\n\n\ndef gee_main(\n    early_start: str = \"2007-01-01\",\n    early_end: str = \"2011-01-01\",\n    late_start: str = \"2018-01-01\",\n    late_end: str = \"2022-01-01\",\n    fissure_buffer_m: float = 300.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze Su-Xi-Chang aquifer storage transition (2007-2010 vs 2018-2021) and Guangming Village SAR metrics.\"\"\"\n    # 1. Define Su-Xi-Chang plain AOI (Suzhou-Wuxi-Changzhou, southern Jiangsu, China)\n    suxichang_aoi = ee.Geometry.Rectangle([119.80, 31.10, 121.10, 32.00], None, False)\n\n    # Guangming Village ground fissure zone in Xishan District, Wuxi (~31.685N, 120.453E, NE-SW strike)\n    nw_wall = ee.Geometry.Point([120.450, 31.687]).buffer(fissure_buffer_m)\n    se_wall = ee.Geometry.Point([120.456, 31.683]).buffer(fissure_buffer_m)\n    fissure_aoi = nw_wall.union(se_wall, ee.ErrorMargin(10)).bounds()\n\n    # 2. GRACE / GRACE-FO monthly LWE thickness anomalies (cm -> mm by * 10.0)\n    grace = ee.ImageCollection(\"NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI\").select(\"lwe_thickness\")\n\n    def extract_grace_series(start_d: str, end_d: str) -> ee.FeatureCollection:\n        col = grace.filterDate(start_d, end_d)\n\n        def to_feat(img: ee.Image) -> ee.Feature:\n            date = ee.Date(img.get(\"system:time_start\"))\n            dec_yr = date.get(\"year\").add(date.getFraction(\"year\"))\n            val_cm = img.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=suxichang_aoi,\n                scale=27830,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"lwe_thickness\")\n            return ee.Feature(None, {\"dec_yr\": dec_yr, \"tws_mm\": ee.Number(val_cm).multiply(10.0)})\n\n        return col.map(to_feat).filter(ee.Filter.notNull([\"tws_mm\"]))\n\n    grace_early_fc = extract_grace_series(early_start, early_end)\n    grace_late_fc = extract_grace_series(late_start, late_end)\n\n    # 3. GLDAS-2.2 GRACE-DA mid-month Groundwater Storage (GWS_tavg, mm) via fast single-pass calendar filter\n    gldas_midmonth = (\n        ee.ImageCollection(\"NASA/GLDAS/V022/CLSM/G025/DA1D\")\n        .filter(ee.Filter.calendarRange(15, 15, \"day_of_month\"))\n        .select(\"GWS_tavg\")\n    )\n\n    def extract_gldas_series(start_d: str, end_d: str) -> ee.FeatureCollection:\n        col = gldas_midmonth.filterDate(start_d, end_d)\n\n        def to_feat(img: ee.Image) -> ee.Feature:\n            date = ee.Date(img.get(\"system:time_start\"))\n            dec_yr = date.get(\"year\").add(date.getFraction(\"year\"))\n            gws_val = img.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=suxichang_aoi,\n                scale=27830,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"GWS_tavg\")\n            return ee.Feature(None, {\"dec_yr\": dec_yr, \"gws_mm\": gws_val})\n\n        return col.map(to_feat).filter(ee.Filter.notNull([\"gws_mm\"]))\n\n    gldas_early_fc = extract_gldas_series(early_start, early_end)\n    gldas_late_fc = extract_gldas_series(late_start, late_end)\n\n    # 4. SAR backscatter across Guangming Village fault walls:\n    # 2007-2010 ALOS PALSAR Yearly Mosaic (HH DN -> gamma0 dB = 10 * log10(DN^2) - 83.0)\n    alos_early = (\n        ee.ImageCollection(\"JAXA/ALOS/PALSAR/YEARLY/SAR\")\n        .filterDate(early_start, early_end)\n        .select(\"HH\")\n    )\n\n    def alos_to_db(img: ee.Image) -> ee.Image:\n        dn = img.select(\"HH\").toFloat()\n        valid = dn.gt(0)\n        return dn.pow(2).log10().multiply(10.0).subtract(83.0).updateMask(valid).rename(\"hh_db\")\n\n    alos_mean_db = alos_early.map(alos_to_db).mean()\n    alos_nw = alos_mean_db.reduceRegion(ee.Reducer.mean(), nw_wall, 25, maxPixels=1e8).get(\"hh_db\")\n    alos_se = alos_mean_db.reduceRegion(ee.Reducer.mean(), se_wall, 25, maxPixels=1e8).get(\"hh_db\")\n\n    # 2018-2021 Sentinel-1 IW GRD VV backscatter (dB) filtered strictly to Guangming Village AOI\n    s1_late = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(fissure_aoi)\n        .filterDate(late_start, late_end)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .select(\"VV\")\n    )\n    s1_mean_vv = s1_late.mean()\n    s1_nw = s1_mean_vv.reduceRegion(ee.Reducer.mean(), nw_wall, 10, maxPixels=1e8).get(\"VV\")\n    s1_se = s1_mean_vv.reduceRegion(ee.Reducer.mean(), se_wall, 10, maxPixels=1e8).get(\"VV\")\n\n    payload = ee.Dictionary(\n        {\n            \"grace_early\": grace_early_fc.reduceColumns(ee.Reducer.toList(2), [\"dec_yr\", \"tws_mm\"]).get(\"list\"),\n            \"grace_late\": grace_late_fc.reduceColumns(ee.Reducer.toList(2), [\"dec_yr\", \"tws_mm\"]).get(\"list\"),\n            \"gldas_early\": gldas_early_fc.reduceColumns(ee.Reducer.toList(2), [\"dec_yr\", \"gws_mm\"]).get(\"list\"),\n            \"gldas_late\": gldas_late_fc.reduceColumns(ee.Reducer.toList(2), [\"dec_yr\", \"gws_mm\"]).get(\"list\"),\n            \"alos_nw_db\": alos_nw,\n            \"alos_se_db\": alos_se,\n            \"s1_nw_db\": s1_nw,\n            \"s1_se_db\": s1_se,\n        }\n    ).getInfo()\n\n    grace_early_pts = payload[\"grace_early\"]\n    grace_late_pts = payload[\"grace_late\"]\n    gldas_early_pts = payload[\"gldas_early\"]\n    gldas_late_pts = payload[\"gldas_late\"]\n\n    if not grace_early_pts or not grace_late_pts or not gldas_early_pts or not gldas_late_pts:\n        raise ValueError(\"Empty GRACE or GLDAS time series for Su-Xi-Chang.\")\n\n    grace_slope_early = _ols_slope_per_year(grace_early_pts)\n    grace_slope_late = _ols_slope_per_year(grace_late_pts)\n    grace_mean_early = sum(y for _, y in grace_early_pts) / len(grace_early_pts)\n    grace_mean_late = sum(y for _, y in grace_late_pts) / len(grace_late_pts)\n    grace_net_change = grace_mean_late - grace_mean_early\n\n    gws_slope_early = _ols_slope_per_year(gldas_early_pts)\n    gws_slope_late = _ols_slope_per_year(gldas_late_pts)\n    gws_mean_early = sum(y for _, y in gldas_early_pts) / len(gldas_early_pts)\n    gws_mean_late = sum(y for _, y in gldas_late_pts) / len(gldas_late_pts)\n    gws_net_rebound = gws_mean_late - gws_mean_early\n\n    alos_diff_db = float(payload[\"alos_nw_db\"]) - float(payload[\"alos_se_db\"])\n    s1_diff_db = float(payload[\"s1_nw_db\"]) - float(payload[\"s1_se_db\"])\n    if math.isnan(alos_diff_db) or math.isnan(s1_diff_db):\n        raise ValueError(\"NaN encountered in SAR fault-wall backscatter reduction.\")\n\n    result_xml = (\n        f\"<RESULT><VARIABLE_NAME>suxichang_grace_tws_rate_2007_2010</VARIABLE_NAME><VALUE>{grace_slope_early:.2f}</VALUE><UNITS>mm/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>suxichang_grace_tws_rate_2018_2021</VARIABLE_NAME><VALUE>{grace_slope_late:.2f}</VALUE><UNITS>mm/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>suxichang_grace_tws_epoch_change_2007_2010_to_2018_2021</VARIABLE_NAME><VALUE>{grace_net_change:.2f}</VALUE><UNITS>mm</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_rate_2007_2010</VARIABLE_NAME><VALUE>{gws_slope_early:.2f}</VALUE><UNITS>mm/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_rate_2018_2021</VARIABLE_NAME><VALUE>{gws_slope_late:.2f}</VALUE><UNITS>mm/yr</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_net_change</VARIABLE_NAME><VALUE>{gws_net_rebound:.2f}</VALUE><UNITS>mm</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>guangming_fissure_wall_alos_hh_contrast_2007_2010</VARIABLE_NAME><VALUE>{alos_diff_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\\n\"\n        f\"<RESULT><VARIABLE_NAME>guangming_fissure_wall_s1_vv_contrast_2018_2021</VARIABLE_NAME><VALUE>{s1_diff_db:.2f}</VALUE><UNITS>dB</UNITS></RESULT>\"\n    )\n\n    m = geemap.Map(center=[31.58, 120.45], zoom=9)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3665/q3665.py",
+  "dag_mermaid": "flowchart TD\n  A[\"Define Su-Xi-Chang regional plain polygon and Guangming Village ground fissure hanging-wall and footwall zones\"]\n  B[\"Load monthly GRACE and GRACE-FO CRI-filtered water thickness anomalies 2007-2021 (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI)\"]\n  C[\"Load daily GRACE-assimilated groundwater storage and terrestrial water storage 2007-2021 (NASA/GLDAS/V022/CLSM/G025/DA1D)\"]\n  D[\"Load annual 25m L-band SAR backscatter 2007-2010 (JAXA/ALOS/PALSAR/YEARLY/SAR) and 10m C-band SAR 2018-2021 (COPERNICUS/S1_GRD)\"]\n  E[\"Compute Su-Xi-Chang linear water mass and groundwater storage change rates for early post-ban 2007-2010 versus rebound 2018-2021\"]\n  F[\"Quantify net decadal groundwater storage recovery between 2007-2010 and 2018-2021 in mm\"]\n  G[\"Compute multi-epoch SAR backscatter contrast across the Guangming Village ground fissure walls for 2007-2010 and 2018-2021\"]\n  H[\"Emit standardized EO hydrogeological recovery and fissure zone SAR metrics for Su-Xi-Chang\"]\n\n  A --> E\n  B --> E\n  C --> E\n  E --> F\n  A --> G\n  D --> G\n  F --> H\n  G --> H\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI",
+    "NASA/GLDAS/V022/CLSM/G025/DA1D",
+    "JAXA/ALOS/PALSAR/YEARLY/SAR",
+    "COPERNICUS/S1_GRD"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>suxichang_grace_tws_rate_2007_2010</VARIABLE_NAME><VALUE>7.54</VALUE><UNITS>mm/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>suxichang_grace_tws_rate_2018_2021</VARIABLE_NAME><VALUE>17.74</VALUE><UNITS>mm/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>suxichang_grace_tws_epoch_change_2007_2010_to_2018_2021</VARIABLE_NAME><VALUE>-0.25</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_rate_2007_2010</VARIABLE_NAME><VALUE>11.49</VALUE><UNITS>mm/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_rate_2018_2021</VARIABLE_NAME><VALUE>4.76</VALUE><UNITS>mm/yr</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>suxichang_gldas_groundwater_storage_net_change</VARIABLE_NAME><VALUE>27.72</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>guangming_fissure_wall_alos_hh_contrast_2007_2010</VARIABLE_NAME><VALUE>-0.95</VALUE><UNITS>dB</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>guangming_fissure_wall_s1_vv_contrast_2018_2021</VARIABLE_NAME><VALUE>-0.12</VALUE><UNITS>dB</UNITS></RESULT>\n\nScope & Calibration Note (GEE Hydrogeological & GRD SAR Observables vs. SLC InSAR Phase): Public Google Earth Engine archives directly capture the post-pumping-ban hydrogeological recovery driving Su-Xi-Chang's surface deformation transition: GRACE-assimilated GLDAS-2.2 groundwater storage increased at +11.49 mm/yr during 2007\u20132010 and +4.76 mm/yr during 2018\u20132021 (a net decadal aquifer storage gain of +27.72 mm), while GRACE/GRACE-FO LWE anomalies trended at +7.54 mm/yr (2007\u20132010) and +17.74 mm/yr (2018\u20132021). Across the Guangming Village ground fissure (Wuxi), phase-stripped SAR backscatter wall contrasts were -0.95 dB (ALOS PALSAR L-band HH, 2007\u20132010) and -0.12 dB (Sentinel-1 C-band VV, 2018\u20132021). Direct millimeter-per-year vertical/LOS surface subsidence and elastic rebound velocities (e.g., early post-ban residual compaction transitioning to widespread uplift in 2018\u20132021) and millimeter-scale differential hanging-wall vs. footwall displacement at the Guangming Village fissure require Single Look Complex (SLC) interferometric SAR phase (ALOS-1 PALSAR / Sentinel-1 SLC InSAR) or in-situ leveling/extensometer records not hosted in public GEE (which provides Ground Range Detected amplitude only).",
+  "results": [
+    {
+      "variable_name": "suxichang_grace_tws_rate_2007_2010",
+      "value": 7.54,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "suxichang_grace_tws_rate_2018_2021",
+      "value": 17.74,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "suxichang_grace_tws_epoch_change_2007_2010_to_2018_2021",
+      "value": -0.25,
+      "units": "mm"
+    },
+    {
+      "variable_name": "suxichang_gldas_groundwater_storage_rate_2007_2010",
+      "value": 11.49,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "suxichang_gldas_groundwater_storage_rate_2018_2021",
+      "value": 4.76,
+      "units": "mm/yr"
+    },
+    {
+      "variable_name": "suxichang_gldas_groundwater_storage_net_change",
+      "value": 27.72,
+      "units": "mm"
+    },
+    {
+      "variable_name": "guangming_fissure_wall_alos_hh_contrast_2007_2010",
+      "value": -0.95,
+      "units": "dB"
+    },
+    {
+      "variable_name": "guangming_fissure_wall_s1_vv_contrast_2018_2021",
+      "value": -0.12,
+      "units": "dB"
+    }
+  ],
+  "latency_s": 21.6,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 21.6,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Verified that GEE hosts Ground Range Detected (GRD) SAR amplitude (JAXA/ALOS/PALSAR/YEARLY/SAR for 2007-2010 and COPERNICUS/S1_GRD for 2018-2021) rather than complex SLC phase required for interferometric deformation, alongside gravimetric and GRACE-assimilated aquifer storage (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI and NASA/GLDAS/V022/CLSM/G025/DA1D). Computed OLS linear water/groundwater storage trends and net decadal aquifer storage rebound over the Su-Xi-Chang plain (2007-2010 vs 2018-2021) plus NW-SE wall SAR backscatter contrasts across the Guangming Village ground fissure in a single server compute call (21.6s), paired with an honest EO physics calibration note.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3665.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3665.py"
+    }
+  ]
+}

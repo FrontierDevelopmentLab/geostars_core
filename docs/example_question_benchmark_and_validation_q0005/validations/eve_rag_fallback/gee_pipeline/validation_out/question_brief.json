@@ -1,0 +1,173 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — eve_rag_fallback (GEE Pipeline Mode)",
+  "kicker": "GeoSTARS 8-Step GEE Pipeline Validation • Geohazards & SAR Interferometry",
+  "executive_summary": "Auditing candidate arm eve_rag_fallback under gee_pipeline mode reveals both the complete absence of an executable GEE workflow or Mermaid DAG (failing INT-01 and requiring clean skips on Steps 5–7) and major RAG chunk-level errors against external scientific evidence. Although the candidate accurately reports the 2 cm Sentinel-1 C-band DInSAR central displacement from Podolszki et al. (2022), it splices a 3.94 km2 landslide area from an unrelated August 2020 Mila, Algeria earthquake landslide study (Smail et al., 2022; 44x–79x larger than the true ~0.05–0.09 km2 Hrvatska Kostajnica slide), conflates the 26 m exposed main scarp height with the ~60–61 m crown-to-toe elevation drop, misstates Sentinel-1's 2.8 cm half-wavelength (lambda/2) as its full radar wavelength (~5.55 cm), and leaves the ~10 destroyed or heavily damaged households unquantified.",
+  "metadata_pills": [
+    "Event: 13 March 2018 (Kubarnovo brdo, Hrvatska Kostajnica)",
+    "Candidate Arm: eve_rag_fallback (Non-Code RAG)",
+    "Validation Mode: gee_pipeline (Reference-Free)",
+    "GEE Sanity Check: COPERNICUS/S1_GRD (15 Scenes in Mar 2018)"
+  ],
+  "kpis": [
+    {
+      "label": "Claimed Landslide Area",
+      "value": "3.94",
+      "unit": "km2 (Contradicted: ~0.05–0.09 km2)",
+      "subtitle": "44x–79x overestimation spliced from a 2020 Mila, Algeria InSAR paper.",
+      "accent": "alert",
+      "explanation": "Candidate claimed 3.94 km2 from coherence maps, which actually belongs to Smail et al. (2022) on the 2020 Grarem City (Mila, Algeria) earthquake landslide. Podolszki et al. (2022) report ~5 ha (0.05 km2) modeled slide area within ~300 x 300 m (0.09 km2) for Hrvatska Kostajnica."
+    },
+    {
+      "label": "Claimed Elevation Drop",
+      "value": "26",
+      "unit": "m (Contradicted: ~60–61 m)",
+      "subtitle": "Conflated 26 m head-scarp column height with 61 m crown-to-toe drop.",
+      "accent": "alert",
+      "explanation": "Podolszki et al. (2022) document a crown elevation of 175 m a.s.l. and toe elevation of 114 m a.s.l. (~60–61 m total drop); 26 m is solely the vertical height of the sampled main scarp geological column."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Slip",
+      "value": "2",
+      "unit": "cm LOS (Concordant Value)",
+      "subtitle": "Matches published SBAS-DInSAR result, but misstates C-band wavelength as 2.8 cm.",
+      "accent": "warn",
+      "explanation": "Sentinel-1A/B SBAS-DInSAR indeed captured only 2 cm LOS displacement in the slide center due to phase aliasing during multi-meter failure, but Sentinel-1 C-band wavelength is ~5.55 cm (5.405 GHz) and 2.8 cm is half the wavelength (lambda/2)."
+    },
+    {
+      "label": "Households Affected",
+      "value": "Unquantified",
+      "unit": "('Multiple' vs. ~10 houses)",
+      "subtitle": "Omits numeric count (~10 destroyed/heavily damaged; 7 families rehoused).",
+      "accent": "warn",
+      "explanation": "The question explicitly asks how many households were destroyed or heavily damaged; Podolszki et al. (2022) and contemporaneous reports establish ~10 households (with 7 displaced families permanently rehoused by Croatia's MPGI)."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Landslide Morphometry: Candidate Claims vs. Published LiDAR/UAV Survey",
+      "subtitle": "Comparison of Hrvatska Kostajnica area (ha) and vertical relief (m) against Podolszki et al. (2022)",
+      "badge": "Critical Divergence",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Active Landslide Area (ha)",
+        "Bounding Box Area (ha)",
+        "Crown-to-Toe Drop (m)",
+        "Main Scarp Height (m)"
+      ],
+      "datasets": [
+        {
+          "label": "eve_rag_fallback Claim",
+          "data": [394.0, 394.0, 26.0, 26.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Podolszki et al. (2022) Reference",
+          "data": [5.0, 9.0, 61.0, 26.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Magnitude (ha or m)",
+      "explanation": "Highlights the two major morphometric errors in eve_rag_fallback: importing 3.94 km2 (394 ha) from an Algerian earthquake landslide vs. the true 5 ha (9 ha bounding box) Croatian slide, and reporting the 26 m head-scarp height as total elevation drop (61 m)."
+    },
+    {
+      "title": "Sentinel-1 C-Band DInSAR Parameters: Candidate vs. ESA / Published Specs",
+      "subtitle": "Captured central LOS displacement (cm), radar wavelength (cm), and half-wavelength limit (cm)",
+      "badge": "Physics Audit",
+      "badge_tone": "moderate",
+      "chart_type": "bar",
+      "labels": [
+        "Captured Center DInSAR Slip (cm)",
+        "C-Band Radar Wavelength lambda (cm)",
+        "Unambiguous Fringe Limit lambda/2 (cm)"
+      ],
+      "datasets": [
+        {
+          "label": "eve_rag_fallback Claim",
+          "data": [2.0, 2.8, 1.4],
+          "color": "#d97706"
+        },
+        {
+          "label": "ESA Sentinel-1 / Podolszki et al. (2022)",
+          "data": [2.0, 5.55, 2.77],
+          "color": "#0f766e"
+        }
+      ],
+      "y_axis_label": "Centimeters (cm)",
+      "explanation": "Shows that while eve_rag_fallback accurately extracted the 2.0 cm central DInSAR displacement, calling 2.8 cm the full C-band wavelength implicitly halves the phase-unwrapping limit to 1.4 cm instead of the true lambda = 5.55 cm and lambda/2 = 2.77 cm (~2.8 cm)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why GEE S1_GRD Cannot Replicate Sentinel-1 DInSAR Phase",
+      "body": "Step 2 verified 15 March 2018 COPERNICUS/S1_GRD scenes over Hrvatska Kostajnica in GEE, confirming sensor coverage. However, GEE ingests Ground Range Detected (GRD) backscatter amplitude with phase stripped, whereas Differential InSAR requires Single Look Complex (SLC) phase pairs processed externally (e.g., 150 Sentinel-1A/B scenes via SBAS-DInSAR in Podolszki et al., 2022).",
+      "explanation": "Explains the structural reason why DInSAR displacement cannot be computed from GEE's COPERNICUS/S1_GRD collection even if a GEE script had been supplied."
+    },
+    {
+      "title": "Diagnosing Cross-Event RAG Contamination in Literature Retrieval",
+      "body": "Comparing tool_trace.json, sources.json, and external scholarly search reveals that eve_rag_fallback merged chunks from at least two different open-access InSAR landslide papers—splicing 3.94 km2 from Smail et al. (2022) on the 2020 Mila, Algeria landslide into the 2018 Hrvatska Kostajnica summary while attaching an unrelated Antarctic glacier DOI (10.1029/2026JF009247) in sources.json.",
+      "explanation": "Details how multi-source retrieval without strict entity-location verification introduced a 44x–79x area error."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Missing Mermaid DAG & GEE Script Under gee_pipeline Mode",
+      "badge": "Pipeline Absent",
+      "badge_tone": "alert",
+      "body": "Candidate arm eve_rag_fallback produced a prose-only literature summary without a Mermaid workflow graph or Python GEE script, triggering INT-01 failure and clean skips for Replication (Step 5), Factuality (Step 6), and Sensitivity (Step 7).",
+      "interpretation": "Under gee_pipeline validation, non-code responses cannot be computationally replicated or perturbed on Earth Engine.",
+      "check_ids": ["INT-01", "CMP-01", "CMP-03"],
+      "explanation": "Summarizes the structural pipeline gap when evaluating a prose RAG fallback arm under the 8-step GEE pipeline rubric."
+    },
+    {
+      "title": "Cross-Event Area Contamination (3.94 km2 vs. ~0.05–0.09 km2) & Scarp Conflation (26 m vs. 61 m)",
+      "badge": "Critical Contradiction",
+      "badge_tone": "alert",
+      "body": "External literature review refutes both morphometric numbers: Hrvatska Kostajnica's active landslide covered ~5 ha (0.05 km2; ~300 x 300 m / 0.09 km2 bounding box) rather than 3.94 km2, and dropped ~60–61 m from crown (175 m a.s.l.) to toe (114 m a.s.l.) rather than 26 m (exposed head-scarp height).",
+      "interpretation": "Readers must not use the candidate's 3.94 km2 area or 26 m elevation drop as event-level truth for the 2018 Hrvatska Kostajnica landslide.",
+      "check_ids": ["CMP-04", "LIT-03", "LIT-06"],
+      "explanation": "Links Step 3 physical plausibility flags with Step 8 peer-reviewed contradictions."
+    },
+    {
+      "title": "C-Band Wavelength Misstatement (2.8 cm vs. ~5.55 cm) & Unquantified Household Toll",
+      "badge": "Physics & Completeness",
+      "badge_tone": "moderate",
+      "body": "Candidate misparaphrased Podolszki et al.'s note on Sentinel-1's 2.8 cm half-wavelength limit as the full C-band wavelength (~5.55 cm at 5.405 GHz), and reported 'Multiple households' instead of ~10 destroyed or heavily damaged houses (7 families permanently rehoused).",
+      "interpretation": "The 2 cm DInSAR central displacement figure is accurate, but the accompanying radar wavelength explanation and qualitative household count require correction.",
+      "check_ids": ["CMP-03", "CMP-04", "LIT-04"],
+      "explanation": "Clarifies the distinction between radar wavelength lambda (~5.55 cm) and two-way interferometric fringe spacing lambda/2 (~2.8 cm), plus the exact household damage toll."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Original candidate prose answer generated by arm eve_rag_fallback.",
+      "explanation": "Raw markdown text evaluated across Steps 1–8."
+    },
+    {
+      "title": "sources.json",
+      "href": "../sources.json",
+      "description": "Candidate retrieval metadata emitted alongside answer.txt (containing misattributed Antarctic glacier DOI 10.1029/2026JF009247).",
+      "explanation": "Raw citation metadata recorded by the candidate arm."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "MCP retrieval call trace for eve_rag_fallback (mistral-small-latest fallback).",
+      "explanation": "Execution log showing the eve_retrieval query and truncated passage return."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 Markdown literature & web review dossier with (?) hover explanations and verified citations.",
+      "explanation": "Full external bibliography and metric concordance dossier produced by geostars-litwebreview."
+    },
+    {
+      "title": "validation_result.json",
+      "href": "./validation_result.json",
+      "description": "Final canonical GeoSTARS validation result bundle across all 8 gee_pipeline steps.",
+      "explanation": "Machine-readable summary consumed by downstream GeoSTARS benchmark scoring."
+    }
+  ]
+}

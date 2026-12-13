@@ -1,7 +1,7 @@
 """Multi-result, unit-aware numeric extraction and scope-matched scoring for EOQA benchmarks.
 
 Supports:
-- Structured ``<RESULT>`` XML blocks (numeric-only code outputs from ``gee-analysis``).
+- Structured ``<RESULT>`` XML blocks (numeric-only code outputs from ``geostars-gee-analysis``).
 - Multi-source retrieval outputs (``geostars-litwebreview`` and EVE RAG) returning multiple
   estimates across different time windows, spatial extents, or measurement methods.
 - Reference ``answer`` paragraphs containing ``±`` uncertainties, ``~`` approximate

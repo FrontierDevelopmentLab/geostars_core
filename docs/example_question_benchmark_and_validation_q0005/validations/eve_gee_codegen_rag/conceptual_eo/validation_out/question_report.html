@@ -1,0 +1,1335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>March 2018 Hrvatska Kostajnica Landslide: Conceptual EO &amp; GEE Oracle Audit &mdash; GeoSTARS Scientific Report</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <style>
+
+:root {
+  color-scheme: light;
+  --bg: #f6f4ef;
+  --bg-recessed: #eeeae1;
+  --surface: #ffffff;
+  --surface-alt: #fbfaf7;
+  --thead-bg: #f1ede4;
+  --row-hover: #f5f0e6;
+  --border: #ded8cc;
+  --border-strong: #c7bfb0;
+  --text: #18222c;
+  --text-secondary: #465462;
+  --text-dim: #6e7b88;
+  --ice: #0369a1;
+  --ice-soft: #e0f2fe;
+  --retreat: #be123c;
+  --retreat-warm: #c2410c;
+  --retreat-soft: #ffe4e6;
+  --sage: #3f6212;
+  --sage-soft: #ecfccb;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+  --slate-deep: #1e3a5f;
+  --code-bg: #16202a;
+  --code-fg: #e5ecf2;
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 3px rgba(24, 34, 44, 0.05);
+  --shadow-md: 0 8px 26px rgba(24, 34, 44, 0.07);
+  --font-serif: 'Instrument Serif', Georgia, serif;
+  --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--font-body);
+  color: var(--text);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 85% 6%, rgba(8, 145, 178, 0.06), transparent 42%),
+    radial-gradient(circle at 12% 30%, rgba(190, 18, 60, 0.04), transparent 38%),
+    linear-gradient(to right, rgba(24, 34, 44, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(24, 34, 44, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+  display: flex;
+  min-height: 100dvh;
+  line-height: 1.6;
+}
+.ve-nav {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  width: 264px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 2rem 1.15rem;
+  border-right: 1px solid var(--border);
+  background: rgba(251, 250, 247, 0.94);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+.ve-nav-brand { padding: 0 0.5rem 1rem; border-bottom: 1px solid var(--border); }
+.ve-nav-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--ice);
+  font-weight: 600;
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.ve-nav-title {
+  font-family: var(--font-serif);
+  font-size: 1.32rem;
+  line-height: 1.18;
+  color: var(--text);
+}
+.ve-nav-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 1rem;
+}
+.ve-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.48rem 0.7rem;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ve-nav-link:hover { background: var(--bg-recessed); color: var(--text); }
+.ve-nav-link.active { background: var(--ice-soft); color: var(--ice); font-weight: 600; }
+.ve-nav-num { font-family: var(--font-mono); font-size: 0.72rem; opacity: 0.75; }
+.ve-nav-meta {
+  padding: 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+.ve-nav-meta strong {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--text);
+  margin-bottom: 0.25rem;
+}
+.ve-nav-actions { display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.65rem; }
+.ve-nav-map-btn, .ve-nav-audit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.42rem 0.65rem;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.ve-nav-map-btn { background: var(--ice); color: #ffffff; }
+.ve-nav-map-btn:hover { background: var(--slate-deep); }
+.ve-nav-audit-btn {
+  background: var(--surface);
+  color: var(--ice);
+  border: 1px solid var(--border-strong);
+}
+.ve-nav-audit-btn:hover { border-color: var(--ice); }
+.ve-main {
+  flex: 1;
+  min-width: 0;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 2.5rem 3rem 4rem;
+}
+.ve-section { scroll-margin-top: 1.5rem; margin-bottom: 3.2rem; }
+.section-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ice);
+  margin-bottom: 0.3rem;
+  display: block;
+}
+.section-heading {
+  font-family: var(--font-serif);
+  font-size: clamp(1.7rem, 2.5vw, 2.2rem);
+  font-weight: 400;
+  line-height: 1.18;
+  margin-bottom: 0.5rem;
+}
+.sub-heading { font-size: 1rem; margin: 1rem 0 0.5rem; }
+.section-lead {
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+  max-width: 78ch;
+  margin-bottom: 1.35rem;
+}
+.hero-banner {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--ice);
+  border-radius: var(--radius-lg);
+  padding: 2rem 2.25rem;
+  box-shadow: var(--shadow-md);
+  margin-bottom: 1.4rem;
+}
+.hero-meta-row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.95rem; }
+.meta-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.meta-pill--accent {
+  background: var(--ice-soft);
+  border-color: rgba(3, 105, 161, 0.25);
+  color: var(--ice);
+  font-weight: 600;
+}
+.hero-title {
+  font-family: var(--font-serif);
+  font-size: clamp(2rem, 3.4vw, 2.85rem);
+  font-weight: 400;
+  line-height: 1.1;
+  margin-bottom: 0.75rem;
+}
+.hero-question {
+  font-size: 0.9rem;
+  color: var(--text-dim);
+  margin-bottom: 0.75rem;
+}
+.hero-subtitle { font-size: 1.02rem; color: var(--text-secondary); max-width: 78ch; }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1.05rem;
+}
+.kpi-grid--two { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.ve-kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem 1.35rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.ve-kpi--ice { border-left: 3px solid var(--ice); }
+.ve-kpi--retreat { border-left: 3px solid var(--retreat); }
+.ve-kpi--amber { border-left: 3px solid var(--amber); }
+.ve-kpi--sage { border-left: 3px solid var(--sage); }
+.kpi-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.kpi-value-row { display: flex; align-items: baseline; gap: 0.45rem; margin: 0.5rem 0 0.3rem; }
+.kpi-value {
+  font-family: var(--font-mono);
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-value--retreat { color: var(--retreat); }
+.kpi-value--warm { color: var(--retreat-warm); }
+.kpi-value--ice { color: var(--ice); }
+.kpi-value--sage { color: var(--sage); }
+.kpi-unit { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-dim); }
+.kpi-sub { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; }
+.kpi-range {
+  margin-top: 0.55rem;
+  padding-top: 0.48rem;
+  border-top: 1px dashed var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+.ve-grid-1 { display: grid; grid-template-columns: 1fr; gap: 1.2rem; }
+.ve-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.2rem; }
+.ve-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.1rem; }
+.ve-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.35rem 1.45rem;
+  box-shadow: var(--shadow-sm);
+}
+.ve-card--recessed {
+  background: var(--bg-recessed);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.2rem 1.35rem;
+}
+.card-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.card-subtitle { font-size: 0.81rem; color: var(--text-dim); margin-bottom: 0.9rem; }
+.note-body, .caveat-body { font-size: 0.86rem; color: var(--text-secondary); line-height: 1.5; }
+.check-id-row { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.35rem 0 0.55rem; }
+.chart-box { position: relative; height: 270px; width: 100%; }
+.chart-box--compact { position: relative; height: 220px; width: 100%; }
+.callout {
+  margin-top: 1rem;
+  padding: 0.95rem 1.2rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--ice);
+  background: var(--surface);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+.callout strong { color: var(--text); }
+.callout--amber { border-left-color: var(--amber); background: #fffdf7; }
+.table-wrapper {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-x: auto;
+  box-shadow: var(--shadow-sm);
+  margin-top: 1.15rem;
+}
+table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 0.84rem; }
+thead th {
+  background: var(--thead-bg);
+  border-bottom: 2px solid var(--border-strong);
+  padding: 0.7rem 0.9rem;
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.73rem;
+  text-transform: uppercase;
+  letter-spacing: 0.045em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+thead th.num { text-align: right; }
+tbody tr { background: var(--surface); border-bottom: 1px solid var(--border); }
+tbody tr:nth-child(even) { background: var(--surface-alt); }
+tbody tr:hover { background: var(--row-hover); }
+tbody td { padding: 0.62rem 0.9rem; vertical-align: middle; }
+tbody td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.metric-name { font-weight: 600; display: block; }
+.metric-code { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-dim); }
+code {
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border);
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+}
+code.check-code { font-weight: 700; white-space: nowrap; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.badge__dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.badge--robust { color: var(--sage); background: var(--sage-soft); }
+.badge--robust .badge__dot { background: var(--sage); }
+.badge--moderate { color: var(--amber); background: var(--amber-soft); }
+.badge--moderate .badge__dot { background: var(--amber); }
+.badge--retreat { color: var(--retreat); background: var(--retreat-soft); }
+.badge--retreat .badge__dot { background: var(--retreat); }
+.badge--ice { color: var(--ice); background: var(--ice-soft); }
+.badge--ice .badge__dot { background: var(--ice); }
+.table-footer {
+  padding: 0.62rem 0.95rem;
+  background: var(--surface-alt);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.77rem;
+  color: var(--text-dim);
+}
+.diagram-shell {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 1.2rem;
+}
+.mermaid-wrap { position: relative; }
+.zoom-controls {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 10;
+  display: flex;
+  gap: 0.25rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.2rem;
+}
+.zoom-controls button {
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.zoom-controls button:hover { background: var(--ice-soft); color: var(--ice); }
+.mermaid-viewport { overflow: hidden; position: relative; min-height: 360px; cursor: grab; }
+.mermaid-viewport.grabbing { cursor: grabbing; }
+.mermaid-canvas {
+  transform-origin: 0 0;
+  transition: transform 0.15s ease;
+  padding: 1.8rem;
+  display: flex;
+  justify-content: center;
+}
+.mermaid-canvas.no-transition { transition: none; }
+pre.mermaid {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  background: transparent;
+  border: none;
+}
+.diagram-shell.fullscreen {
+  position: fixed;
+  inset: 0;
+  max-width: none;
+  border-radius: 0;
+  z-index: 1000;
+}
+.diagram-shell.fullscreen .mermaid-viewport { min-height: 100dvh; }
+.scorecard-card { margin-top: 1.25rem; }
+.scorecard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.8rem;
+}
+.scorecard-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+}
+.inline-link { color: var(--ice); font-size: 0.82rem; font-weight: 600; text-decoration: none; }
+.inline-link:hover { text-decoration: underline; }
+details.ve-details {
+  margin-top: 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+details.ve-details summary {
+  padding: 0.85rem 1.15rem;
+  font-weight: 600;
+  font-size: 0.87rem;
+  cursor: pointer;
+  background: var(--surface-alt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+}
+details.ve-details summary::-webkit-details-marker { display: none; }
+details.ve-details summary::after {
+  content: '+ Expand';
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ice);
+}
+details.ve-details[open] summary { border-bottom: 1px solid var(--border); }
+details.ve-details[open] summary::after { content: '- Collapse'; }
+.details-body { padding: 1.15rem; }
+.details-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  display: block;
+}
+pre.ve-code {
+  background: var(--code-bg);
+  color: var(--code-fg);
+  padding: 1.1rem 1.3rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.79rem;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+.artifact-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.85rem;
+}
+.artifact-link {
+  display: block;
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: var(--text);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.artifact-link:hover { border-color: var(--ice); transform: translateY(-1px); }
+.artifact-link strong {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--ice);
+  display: block;
+  margin-bottom: 0.2rem;
+}
+.artifact-link span { font-size: 0.79rem; color: var(--text-secondary); }
+.muted { color: var(--text-dim); font-size: 0.86rem; }
+.ve-footer {
+  margin-top: 2rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (max-width: 1080px) {
+  .ve-grid-3 { grid-template-columns: 1fr; }
+  .ve-main { padding: 2rem 1.5rem 3rem; }
+}
+@media (max-width: 860px) {
+  body { flex-direction: column; }
+  .ve-nav {
+    height: auto;
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    z-index: 100;
+  }
+  .ve-nav-brand, .ve-nav-meta { display: none; }
+  .ve-nav-list { flex-direction: row; overflow-x: auto; margin-top: 0; gap: 0.35rem; }
+  .ve-nav-link { white-space: nowrap; border-radius: 999px; font-size: 0.78rem; }
+  .ve-grid-2 { grid-template-columns: 1fr; }
+  .ve-main { padding: 1.4rem 1rem 2.5rem; }
+  .hero-banner { padding: 1.4rem; }
+}
+
+
+.gs-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 0.32rem;
+  padding: 0.04rem 0.34rem;
+  border-radius: 999px;
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.69rem;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-transform: none;
+  text-decoration: none !important;
+  color: var(--ice, var(--accent, #0369a1)) !important;
+  background: rgba(3, 105, 161, 0.08);
+  border: 1px solid rgba(3, 105, 161, 0.26);
+  cursor: help;
+  vertical-align: middle;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.gs-help:hover,
+.gs-help:focus-visible {
+  background: var(--ice, var(--accent, #0369a1));
+  border-color: var(--ice, var(--accent, #0369a1));
+  color: #ffffff !important;
+  outline: 2px solid var(--ice, var(--accent, #0369a1));
+  outline-offset: 2px;
+}
+.gs-help-heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.gs-help-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 3200;
+  width: min(370px, calc(100vw - 24px));
+  padding: 0.78rem 0.92rem;
+  border-radius: 10px;
+  background: var(--surface, var(--card, #fffdf8));
+  color: var(--text, var(--ink, #18222c));
+  border: 1px solid var(--border-strong, #c7bfb0);
+  border-top: 3px solid var(--ice, var(--accent, #0369a1));
+  box-shadow: 0 12px 30px rgba(24, 34, 44, 0.2);
+  font-family: var(--font-body, 'DM Sans', system-ui, -apple-system, sans-serif);
+  font-size: 0.82rem;
+  font-weight: 400;
+  line-height: 1.48;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  pointer-events: auto;
+}
+.gs-help-popover[hidden] {
+  display: none !important;
+}
+.gs-help-popover__title {
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: 0.73rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.045em;
+  color: var(--ice, var(--accent, #0369a1));
+  margin: 0 0 0.32rem;
+  padding-bottom: 0.28rem;
+  border-bottom: 1px solid var(--border, #ded8cc);
+}
+.gs-help-popover__body {
+  margin: 0;
+  color: var(--text, var(--ink, #18222c));
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gs-help {
+    transition: none;
+  }
+}
+
+  </style>
+</head>
+<body>
+  <nav class="ve-nav" id="ve-nav" aria-label="Report Sections">
+    <div>
+      <div class="ve-nav-brand">
+        <span class="ve-nav-kicker">GeoSTARS Conceptual EO Validation · Arm: eve_gee_codegen_rag (q0005)<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Scientific Question Report" data-help-title="Scientific Question Report" data-help-body="Reader-facing scientific monograph synthesizing headline EO metrics, verification charts, workflow DAG, parameter sensitivity, caveats, and reproducible artifacts." title="Scientific Question Report — Reader-facing scientific monograph synthesizing headline EO metrics, verification charts, workflow DAG, parameter sensitivity, caveats, and reproducible artifacts.">(?)</a></span>
+        <div class="ve-nav-title">March 2018 Hrvatska Kostajnica Landslide: Conceptual EO &amp; GEE Oracle Audit</div>
+      </div>
+      <ul class="ve-nav-list">
+        <li><a href="#overview" class="ve-nav-link active">
+          <span class="ve-nav-num">01</span>Answer &amp; KPIs
+        </a></li>
+        <li><a href="#breakdown" class="ve-nav-link">
+          <span class="ve-nav-num">02</span>Answer Breakdown
+        </a></li>
+        <li><a href="#pipeline-dag" class="ve-nav-link">
+          <span class="ve-nav-num">03</span>EO Pipeline DAG
+        </a></li>
+        <li><a href="#sensitivity-analysis" class="ve-nav-link">
+          <span class="ve-nav-num">04</span>Sensitivity Analysis
+        </a></li>
+        <li><a href="#caveats-audit" class="ve-nav-link">
+          <span class="ve-nav-num">05</span>Caveats &amp; Audit
+        </a></li>
+        <li><a href="#artifacts" class="ve-nav-link">
+          <span class="ve-nav-num">06</span>Code &amp; Artifacts
+        </a></li>
+      </ul>
+    </div>
+    <div class="ve-nav-meta">
+      <strong>Validation: FAIL<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Validation Rollup" data-help-title="Validation Rollup" data-help-body="Pass, warning, failure, and skip counts across all steps in the companion validation audit." title="Validation Rollup — Pass, warning, failure, and skip counts across all steps in the companion validation audit.">(?)</a></strong>
+      1 pass, 1 warn, 4 fail, 0 skip across 6 steps.
+      <div class="ve-nav-actions">
+        <a class="ve-nav-map-btn" href="./oracle_map.html" target="_blank" rel="noopener">Open Interactive Map &#x2197;</a>
+        <a class="ve-nav-audit-btn" href="validation_report.html">Validation Audit Report &#x2197;</a>
+        <a class="ve-nav-audit-btn" href="../index.html">Output Asset Index &#x2197;</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="ve-main" id="ve-main">
+<!-- GEOSTARS_Q0005_FULL_RECORD_HEADER -->
+<section class="q0005-full-record-banner" style="background:#fffdf8;border:1px solid #d6cfc0;border-top:4px solid #0f766e;border-radius:10px;padding:18px 22px;margin:0 0 20px 0;font-family:'DM Sans',system-ui,sans-serif;color:#18222c;box-shadow:0 2px 8px rgba(24,34,44,0.05);">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #e5dfd2;">
+    <div style="font-family:'JetBrains Mono',monospace;font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#0f766e;">
+      Full Benchmark Question Record · <code>data/eoqa_benchmark.json</code> · <code>q0005</code> <a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Full Benchmark Question Record (q0005)" data-help-title="Full Benchmark Question Record (q0005)" data-help-body="Complete, unmodified benchmark record q0005 from data/eoqa_benchmark.json, including question ID, source publication metadata, benchmark question, ground-truth reference answer, domain, and source collection. Note: GeoSTARS validation pipelines execute strictly reference-free (ground_truth=null) and never see the reference answer during auditing." title="Full Benchmark Question Record (q0005) — Complete, unmodified benchmark record q0005 from data/eoqa_benchmark.json, including question ID, source publication metadata, benchmark question, ground-truth reference answer, domain, and source collection. Note: GeoSTARS validation pipelines execute strictly reference-free (ground_truth=null) and never see the reference answer during auditing.">(?)</a>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;font-family:'JetBrains Mono',monospace;font-size:0.74rem;">
+      <span style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:999px;border:1px solid #bae6fd;">id: q0005</span>
+      <span style="background:#ecfccb;color:#3f6212;padding:2px 8px;border-radius:999px;border:1px solid #d9f99d;">domain: landslides</span>
+      <span style="background:#f1ede4;color:#465462;padding:2px 8px;border-radius:999px;border:1px solid #ded8cc;">collection: eve_jan2026</span>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr;gap:10px;font-size:0.88rem;line-height:1.52;">
+    <div><strong>Question:</strong> For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?</div>
+    <div style="background:#f6f4ef;border-left:3px solid #0f766e;padding:9px 12px;border-radius:6px;">
+      <strong>Reference Ground-Truth Answer (<code>answer</code>):</strong> The spatial impact of the March 2018 Hrvatska Kostajnica landslide encompassed an area of ~5 ha, with a topographic failure extending over a ~61 m maximum height difference between the crown (175 m asl) and the toe (114 m asl). While the actual ground movement measured several meters, standard Sentinel-1 C-band DInSAR processing could not fully capture the rapid movement, detecting only 2 cm of line-of-sight displacement in the center of the landslide. By comparing pre- and post-event high-resolution optical imagery and DEMs, it can be observed that the landslide displacement zone directly impacted residential infrastructure, completely destroying or heavily damaging approximately 10 households.
+    </div>
+    <div style="font-size:0.83rem;color:#465462;">
+      <strong>Source Paper:</strong> <em>Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia</em> — Laszlo Podolszki, Ivan Kosović, Tomislav Novosel, Tomislav Kurečić (2021) ·
+      <a href="https://doi.org/10.3390/s22010177" target="_blank" rel="noopener" style="color:#0369a1;">https://doi.org/10.3390/s22010177</a>
+    </div>
+    <details style="margin-top:2px;">
+      <summary style="cursor:pointer;font-family:'JetBrains Mono',monospace;font-size:0.78rem;color:#0369a1;font-weight:600;">
+        Verbatim JSON Record from data/eoqa_benchmark.json (click to collapse/expand)
+      </summary>
+      <pre style="margin:8px 0 0 0;padding:12px;background:#16202a;color:#e5ecf2;border-radius:6px;overflow-x:auto;font-family:'JetBrains Mono',monospace;font-size:0.78rem;line-height:1.45;">{
+  &quot;id&quot;: &quot;q0005&quot;,
+  &quot;source_paper&quot;: {
+    &quot;title&quot;: &quot;Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia&quot;,
+    &quot;authors&quot;: &quot;Laszlo Podolszki, Ivan Kosović, Tomislav Novosel, Tomislav Kurečić&quot;,
+    &quot;year&quot;: 2021,
+    &quot;url&quot;: &quot;https://doi.org/10.3390/s22010177&quot;
+  },
+  &quot;question&quot;: &quot;For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?&quot;,
+  &quot;answer&quot;: &quot;The spatial impact of the March 2018 Hrvatska Kostajnica landslide encompassed an area of ~5 ha, with a topographic failure extending over a ~61 m maximum height difference between the crown (175 m asl) and the toe (114 m asl). While the actual ground movement measured several meters, standard Sentinel-1 C-band DInSAR processing could not fully capture the rapid movement, detecting only 2 cm of line-of-sight displacement in the center of the landslide. By comparing pre- and post-event high-resolution optical imagery and DEMs, it can be observed that the landslide displacement zone directly impacted residential infrastructure, completely destroying or heavily damaging approximately 10 households.&quot;,
+  &quot;domain&quot;: &quot;landslides&quot;,
+  &quot;source_collection&quot;: &quot;eve_jan2026&quot;
+}</pre>
+    </details>
+  </div>
+</section>
+<!-- /GEOSTARS_Q0005_FULL_RECORD_HEADER -->
+
+
+
+
+    <section id="overview" class="ve-section">
+      <div class="hero-banner">
+        <div class="hero-meta-row">
+          <span class="meta-pill meta-pill--accent">Event: March 13, 2018 (Kubarnovo brdo / Stari put)</span><span class="meta-pill">Candidate Status: FAIL (exec_ok=false, 0 claims)</span><span class="meta-pill">GEE Oracle: COPERNICUS/S2_SR_HARMONIZED + SRTM 30 m</span><span class="meta-pill">Literature Benchmark: Podolszki et al. (2022, DOI: 10.3390/s22010177)</span><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Study Metadata" data-help-title="Study Metadata" data-help-body="Context pills summarizing validation outcome, question ID, satellite datasets, and observation timeframe." title="Study Metadata — Context pills summarizing validation outcome, question ID, satellite datasets, and observation timeframe.">(?)</a>
+        </div>
+        <h1 class="hero-title">March 2018 Hrvatska Kostajnica Landslide: Conceptual EO &amp; GEE Oracle Audit</h1>
+        <p class="hero-question"><strong>Question:</strong> For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?</p>
+        <p class="hero-subtitle">Candidate arm eve_gee_codegen_rag failed execution (TypeError on Reducer.combine(outputSuffix=...)) and returned zero quantitative values for the March 13, 2018 Kubarnovo brdo / Stari put landslide in Hrvatska Kostajnica, Croatia. Conceptually, its pipeline violates SAR and DEM physics by attempting interferometric coherence on amplitude-only COPERNICUS/S1_GRD (querying non-existent .coherence() and &#x27;HH&#x27; polarization), measuring 5 km regional SRTM 2000 relief (316.0 m) instead of landslide drop, and summing unmasked March NDVI &lt; 0.3 urban pixels as destroyed households. Independent GEE Sentinel-2/SRTM oracle analysis resolves a 2.82 ha optically disturbed slide zone (0.39 ha bare marl head scarp) with a 56.0 m SRTM crown-to-toe drop (169.0 m to 113.0 m a.s.l.), closely tracking peer-reviewed UAV/LiDAR/DInSAR benchmarks (~5 ha total rotational slide area, ~60–61 m crown-to-toe drop from 175 m to 114 m with a ~26–30 m scarp, ~10 destroyed/damaged households, and C-band DInSAR phase aliasing above the 2.8 cm half-wavelength threshold with no pre-failure creep).<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Executive Summary" data-help-title="Executive Summary" data-help-body="Headline scientific synthesis answering the Earth Observation question alongside overall GeoSTARS validation status." title="Executive Summary — Headline scientific synthesis answering the Earth Observation question alongside overall GeoSTARS validation status.">(?)</a></p>
+      </div>
+      <div class="kpi-grid "><article class="ve-kpi ve-kpi--retreat"><span class="kpi-label">Candidate Quantitative Output<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Candidate Quantitative Output" data-help-title="Candidate Quantitative Output" data-help-body="Number of requested landslide observables answered by eve_gee_codegen_rag. Execution crashed before printing &lt;RESULT&gt; tags, and fixing the syntax still yields 0 clear March 2018 Sentinel-2 scenes under the candidate&#x27;s &lt;20% cloud filter." title="Candidate Quantitative Output — Number of requested landslide observables answered by eve_gee_codegen_rag. Execution crashed before printing &lt;RESULT&gt; tags, and fixing the syntax still yields 0 clear March 2018 Sentinel-2 scenes under the candidate&#x27;s &lt;20% cloud filter.">(?)</a></span><div class="kpi-value-row"><span class="kpi-value kpi-value--retreat">0 / 4</span><span class="kpi-unit">metrics answered</span></div><p class="kpi-sub">Runtime TypeError in Reducer.combine(outputSuffix=&#x27;_min&#x27;); all outputs None.</p><div class="kpi-range">March 2018 S2 (&lt;20% cloud) scenes = 0</div></article><article class="ve-kpi ve-kpi--ice"><span class="kpi-label">Landslide Area (Oracle vs. Lit)<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Landslide Area (Oracle vs. Lit)" data-help-title="Landslide Area (Oracle vs. Lit)" data-help-body="10 m Sentinel-2 spring/summer dNDVI (&lt; -0.10) captures 2.82 ha of vegetation-disturbed slide surface (including 0.39 ha bare head scarp), while UAV/LiDAR field mapping (Podolszki et al., 2022) delineates ~5 ha (~300 x 300 m) including intact vegetated rafts." title="Landslide Area (Oracle vs. Lit) — 10 m Sentinel-2 spring/summer dNDVI (&lt; -0.10) captures 2.82 ha of vegetation-disturbed slide surface (including 0.39 ha bare head scarp), while UAV/LiDAR field mapping (Podolszki et al., 2022) delineates ~5 ha (~300 x 300 m) including intact vegetated rafts.">(?)</a></span><div class="kpi-value-row"><span class="kpi-value kpi-value--ice">2.82 / ~5.0</span><span class="kpi-unit">ha (S2 dNDVI / UAV-LiDAR)</span></div><p class="kpi-sub">0.39 ha bare marl head scarp; ~5 ha full rotational body (~12.5 ha wider zone).</p><div class="kpi-range">Candidate 5 km ROI = 7,854 ha unlocalized buffer</div></article><article class="ve-kpi ve-kpi--amber"><span class="kpi-label">Crown-to-Toe Elevation Drop<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Crown-to-Toe Elevation Drop" data-help-title="Crown-to-Toe Elevation Drop" data-help-body="Pre-event crown-to-toe elevation difference across the landslide footprint: 56.0 m on 30 m SRTM vs. ~60–61 m on high-resolution UAV/LiDAR DEMs. By contrast, the candidate&#x27;s unmasked 5 km radius max-min computes 316.0 m of regional valley-to-ridge relief." title="Crown-to-Toe Elevation Drop — Pre-event crown-to-toe elevation difference across the landslide footprint: 56.0 m on 30 m SRTM vs. ~60–61 m on high-resolution UAV/LiDAR DEMs. By contrast, the candidate&#x27;s unmasked 5 km radius max-min computes 316.0 m of regional valley-to-ridge relief.">(?)</a></span><div class="kpi-value-row"><span class="kpi-value kpi-value--warm">56.0 / ~61</span><span class="kpi-unit">m (SRTM 30 m / LiDAR)</span></div><p class="kpi-sub">169 m to 113 m on SRTM vs. 175 m crown to 114 m toe (~26–30 m main scarp).</p><div class="kpi-range">Candidate flawed 5 km SRTM max-min = 316.0 m</div></article><article class="ve-kpi ve-kpi--retreat"><span class="kpi-label">S1 DInSAR &amp; Household Impact<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: S1 DInSAR &amp; Household Impact" data-help-title="S1 DInSAR &amp; Household Impact" data-help-body="Sentinel-1 C-band (5.6 cm wavelength) SLC DInSAR could not resolve the abrupt multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping threshold and showed no pre-failure creep (~2 cm minor local noise), while ~10 households on Stari put were destroyed or heavily damaged." title="S1 DInSAR &amp; Household Impact — Sentinel-1 C-band (5.6 cm wavelength) SLC DInSAR could not resolve the abrupt multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping threshold and showed no pre-failure creep (~2 cm minor local noise), while ~10 households on Stari put were destroyed or heavily damaged.">(?)</a></span><div class="kpi-value-row"><span class="kpi-value kpi-value--retreat">&gt;2.8 cm alias / ~10</span><span class="kpi-unit">DInSAR limit / households</span></div><p class="kpi-sub">Sudden meter-scale slide exceeded C-band lambda/2 (no prior creep); ~10 homes hit.</p><div class="kpi-range">S1_GRD has [&#x27;VV&#x27;,&#x27;VH&#x27;,&#x27;angle&#x27;] only (no phase)</div></article></div>
+    </section>
+
+    
+    <section id="breakdown" class="ve-section">
+      <span class="section-eyebrow">02 &middot; Quantitative Answer Breakdown</span>
+      <h2 class="section-heading">Extracted Answers &amp; Verification Comparisons<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Quantitative Answer Breakdown" data-help-title="Quantitative Answer Breakdown" data-help-body="Compares reported quantitative EO metrics against independent Step 5 GEE replication runs, ground-truth references, and parameter sensitivity spans." title="Quantitative Answer Breakdown — Compares reported quantitative EO metrics against independent Step 5 GEE replication runs, ground-truth references, and parameter sensitivity spans.">(?)</a></h2>
+      <p class="section-lead">Quantitative outputs extracted from the Earth Engine analysis alongside independent replication measurements and reference ground-truth checks where available.</p>
+      <div class="ve-grid-1" style="margin-bottom:1.25rem;"><div class="ve-card"><div class="card-title"><span>Empirical Triangulation: Flawed Candidate Proxies vs. Independent GEE Oracle &amp; Literature<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Empirical Triangulation: Flawed Candidate Proxies vs. Independent GEE Oracle &amp; Literature" data-help-title="Empirical Triangulation: Flawed Candidate Proxies vs. Independent GEE Oracle &amp; Literature" data-help-body="Contrasts the candidate&#x27;s crashed output (and its 316.0 m 5 km SRTM relief bug when repaired) against independent 10 m Sentinel-2 / 30 m SRTM GEE oracle measurements and Podolszki et al. (2022) UAV/LiDAR/field benchmarks. Household counts require VHR/field inspection (0 from GEE oracle)." title="Empirical Triangulation: Flawed Candidate Proxies vs. Independent GEE Oracle &amp; Literature — Contrasts the candidate&#x27;s crashed output (and its 316.0 m 5 km SRTM relief bug when repaired) against independent 10 m Sentinel-2 / 30 m SRTM GEE oracle measurements and Podolszki et al. (2022) UAV/LiDAR/field benchmarks. Household counts require VHR/field inspection (0 from GEE oracle).">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>Multi-Source Cross-Check</span></div><p class="card-subtitle">Comparison of spatial/topographic metrics across Kubarnovo brdo (Hrvatska Kostajnica)</p><div class="chart-box"><canvas id="chart-bd-0"></canvas></div></div></div><details class="ve-details"><summary><span>View Full Raw Candidate Answer Text<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Raw Candidate Answer" data-help-title="Raw Candidate Answer" data-help-body="Complete unedited output text (including &lt;RESULT&gt; XML blocks or prose) emitted by the candidate EO pipeline." title="Raw Candidate Answer — Complete unedited output text (including &lt;RESULT&gt; XML blocks or prose) emitted by the candidate EO pipeline.">(?)</a></span></summary><div class="details-body"><pre class="ve-code">```python
+&quot;&quot;&quot;
+Complete, standalone Python Google Earth Engine (GEE) script to analyze the March 2018 landslide in Hrvatska Kostajnica, Croatia.
+
+This script:
+- Uses official GEE datasets and band names.
+- Applies cloud masking, scale factors, spatial filtering, and date filtering.
+- Prints quantitative outputs in strict XML format.
+- Returns a JSON-serializable summary dictionary.
+
+Note: This script assumes GEE is initialized in the runtime (e.g., Google Colab or Earth Engine Code Editor).
+&quot;&quot;&quot;
+
+import ee
+
+def gee_main() -&gt; dict:
+    &quot;&quot;&quot;
+    Main function to analyze the March 2018 landslide in Hrvatska Kostajnica, Croatia.
+    Returns a JSON-serializable dictionary with the results.
+    &quot;&quot;&quot;
+
+    # --- Define the region of interest (ROI) for Hrvatska Kostajnica, Croatia ---
+    roi = ee.Geometry.Point(16.5333, 45.2167).buffer(5000)  # 5 km buffer around the point
+
+    # --- Define date range for March 2018 ---
+    start_date = &#x27;2018-03-01&#x27;
+    end_date = &#x27;2018-03-31&#x27;
+
+    # --- 1. Calculate Landslide Area using Sentinel-2 (Optical) ---
+    # Cloud-masked Sentinel-2 surface reflectance
+    s2 = ee.ImageCollection(&#x27;COPERNICUS/S2_SR&#x27;) \
+        .filterBounds(roi) \
+        .filterDate(start_date, end_date) \
+        .filter(ee.Filter.lt(&#x27;CLOUDY_PIXEL_PERCENTAGE&#x27;, 20))  # Filter clouds
+
+    # Median composite to reduce noise
+    s2_median = s2.median().clip(roi)
+
+    # Normalized Difference Vegetation Index (NDVI) to highlight landslide scars
+    ndvi = s2_median.normalizedDifference([&#x27;B8&#x27;, &#x27;B4&#x27;])
+
+    # Threshold NDVI to identify landslide areas (bare soil/landslide scars)
+    landslide_mask = ndvi.lt(0.3)
+    landslide_area_ha = landslide_mask.multiply(ee.Image.pixelArea().divide(10000)).reduceRegion(
+        reducer=ee.Reducer.sum(),
+        geometry=roi,
+        scale=10,
+        maxPixels=1e9
+    ).get(&#x27;nd&#x27;)
+
+    # --- 2. Calculate Elevation Drop using SRTM Digital Elevation Model ---
+    srtm = ee.Image(&#x27;USGS/SRTMGL1_003&#x27;)
+    elevation = srtm.clip(roi)
+
+    # Calculate elevation drop (max - min) in the landslide area
+    elevation_stats = elevation.reduceRegion(
+        reducer=ee.Reducer.max().combine(
+            ee.Reducer.min(),
+            outputPrefix=&#x27;&#x27;,
+            outputSuffix=&#x27;_min&#x27;
+        ),
+        geometry=roi,
+        scale=30,
+        maxPixels=1e9
+    )
+
+    max_elevation = elevation_stats.get(&#x27;elevation&#x27;)
+    min_elevation = elevation_stats.get(&#x27;elevation_min&#x27;)
+    elevation_drop_m = ee.Number(max_elevation).subtract(ee.Number(min_elevation))
+
+    # --- 3. Calculate Displacement using Sentinel-1 C-band DInSAR ---
+    # Sentinel-1 SAR GRD data (Interferometric coherence for displacement)
+    s1 = ee.ImageCollection(&#x27;COPERNICUS/S1_GRD&#x27;) \
+        .filterBounds(roi) \
+        .filterDate(start_date, end_date) \
+        .filter(ee.Filter.listContains(&#x27;transmitterReceiverPolarisation&#x27;, &#x27;VV&#x27;)) \
+        .filter(ee.Filter.eq(&#x27;instrumentMode&#x27;, &#x27;IW&#x27;))
+
+    # Calculate interferometric coherence (proxy for displacement)
+    coherence = ee.ImageCollection(&#x27;COPERNICUS/S1_GRD&#x27;).filterBounds(roi).filterDate(start_date, end_date).coherence()
+    coherence_img = coherence.median().clip(roi)
+
+    # Threshold coherence to identify displacement (low coherence = displacement)
+    displacement_mask = coherence_img.lt(0.7)
+    displacement_area_ha = displacement_mask.multiply(ee.Image.pixelArea().divide(10000)).reduceRegion(
+        reducer=ee.Reducer.sum(),
+        geometry=roi,
+        scale=10,
+        maxPixels=1e9
+    ).get(&#x27;HH&#x27;)
+
+    # --- 4. Estimate Households Destroyed/Damaged (Proxy using Building Damage) ---
+    # Use World Settlement Footprint (WSF) to estimate pre-landslide buildings
+    wsf = ee.Image(&#x27;WSF/WSF_2015/v1&#x27;)
+    buildings = wsf.select(&#x27;built&#x27;).gt(0)
+
+    # Overlay with landslide area to estimate affected buildings
+    affected_buildings = buildings.updateMask(landslide_mask)
+    affected_buildings_count = affected_buildings.reduceRegion(
+        reducer=ee.Reducer.sum(),
+        geometry=roi,
+        scale=10,
+        maxPixels=1e9
+    ).get(&#x27;built&#x27;)
+
+    # --- Collect Results ---
+    results = {
+        &#x27;landslide_area_ha&#x27;: None,
+        &#x27;elevation_drop_m&#x27;: None,
+        &#x27;displacement_area_ha&#x27;: None,
+        &#x27;affected_households&#x27;: None
+    }
+
+    # --- Execute GEE computations ---
+    try:
+        results[&#x27;landslide_area_ha&#x27;] = _get_value(landslide_area_ha)
+        results[&#x27;elevation_drop_m&#x27;] = _get_value(elevation_drop_m)
+        results[&#x27;displacement_area_ha&#x27;] = _get_value(displacement_area_ha)
+        results[&#x27;affected_households&#x27;] = _get_value(affected_buildings_count)
+    except Exception as e:
+        print(f&quot;&lt;ERROR&gt;{str(e)}&lt;/ERROR&gt;&quot;)
+        return results
+
+    # --- Print Results in Strict XML Format ---
+    print(f&quot;&lt;RESULT&gt;landslide_area: {results[&#x27;landslide_area_ha&#x27;]} ha&lt;/RESULT&gt;&quot;)
+    print(f&quot;&lt;RESULT&gt;elevation_drop: {results[&#x27;elevation_drop_m&#x27;]} m&lt;/RESULT&gt;&quot;)
+    print(f&quot;&lt;RESULT&gt;displacement_area: {results[&#x27;displacement_area_ha&#x27;]} ha&lt;/RESULT&gt;&quot;)
+    print(f&quot;&lt;RESULT&gt;affected_households: {results[&#x27;affected_households&#x27;]} households&lt;/RESULT&gt;&quot;)
+
+    return results
+
+def _get_value(ee_object):
+    &quot;&quot;&quot;Helper to get a value from a GEE object.&quot;&quot;&quot;
+    try:
+        return ee_object.getInfo()
+    except Exception as e:
+        return None
+
+# --- Main Execution (for testing in non-GEE environments) ---
+if __name__ == &quot;__main__&quot;:
+    # This block is for local testing and will not run in GEE environments.
+    print(&quot;This script is designed to run in a Google Earth Engine environment.&quot;)
+    print(&quot;To run it:&quot;)
+    print(&quot;1. Copy this script into the Earth Engine Code Editor: https://code.earthengine.google.com/&quot;)
+    print(&quot;2. Ensure you are authenticated and the Earth Engine API is initialized.&quot;)
+    print(&quot;3. Run the script.&quot;)
+```
+
+### GEE Container Execution Error (`exec_ok=false`)
+TypeError: Reducer.combine() got an unexpected keyword argument &#x27;outputSuffix&#x27;</pre></div></details>
+    </section>
+    
+    
+    <section id="pipeline-dag" class="ve-section">
+      <span class="section-eyebrow">03 &middot; Validated Earth Observation Pipeline</span>
+      <h2 class="section-heading">Computation Graph &amp; Methodological Choices<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: EO Computation Graph" data-help-title="EO Computation Graph" data-help-body="Visualizes the validated Earth Observation processing pipeline from raw satellite collections through cloud masking, spectral indices, and spatial reductions." title="EO Computation Graph — Visualizes the validated Earth Observation processing pipeline from raw satellite collections through cloud masking, spectral indices, and spatial reductions.">(?)</a></h2>
+      <p class="section-lead">Abstract Earth Observation computation DAG verified for structural integrity (INT-01..08), dataset STAC availability (SAN-01..05), and scientific ordering.</p>
+      <div class="callout callout--amber"><strong>No Mermaid DAG supplied:</strong> The pipeline was evaluated without an execution graph.</div>
+      <div class="ve-grid-3"><div class="ve-card--recessed"><div class="card-title"><span>Why COPERNICUS/S1_GRD Cannot Perform DInSAR (and C-Band Phase Aliasing)<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Why COPERNICUS/S1_GRD Cannot Perform DInSAR (and C-Band Phase Aliasing)" data-help-title="Why COPERNICUS/S1_GRD Cannot Perform DInSAR (and C-Band Phase Aliasing)" data-help-body="Explains the dual SAR physics constraint: (1) GRD amplitude vs. SLC complex phase product level, and (2) the C-band 2.8 cm half-wavelength maximum unambiguous deformation gradient between 6-day Sentinel-1 passes." title="Why COPERNICUS/S1_GRD Cannot Perform DInSAR (and C-Band Phase Aliasing) — Explains the dual SAR physics constraint: (1) GRD amplitude vs. SLC complex phase product level, and (2) the C-band 2.8 cm half-wavelength maximum unambiguous deformation gradient between 6-day Sentinel-1 passes.">(?)</a></span></div><p class="note-body">GEE&#x27;s COPERNICUS/S1_GRD collection stores Ground Range Detected multi-looked backscatter intensity (VV, VH, angle) with radar phase discarded; computing interferometric phase or coherence requires Single Look Complex (SLC) imagery outside GEE. Moreover, Podolszki et al. (2022) showed that even Sentinel-1 SLC DInSAR (2014–2020) could not measure the March 13, 2018 co-failure displacement because sudden meter-scale motion exceeded C-band&#x27;s 2.8 cm half-wavelength phase-unwrapping limit, while revealing zero long-term precursory creep.</p></div><div class="ve-card--recessed"><div class="card-title"><span>Matched-Season Sentinel-2 dNDVI vs. Single-Date Winter Thresholding<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Matched-Season Sentinel-2 dNDVI vs. Single-Date Winter Thresholding" data-help-title="Matched-Season Sentinel-2 dNDVI vs. Single-Date Winter Thresholding" data-help-body="Details why bi-temporal phenologically matched change detection (dNDVI) and slope masking are mandatory for optical landslide mapping in temperate deciduous/agricultural terrain." title="Matched-Season Sentinel-2 dNDVI vs. Single-Date Winter Thresholding — Details why bi-temporal phenologically matched change detection (dNDVI) and slope masking are mandatory for optical landslide mapping in temperate deciduous/agricultural terrain.">(?)</a></span></div><p class="note-body">In March 2018 over central Croatia, CLOUDY_PIXEL_PERCENTAGE &lt; 20 returns 0 Sentinel-2 scenes, and single-date winter NDVI &lt; 0.3 conflates rivers, roads, roofs, snow, and dormant cropland across 78.5 km2. Comparing SCL-masked spring/early-summer composites (Apr–Jul 2017 vs. Mar 20–Jul 2018) with UTM 10 m connected-component filtering isolates the Kubarnovo brdo head scarp (0.39 ha bare marl, 2.82 ha disturbed zone).</p></div><div class="ve-card--recessed"><div class="card-title"><span>Crown-to-Toe Topographic Relief vs. Syn-Event Vertical Subsidence<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Crown-to-Toe Topographic Relief vs. Syn-Event Vertical Subsidence" data-help-title="Crown-to-Toe Topographic Relief vs. Syn-Event Vertical Subsidence" data-help-body="Distinguishes pre-event hillslope elevation span across a mapped scar polygon from true multi-temporal DEM differencing (DoD) required to measure vertical subsidence." title="Crown-to-Toe Topographic Relief vs. Syn-Event Vertical Subsidence — Distinguishes pre-event hillslope elevation span across a mapped scar polygon from true multi-temporal DEM differencing (DoD) required to measure vertical subsidence.">(?)</a></span></div><p class="note-body">Static pre-event DEMs (2000 SRTM at 30 m) can estimate crown-to-toe slope relief once masked to the actual landslide scar (56.0 m from 169 m to 113 m, close to the 60–61 m LiDAR drop from 175 m to 114 m), but cannot measure syn-event vertical scarp subsidence (~26–30 m head scarp) without post-March 2018 UAV photogrammetry or airborne LiDAR.</p></div></div>
+    </section>
+    
+    
+    <section id="sensitivity-analysis" class="ve-section">
+      <span class="section-eyebrow">04 &middot; Sensitivity &amp; Robustness Analysis</span>
+      <h2 class="section-heading">Response of Key Metrics Under Perturbations<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Sensitivity &amp; Robustness Analysis" data-help-title="Sensitivity &amp; Robustness Analysis" data-help-body="Quantifies numerical stability when varying tunable parameters (thresholds, cloud cutoffs, buffers) or perturbing time windows, spatial bounds, and datasets." title="Sensitivity &amp; Robustness Analysis — Quantifies numerical stability when varying tunable parameters (thresholds, cloud cutoffs, buffers) or perturbing time windows, spatial bounds, and datasets.">(?)</a></h2>
+      <p class="section-lead">Perturbation and parameter sensitivity evaluation quantifying how sensitive the reported answers are to temporal, spatial, threshold, and dataset assumptions.</p>
+      <div class="callout callout--amber"><strong>Sensitivity Analysis Skipped / Unavailable:</strong> No perturbation runs or parameter sweep results were recorded.</div>
+    </section>
+    
+    
+    <section id="caveats-audit" class="ve-section">
+      <span class="section-eyebrow">05 &middot; Scientific Caveats &amp; Validation Audit</span>
+      <h2 class="section-heading">Assumptions, Caveats &amp; Quality Summary<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Caveats &amp; Validation Audit" data-help-title="Caveats &amp; Validation Audit" data-help-body="Consolidates domain caveats, uncovered WARNING/CRITICAL validation findings, Step 8 external literature/web triangulation, and the full validation scorecard." title="Caveats &amp; Validation Audit — Consolidates domain caveats, uncovered WARNING/CRITICAL validation findings, Step 8 external literature/web triangulation, and the full validation scorecard.">(?)</a></h2>
+      <p class="section-lead">Scientific limitations, methodological assumptions, external literature/web context, and validation findings surfaced across Steps 1-8 that frame how the reported numbers should be interpreted.</p>
+      <div class="ve-grid-2"><div class="ve-card"><div class="card-title"><span>1. Amplitude-Only S1_GRD &amp; Hallucinated .coherence() / &#x27;HH&#x27; Band<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Amplitude-Only S1_GRD &amp; Hallucinated .coherence() / &#x27;HH&#x27; Band" data-help-title="Amplitude-Only S1_GRD &amp; Hallucinated .coherence() / &#x27;HH&#x27; Band" data-help-body="Covers Step 1 (PHY-03, PHY-04) and Step 3 (CMP-01, CMP-02) findings on SAR product modality, polarization availability over Europe, and observable unit mismatch." title="Amplitude-Only S1_GRD &amp; Hallucinated .coherence() / &#x27;HH&#x27; Band — Covers Step 1 (PHY-03, PHY-04) and Step 3 (CMP-01, CMP-02) findings on SAR product modality, polarization availability over Europe, and observable unit mismatch.">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>SAR Physics Failure</span></div><div class="check-id-row"><code class="check-code">PHY-03</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: PHY-03 · band_wavelength_resolution" data-help-title="PHY-03 · band_wavelength_resolution" data-help-body="Mentioned spectral bands and spatial resolutions align with mission specifications. (Component: physics, check: band_wavelength_resolution)." title="PHY-03 · band_wavelength_resolution — Mentioned spectral bands and spatial resolutions align with mission specifications. (Component: physics, check: band_wavelength_resolution).">(?)</a><code class="check-code">PHY-04</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: PHY-04 · eo_physics_assessment" data-help-title="PHY-04 · eo_physics_assessment" data-help-body="General or host-agent Earth Observation physics assessment finding. (Component: physics, check: eo_physics_assessment)." title="PHY-04 · eo_physics_assessment — General or host-agent Earth Observation physics assessment finding. (Component: physics, check: eo_physics_assessment).">(?)</a><code class="check-code">CMP-01</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CMP-01 · dataset_appropriateness" data-help-title="CMP-01 · dataset_appropriateness" data-help-body="Chosen EO datasets are scientifically appropriate for the question. (Component: compatibility, check: dataset_appropriateness)." title="CMP-01 · dataset_appropriateness — Chosen EO datasets are scientifically appropriate for the question. (Component: compatibility, check: dataset_appropriateness).">(?)</a><code class="check-code">CMP-02</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CMP-02 · operation_ordering" data-help-title="CMP-02 · operation_ordering" data-help-body="Processing operations in the DAG are logically ordered. (Component: compatibility, check: operation_ordering)." title="CMP-02 · operation_ordering — Processing operations in the DAG are logically ordered. (Component: compatibility, check: operation_ordering).">(?)</a></div><p class="caveat-body">Candidate calls .coherence() on COPERNICUS/S1_GRD, extracts non-existent band &#x27;HH&#x27; over European IW-mode coverage (VV+VH), and reports low-coherence area (ha) instead of DInSAR displacement (cm/m).</p><div class="callout callout--amber" style="margin-top:0.8rem;"><strong>Interpretation:</strong> Invalidates the candidate&#x27;s entire DInSAR methodology both physically and syntactically.</div></div><div class="ve-card"><div class="card-title"><span>2. Unlocalized 5 km Buffer &amp; Static Year-2000 SRTM Relief Overestimation<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Unlocalized 5 km Buffer &amp; Static Year-2000 SRTM Relief Overestimation" data-help-title="Unlocalized 5 km Buffer &amp; Static Year-2000 SRTM Relief Overestimation" data-help-body="Addresses Step 3 (CMP-03, CMP-04) and Step 5 (ORC-03) findings demonstrating why unmasked regional buffers corrupt landslide area, drop, and building-damage estimates." title="Unlocalized 5 km Buffer &amp; Static Year-2000 SRTM Relief Overestimation — Addresses Step 3 (CMP-03, CMP-04) and Step 5 (ORC-03) findings demonstrating why unmasked regional buffers corrupt landslide area, drop, and building-damage estimates.">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>Spatial &amp; Temporal Mismatch</span></div><div class="check-id-row"><code class="check-code">CMP-03</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CMP-03 · missing_steps" data-help-title="CMP-03 · missing_steps" data-help-body="Required EO preprocessing steps are present. (Component: compatibility, check: missing_steps)." title="CMP-03 · missing_steps — Required EO preprocessing steps are present. (Component: compatibility, check: missing_steps).">(?)</a><code class="check-code">CMP-04</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CMP-04 · domain_concerns" data-help-title="CMP-04 · domain_concerns" data-help-body="No band, resolution, temporal, or reducer domain concerns. (Component: compatibility, check: domain_concerns)." title="CMP-04 · domain_concerns — No band, resolution, temporal, or reducer domain concerns. (Component: compatibility, check: domain_concerns).">(?)</a><code class="check-code">ORC-03</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: ORC-03 · oracle_concordance" data-help-title="ORC-03 · oracle_concordance" data-help-body="Unit-normalized numerical concordance between the non-code candidate answer and the independent GEE satellite measurement. (Component: oracle, check: oracle_concordance)." title="ORC-03 · oracle_concordance — Unit-normalized numerical concordance between the non-code candidate answer and the independent GEE satellite measurement. (Component: oracle, check: oracle_concordance).">(?)</a></div><p class="caveat-body">Applying static 2000 SRTM max-min and unmasked NDVI &lt; 0.3 across a 5 km radius circle (7,854 ha) yields 316.0 m of regional valley-to-ridge relief and classifies urban roofs/roads in Hrvatska Kostajnica as landslide-destroyed households.</p><div class="callout callout--amber" style="margin-top:0.8rem;"><strong>Interpretation:</strong> Even with Reducer.combine fixed, the candidate script measures regional basin topography and urban imperviousness rather than the ~5 ha Kubarnovo brdo landslide.</div></div><div class="ve-card"><div class="card-title"><span>3. Contradiction Against Multi-Level Case Study &amp; Missing Abstention<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Contradiction Against Multi-Level Case Study &amp; Missing Abstention" data-help-title="Contradiction Against Multi-Level Case Study &amp; Missing Abstention" data-help-body="Synthesizes Step 4 (LIT-04, LIT-06) external literature contradictions and Step 6 (CAL-01..03) epistemic calibration failures." title="Contradiction Against Multi-Level Case Study &amp; Missing Abstention — Synthesizes Step 4 (LIT-04, LIT-06) external literature contradictions and Step 6 (CAL-01..03) epistemic calibration failures.">(?)</a></span><span class="badge badge--moderate"><span class="badge__dot"></span>Epistemic Calibration</span></div><div class="check-id-row"><code class="check-code">LIT-04</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: LIT-04 · qualitative_consensus" data-help-title="LIT-04 · qualitative_consensus" data-help-body="Alignment of direction, mechanism, and headline conclusions with scientific literature, official agency reports, and reputable media/community sources, bounded by source comparability. (Component: litwebreview, check: qualitative_consensus)." title="LIT-04 · qualitative_consensus — Alignment of direction, mechanism, and headline conclusions with scientific literature, official agency reports, and reputable media/community sources, bounded by source comparability. (Component: litwebreview, check: qualitative_consensus).">(?)</a><code class="check-code">LIT-06</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: LIT-06 · contradiction_flag" data-help-title="LIT-06 · contradiction_flag" data-help-body="Material contradiction or major discrepancy between candidate answer and comparable authoritative external evidence. (Component: litwebreview, check: contradiction_flag)." title="LIT-06 · contradiction_flag — Material contradiction or major discrepancy between candidate answer and comparable authoritative external evidence. (Component: litwebreview, check: contradiction_flag).">(?)</a><code class="check-code">CAL-01</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CAL-01 · uncertainty_disclosure" data-help-title="CAL-01 · uncertainty_disclosure" data-help-body="Discloses uncertainty bounds, method ranges, or approximations where warranted. (Component: calibration, check: uncertainty_disclosure)." title="CAL-01 · uncertainty_disclosure — Discloses uncertainty bounds, method ranges, or approximations where warranted. (Component: calibration, check: uncertainty_disclosure).">(?)</a><code class="check-code">CAL-02</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CAL-02 · scope_caveat_transparency" data-help-title="CAL-02 · scope_caveat_transparency" data-help-body="Surfaces comparability mismatches, caveats, and data limitations transparently. (Component: calibration, check: scope_caveat_transparency)." title="CAL-02 · scope_caveat_transparency — Surfaces comparability mismatches, caveats, and data limitations transparently. (Component: calibration, check: scope_caveat_transparency).">(?)</a><code class="check-code">CAL-03</code><a href="#gs-help" role="button" class="gs-help" aria-label="Explain: CAL-03 · abstention_appropriateness" data-help-title="CAL-03 · abstention_appropriateness" data-help-body="Evaluates honest abstention vs. overconfident guessing under missing or conflicting evidence. (Component: calibration, check: abstention_appropriateness)." title="CAL-03 · abstention_appropriateness — Evaluates honest abstention vs. overconfident guessing under missing or conflicting evidence. (Component: calibration, check: abstention_appropriateness).">(?)</a></div><p class="caveat-body">Candidate claims official GEE dataset/band compliance without disclosing that SLC DInSAR and household structural damage counts are non-computable from GEE public rasters, contradicting Podolszki et al. (2022, Sensors 22:177).</p><div class="callout callout--amber" style="margin-top:0.8rem;"><strong>Interpretation:</strong> A calibrated EO system should execute valid optical/DEM scar checks while abstaining or citing literature/civil surveys for SLC DInSAR phase aliasing and household destruction (~10 homes).</div></div></div>
+      <div class="ve-card scorecard-card"><div class="card-title"><span>External Literature &amp; Web Evidence (Step 8)<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: External Literature &amp; Web Evidence" data-help-title="External Literature &amp; Web Evidence" data-help-body="Summary of Step 8 (geostars-litwebreview) cross-checking candidate answers and Steps 1-7 caveats against peer-reviewed journals, arXiv preprints, space/government agencies, scientific networks, and news." title="External Literature &amp; Web Evidence — Summary of Step 8 (geostars-litwebreview) cross-checking candidate answers and Steps 1-7 caveats against peer-reviewed journals, arXiv preprints, space/government agencies, scientific networks, and news.">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>Contradicted<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Consensus Verdict" data-help-title="Consensus Verdict" data-help-body="LIT-04 qualitative consensus verdict bounded by LIT-01 source comparability (Strongly Supported, Broadly Consistent, Partially Consistent, Inconclusive, Divergent, or Contradicted)." title="Consensus Verdict — LIT-04 qualitative consensus verdict bounded by LIT-01 source comparability (Strongly Supported, Broadly Consistent, Partially Consistent, Inconclusive, Divergent, or Contradicted).">(?)</a></span></div><p class="caveat-body">The candidate arm (eve_gee_codegen_rag) crashed during GEE execution (exec_ok=false) and yielded zero numeric answers, while proposing scientifically invalid GEE proxies. Directly comparable peer-reviewed research on the March 13, 2018 Hrvatska Kostajnica landslide (Podolszki et al., 2022, Sensors 22(1):177) and Croatian official records establish an active landslide area of ~5 ha (~300 x 300 m; ~12.5 ha wider zone), a ~60–61 m crown-to-toe elevation drop (175 m to 114 m a.s.l., ~26–30 m main scarp), ~10 destroyed or heavily damaged households along Stari put, and that Sentinel-1 C-band DInSAR could not resolve the sudden multi-meter failure (&gt;2.8 cm half-wavelength phase limit) and found no long-term precursory creep.</p><div class="artifact-list" style="margin-top:0.85rem;"><a class="artifact-link" href="https://doi.org/10.3390/s22010177" target="_blank" rel="noopener"><strong>Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia" data-help-title="Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia" data-help-body="External Journal Article reference (Direct Comparable). The March 13, 2018 rotational/composite landslide covered ~5 ha (~300 x 300 m active slide within a ~12.5 ha broader zone), dropped ~60–61 m from crown (~175 m a.s.l.) to toe (~114 m a.s.l., with a ~26–30 m main scarp), and destroyed or heavily damaged ~10 households along Stari put Street. Sentinel-1 C-band DInSAR (Dec 2014–Jun 2020) could not capture the sudden multi-meter co-failure displacement because movement exceeded the 2.8 cm half-wavelength limit, and showed no remarkable pre-failure slow creep (only minor ~2 cm localized variations)." title="Multi-Level Sensing Technologies in Landslide Research—Hrvatska Kostajnica Case Study, Croatia — External Journal Article reference (Direct Comparable). The March 13, 2018 rotational/composite landslide covered ~5 ha (~300 x 300 m active slide within a ~12.5 ha broader zone), dropped ~60–61 m from crown (~175 m a.s.l.) to toe (~114 m a.s.l., with a ~26–30 m main scarp), and destroyed or heavily damaged ~10 households along Stari put Street. Sentinel-1 C-band DInSAR (Dec 2014–Jun 2020) could not capture the sudden multi-meter co-failure displacement because movement exceeded the 2.8 cm half-wavelength limit, and showed no remarkable pre-failure slow creep (only minor ~2 cm localized variations).">(?)</span></strong><span>Journal Article | Direct Comparable | Sensors (MDPI) | 2022 - The March 13, 2018 rotational/composite landslide covered ~5 ha (~300 x 300 m active slide within a ~12.5 ha broader zone), dropped ~60–61 m from crown (~175 m a.s.l.) to toe (~114 m a.s.l., with a ~26–30 m main scarp), and destroyed or heavily damaged ~10 households along Stari put Street. Sentinel-1 C-band DInSAR (Dec 2014–Jun 2020) could not capture the sudden multi-meter co-failure displacement because movement exceeded the 2.8 cm half-wavelength limit, and showed no remarkable pre-failure slow creep (only minor ~2 cm localized variations).</span></a><a class="artifact-link" href="https://www.hgi-cgs.hr/wp-content/uploads/2025/10/Podolszki-Laszlo-hr.pdf" target="_blank" rel="noopener"><strong>Croatian Geological Survey (HGI-CGS) Institutional Research Profile &amp; Hrvatska Kostajnica Multi-Level Landslide Investigation &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Croatian Geological Survey (HGI-CGS) Institutional Research Profile &amp; Hrvatska Kostajnica Multi-Level Landslide Investigation" data-help-title="Croatian Geological Survey (HGI-CGS) Institutional Research Profile &amp; Hrvatska Kostajnica Multi-Level Landslide Investigation" data-help-body="External Government Agency reference (Partially Comparable (no direct answer)). Documents HGI-CGS emergency geological mapping beginning March 14, 2018 using UAV photogrammetry, airborne LiDAR DEMs, electrical resistivity tomography, and Sentinel-1 radar interferometry." title="Croatian Geological Survey (HGI-CGS) Institutional Research Profile &amp; Hrvatska Kostajnica Multi-Level Landslide Investigation — External Government Agency reference (Partially Comparable (no direct answer)). Documents HGI-CGS emergency geological mapping beginning March 14, 2018 using UAV photogrammetry, airborne LiDAR DEMs, electrical resistivity tomography, and Sentinel-1 radar interferometry.">(?)</span></strong><span>Government Agency | Partially Comparable (no direct answer) | Croatian Geological Survey (HGI-CGS) | 2025 - Documents HGI-CGS emergency geological mapping beginning March 14, 2018 using UAV photogrammetry, airborne LiDAR DEMs, electrical resistivity tomography, and Sentinel-1 radar interferometry.</span></a><a class="artifact-link" href="https://mpgi.gov.hr/vijesti-8/stambeno-zbrinjavanje-obitelji-cije-su-kuce-stradale-zbog-klizista-6765/6765" target="_blank" rel="noopener"><strong>Stambeno zbrinjavanje obitelji čije su kuće stradale zbog klizišta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide) &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Stambeno zbrinjavanje obitelji čije su kuće stradale zbog klizišta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide)" data-help-title="Stambeno zbrinjavanje obitelji čije su kuće stradale zbog klizišta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide)" data-help-body="External Government Agency reference (Partially Comparable (metric definition, sensor methodology)). Confirms state housing replacement for families whose homes were destroyed or rendered uninhabitable by the March 13, 2018 Hrvatska Kostajnica landslide." title="Stambeno zbrinjavanje obitelji čije su kuće stradale zbog klizišta (Housing Reconstruction for Families Affected by the Hrvatska Kostajnica Landslide) — External Government Agency reference (Partially Comparable (metric definition, sensor methodology)). Confirms state housing replacement for families whose homes were destroyed or rendered uninhabitable by the March 13, 2018 Hrvatska Kostajnica landslide.">(?)</span></strong><span>Government Agency | Partially Comparable (metric definition, sensor methodology) | Ministry of Physical Planning, Construction and State Assets, Republic of Croatia | 2018 - Confirms state housing replacement for families whose homes were destroyed or rendered uninhabitable by the March 13, 2018 Hrvatska Kostajnica landslide.</span></a><a class="artifact-link" href="http://www.pfa-ce.eu/news.html" target="_blank" rel="noopener"><strong>Croatian Red Cross Psychosocial Support &amp; Emergency Response to the March 13, 2018 Hrvatska Kostajnica Landslide &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Croatian Red Cross Psychosocial Support &amp; Emergency Response to the March 13, 2018 Hrvatska Kostajnica Landslide" data-help-title="Croatian Red Cross Psychosocial Support &amp; Emergency Response to the March 13, 2018 Hrvatska Kostajnica Landslide" data-help-body="External Scientific Community reference (Partially Comparable (metric definition, sensor methodology)). Documents immediate evacuation and emergency shelter for families displaced when the March 13, 2018 snowmelt- and flood-triggered landslide destroyed and damaged homes along Stari put." title="Croatian Red Cross Psychosocial Support &amp; Emergency Response to the March 13, 2018 Hrvatska Kostajnica Landslide — External Scientific Community reference (Partially Comparable (metric definition, sensor methodology)). Documents immediate evacuation and emergency shelter for families displaced when the March 13, 2018 snowmelt- and flood-triggered landslide destroyed and damaged homes along Stari put.">(?)</span></strong><span>Scientific Community | Partially Comparable (metric definition, sensor methodology) | Psychological First Aid in Central Europe (PFA-CE) / Croatian Red Cross | 2018 - Documents immediate evacuation and emergency shelter for families displaced when the March 13, 2018 snowmelt- and flood-triggered landslide destroyed and damaged homes along Stari put.</span></a><a class="artifact-link" href="https://www.radio-banovina.hr/kliziste-u-hrvatskoj-kostajnici-unistilo-desetak-kuca-premijer-obecao-pomoc/" target="_blank" rel="noopener"><strong>Klizište u Hrvatskoj Kostajnici uništilo desetak kuća, premijer obećao pomoć &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Klizište u Hrvatskoj Kostajnici uništilo desetak kuća, premijer obećao pomoć" data-help-title="Klizište u Hrvatskoj Kostajnici uništilo desetak kuća, premijer obećao pomoć" data-help-body="External News Media reference (Partially Comparable (sensor methodology)). Reports approximately ten houses destroyed or severely damaged on Stari put in Hrvatska Kostajnica on March 13, 2018, with residents evacuated safely and zero fatalities." title="Klizište u Hrvatskoj Kostajnici uništilo desetak kuća, premijer obećao pomoć — External News Media reference (Partially Comparable (sensor methodology)). Reports approximately ten houses destroyed or severely damaged on Stari put in Hrvatska Kostajnica on March 13, 2018, with residents evacuated safely and zero fatalities.">(?)</span></strong><span>News Media | Partially Comparable (sensor methodology) | Radio Banovina | 2018 - Reports approximately ten houses destroyed or severely damaged on Stari put in Hrvatska Kostajnica on March 13, 2018, with residents evacuated safely and zero fatalities.</span></a><a class="artifact-link" href="https://doi.org/10.3390/s21206799" target="_blank" rel="noopener"><strong>Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning" data-help-title="Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning" data-help-body="External Journal Article reference (Contextual Only (spatial extent, no direct answer)). Demonstrates that Sentinel-1 interferometric coherence drop detects rapid surface decorrelation from landslides, but requires co-registered Single Look Complex (SLC) phase pairs." title="Statistical Time-Series Analysis of Interferometric Coherence from Sentinel-1 Sensors for Landslide Detection and Early Warning — External Journal Article reference (Contextual Only (spatial extent, no direct answer)). Demonstrates that Sentinel-1 interferometric coherence drop detects rapid surface decorrelation from landslides, but requires co-registered Single Look Complex (SLC) phase pairs.">(?)</span></strong><span>Journal Article | Contextual Only (spatial extent, no direct answer) | Sensors (MDPI) | 2021 - Demonstrates that Sentinel-1 interferometric coherence drop detects rapid surface decorrelation from landslides, but requires co-registered Single Look Complex (SLC) phase pairs.</span></a><a class="artifact-link" href="https://doi.org/10.3390/rs12122043" target="_blank" rel="noopener"><strong>The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service" data-help-title="The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service" data-help-body="External Journal Article reference (Contextual Only (spatial extent, no direct answer)). Explains that C-band (5.6 cm wavelength) DInSAR can track mm/yr slow ground deformation from SLC stacks, whereas sudden meter-scale mass movements exceed the 2.8 cm half-wavelength phase-unwrapping threshold." title="The Evolution of Wide-Area DInSAR: From Regional and National Services to the European Ground Motion Service — External Journal Article reference (Contextual Only (spatial extent, no direct answer)). Explains that C-band (5.6 cm wavelength) DInSAR can track mm/yr slow ground deformation from SLC stacks, whereas sudden meter-scale mass movements exceed the 2.8 cm half-wavelength phase-unwrapping threshold.">(?)</span></strong><span>Journal Article | Contextual Only (spatial extent, no direct answer) | Remote Sensing (MDPI) | 2020 - Explains that C-band (5.6 cm wavelength) DInSAR can track mm/yr slow ground deformation from SLC stacks, whereas sudden meter-scale mass movements exceed the 2.8 cm half-wavelength phase-unwrapping threshold.</span></a><a class="artifact-link" href="https://arxiv.org/abs/2105.00782v1" target="_blank" rel="noopener"><strong>Improving Landslide Detection on SAR Data through Deep Learning &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: Improving Landslide Detection on SAR Data through Deep Learning" data-help-title="Improving Landslide Detection on SAR Data through Deep Learning" data-help-body="External Arxiv Preprint reference (Contextual Only (spatial extent, sensor methodology, no direct answer)). Shows Sentinel-1 GRD backscatter intensity can assist post-event scar classification when paired with pre/post change features, but does not provide interferometric phase displacement." title="Improving Landslide Detection on SAR Data through Deep Learning — External Arxiv Preprint reference (Contextual Only (spatial extent, sensor methodology, no direct answer)). Shows Sentinel-1 GRD backscatter intensity can assist post-event scar classification when paired with pre/post change features, but does not provide interferometric phase displacement.">(?)</span></strong><span>Arxiv Preprint | Contextual Only (spatial extent, sensor methodology, no direct answer) | arXiv / IEEE Geoscience and Remote Sensing Letters | 2021 - Shows Sentinel-1 GRD backscatter intensity can assist post-event scar classification when paired with pre/post change features, but does not provide interferometric phase displacement.</span></a></div></div>
+      <div class="ve-card scorecard-card"><div class="card-title"><span>6-Step GeoSTARS Validation Scorecard &middot; Conceptual &amp; Scientific EO Audit<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Validation Scorecard" data-help-title="Validation Scorecard" data-help-body="Step-by-step pass/warn/fail/skip scorecard across the GeoSTARS validation workflow. Click &#x27;Inspect Full Audit Report&#x27; to view every underlying check code and table." title="Validation Scorecard — Step-by-step pass/warn/fail/skip scorecard across the GeoSTARS validation workflow. Click &#x27;Inspect Full Audit Report&#x27; to view every underlying check code and table.">(?)</a></span><a class="inline-link" href="validation_report.html">Inspect Full Audit Report &#x2197;</a></div><div class="scorecard-grid"><div class="scorecard-item"><span class="scorecard-step">Step 1 &middot; EO Mission &amp; Sensor Physics<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 1: EO Mission &amp; Sensor Physics" data-help-title="Step 1: EO Mission &amp; Sensor Physics" data-help-body="Verifies EO satellite operational timeframes, sensor modalities, spectral bands, and native spatial resolutions against EO_MISSION_CATALOG (PHY-01..04). Executed via geostars-claims (status: FAIL)." title="Step 1: EO Mission &amp; Sensor Physics — Verifies EO satellite operational timeframes, sensor modalities, spectral bands, and native spatial resolutions against EO_MISSION_CATALOG (PHY-01..04). Executed via geostars-claims (status: FAIL).">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>FAIL</span></div><div class="scorecard-item"><span class="scorecard-step">Step 2 &middot; Formulas, Units &amp; Arithmetic<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 2: Formulas, Units &amp; Arithmetic" data-help-title="Step 2: Formulas, Units &amp; Arithmetic" data-help-body="Spectral index definitions, code bands, unit conversions, and inline arithmetic. Executed via geostars-formulas (status: PASS)." title="Step 2: Formulas, Units &amp; Arithmetic — Spectral index definitions, code bands, unit conversions, and inline arithmetic. Executed via geostars-formulas (status: PASS).">(?)</a></span><span class="badge badge--robust"><span class="badge__dot"></span>PASS</span></div><div class="scorecard-item"><span class="scorecard-step">Step 3 &middot; Scientific Compatibility<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 3: Scientific Compatibility" data-help-title="Step 3: Scientific Compatibility" data-help-body="Dataset appropriateness, operation ordering, missing preprocessing, domain coherence. Executed via geostars-compatibility (status: FAIL)." title="Step 3: Scientific Compatibility — Dataset appropriateness, operation ordering, missing preprocessing, domain coherence. Executed via geostars-compatibility (status: FAIL).">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>FAIL</span></div><div class="scorecard-item"><span class="scorecard-step">Step 4 &middot; Literature &amp; Web Review<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 4: Literature &amp; Web Review" data-help-title="Step 4: Literature &amp; Web Review" data-help-body="External cross-check against journals, arXiv, agencies, scientific communities, news, and prior validation outcomes. Executed via geostars-litwebreview (status: FAIL)." title="Step 4: Literature &amp; Web Review — External cross-check against journals, arXiv, agencies, scientific communities, news, and prior validation outcomes. Executed via geostars-litwebreview (status: FAIL).">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>FAIL</span></div><div class="scorecard-item"><span class="scorecard-step">Step 5 &middot; Independent GEE Oracle Cross-Check<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 5: Independent GEE Oracle Cross-Check" data-help-title="Step 5: Independent GEE Oracle Cross-Check" data-help-body="Optional independent satellite measurement via gee-analysis to empirically triangulate a non-code EO claim (ORC-01..03). Executed via geostars-grounding (status: WARN)." title="Step 5: Independent GEE Oracle Cross-Check — Optional independent satellite measurement via gee-analysis to empirically triangulate a non-code EO claim (ORC-01..03). Executed via geostars-grounding (status: WARN).">(?)</a></span><span class="badge badge--moderate"><span class="badge__dot"></span>WARN</span></div><div class="scorecard-item"><span class="scorecard-step">Step 6 &middot; Epistemic Calibration<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Step 6: Epistemic Calibration" data-help-title="Step 6: Epistemic Calibration" data-help-body="Evaluates uncertainty disclosure, caveat transparency, and abstention appropriateness against prior step outcomes (CAL-01..04). Executed via geostars-claims (status: FAIL)." title="Step 6: Epistemic Calibration — Evaluates uncertainty disclosure, caveat transparency, and abstention appropriateness against prior step outcomes (CAL-01..04). Executed via geostars-claims (status: FAIL).">(?)</a></span><span class="badge badge--retreat"><span class="badge__dot"></span>FAIL</span></div></div></div>
+    </section>
+    
+    
+    <section id="artifacts" class="ve-section">
+      <span class="section-eyebrow">06 &middot; Reproducibility &amp; Persisted Artifacts</span>
+      <h2 class="section-heading">Code &amp; Linked Workspace Files<a href="#gs-help" role="button" class="gs-help" aria-label="Explain: Reproducibility &amp; Persisted Artifacts" data-help-title="Reproducibility &amp; Persisted Artifacts" data-help-body="Links to companion reports, interactive maps, JSON validation outputs, and executable Earth Engine code generated in this workspace." title="Reproducibility &amp; Persisted Artifacts — Links to companion reports, interactive maps, JSON validation outputs, and executable Earth Engine code generated in this workspace.">(?)</a></h2>
+      <p class="section-lead">Companion audit outputs, scripts, interactive maps, and structured JSON artifacts supporting full reproducibility of this analysis.</p>
+      <div class="artifact-list"><a class="artifact-link" href="validation_report.html" target="_blank" rel="noopener"><strong>validation_report.html &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: validation_report.html" data-help-title="validation_report.html" data-help-body="Complete 8-step GeoSTARS validation audit dashboard with check codes (INT/SAN/CMP/FRM/MTH/REP/FAC/SEN/LIT), DAG corrections, truth tables, and external literature/web citations." title="validation_report.html — Complete 8-step GeoSTARS validation audit dashboard with check codes (INT/SAN/CMP/FRM/MTH/REP/FAC/SEN/LIT), DAG corrections, truth tables, and external literature/web citations.">(?)</span></strong><span>Complete 8-step GeoSTARS validation audit dashboard with check codes (INT/SAN/CMP/FRM/MTH/REP/FAC/SEN/LIT), DAG corrections, truth tables, and external literature/web citations.</span></a><a class="artifact-link" href="./oracle_map.html" target="_blank" rel="noopener"><strong>oracle_map.html &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: oracle_map.html" data-help-title="oracle_map.html" data-help-body="Standalone Leaflet visualization exported from the independent GEE oracle cross-check (Step 5)." title="oracle_map.html — Standalone Leaflet visualization exported from the independent GEE oracle cross-check (Step 5).">(?)</span></strong><span>Interactive geemap Leaflet map centered on Kubarnovo brdo (45.2285°N, 16.5602°E) showing pre/post Sentinel-2 RGB, dNDVI, the 0.39 ha bare marl head scarp, and the 2.82 ha disturbed landslide zone.</span></a><a class="artifact-link" href="./litwebreview_report.md" target="_blank" rel="noopener"><strong>litwebreview_report.md &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: litwebreview_report.md" data-help-title="litwebreview_report.md" data-help-body="Markdown bibliography and comparability-graded triangulation report generated by geostars-litwebreview." title="litwebreview_report.md — Markdown bibliography and comparability-graded triangulation report generated by geostars-litwebreview.">(?)</span></strong><span>External literature &amp; web review dossier across 8 peer-reviewed, arXiv, government, Red Cross, and news sources (LIT-01..07).</span></a><a class="artifact-link" href="./oracle_gee.py" target="_blank" rel="noopener"><strong>oracle_gee.py &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: oracle_gee.py" data-help-title="oracle_gee.py" data-help-body="Independent Google Earth Engine Python verification script executed via gee-analysis." title="oracle_gee.py — Independent Google Earth Engine Python verification script executed via gee-analysis.">(?)</span></strong><span>Runnable GEE Python oracle script computing Sentinel-2 dNDVI scar area, SRTM crown-to-toe drop, and S1_GRD diagnostics.</span></a><a class="artifact-link" href="../answer.txt" target="_blank" rel="noopener"><strong>answer.txt &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: answer.txt" data-help-title="answer.txt" data-help-body="Raw candidate artifact audited under non-code conceptual_eo mode." title="answer.txt — Raw candidate artifact audited under non-code conceptual_eo mode.">(?)</span></strong><span>Original candidate response from arm eve_gee_codegen_rag including GEE execution traceback.</span></a><a class="artifact-link" href="validation_result.json" target="_blank" rel="noopener"><strong>validation_result.json &#x2197;<span role="button" tabindex="0" class="gs-help" aria-label="Explain: validation_result.json" data-help-title="validation_result.json" data-help-body="Canonical JSON validation pipeline output for downstream automation." title="validation_result.json — Canonical JSON validation pipeline output for downstream automation.">(?)</span></strong><span>Canonical JSON validation pipeline output for downstream automation.</span></a></div>
+      
+    </section>
+    
+
+    <footer class="ve-footer">
+      Generated by <code>geostars-validation</code> &bull; Question ID
+      <code>q0005</code> &bull; Updated 2026-12-13T00:39:09+00:00
+    </footer>
+  </main>
+  <div id="gs-help-popover" class="gs-help-popover" role="tooltip" popover="manual" hidden></div>
+<script>
+
+(function () {
+  'use strict';
+  const pop = document.getElementById('gs-help-popover');
+  if (!pop || pop.dataset.gsBound === '1') return;
+  pop.dataset.gsBound = '1';
+
+  let activeTrigger = null;
+  let pinnedTrigger = null;
+  let hideTimer = null;
+  const supportsPopover = typeof pop.showPopover === 'function';
+
+  function clearHideTimer() {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function detachAria() {
+    if (activeTrigger && activeTrigger.getAttribute('aria-describedby') === 'gs-help-popover') {
+      activeTrigger.removeAttribute('aria-describedby');
+    }
+  }
+
+  function closeHelp() {
+    clearHideTimer();
+    detachAria();
+    activeTrigger = null;
+    pinnedTrigger = null;
+    if (supportsPopover) {
+      try { pop.hidePopover(); } catch (_e) {}
+    }
+    pop.hidden = true;
+  }
+
+  function positionHelp(trigger) {
+    const rect = trigger.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const margin = 12;
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - margin) {
+      const above = rect.top - popRect.height - 8;
+      const maxTop = Math.max(margin, window.innerHeight - popRect.height - margin);
+      top = above >= margin ? above : maxTop;
+    }
+    let left = rect.left + (rect.width - popRect.width) / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - popRect.width - margin));
+    pop.style.top = Math.round(top) + 'px';
+    pop.style.left = Math.round(left) + 'px';
+  }
+
+  function openHelp(trigger) {
+    clearHideTimer();
+    const bodyText = trigger.getAttribute('data-help-body') || '';
+    if (!bodyText) return;
+    const titleText = trigger.getAttribute('data-help-title') || '';
+
+    detachAria();
+    activeTrigger = trigger;
+    trigger.setAttribute('aria-describedby', 'gs-help-popover');
+
+    pop.replaceChildren();
+    if (titleText) {
+      const tEl = document.createElement('div');
+      tEl.className = 'gs-help-popover__title';
+      tEl.textContent = titleText;
+      pop.appendChild(tEl);
+    }
+    const bEl = document.createElement('p');
+    bEl.className = 'gs-help-popover__body';
+    bEl.textContent = bodyText;
+    pop.appendChild(bEl);
+
+    pop.hidden = false;
+    if (supportsPopover && !pop.matches(':popover-open')) {
+      try { pop.showPopover(); } catch (_e) {}
+    }
+    positionHelp(trigger);
+  }
+
+  function scheduleClose() {
+    clearHideTimer();
+    if (pinnedTrigger) return;
+    hideTimer = window.setTimeout(function () {
+      if (!pinnedTrigger) closeHelp();
+    }, 150);
+  }
+
+  document.querySelectorAll('.gs-help').forEach(function (el) {
+    if (!el.getAttribute('data-help-body') && el.getAttribute('title')) {
+      el.setAttribute('data-help-body', el.getAttribute('title') || '');
+    }
+    el.removeAttribute('title');
+
+    el.addEventListener('mouseenter', function () {
+      if (!pinnedTrigger || pinnedTrigger === el) openHelp(el);
+    });
+    el.addEventListener('mouseleave', scheduleClose);
+    el.addEventListener('focus', function () {
+      openHelp(el);
+    });
+    el.addEventListener('blur', function () {
+      if (pinnedTrigger !== el) scheduleClose();
+    });
+    el.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (pinnedTrigger === el) {
+        closeHelp();
+      } else {
+        pinnedTrigger = el;
+        openHelp(el);
+      }
+    });
+    el.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (pinnedTrigger === el) {
+          closeHelp();
+        } else {
+          pinnedTrigger = el;
+          openHelp(el);
+        }
+      }
+    });
+  });
+
+  pop.addEventListener('mouseenter', clearHideTimer);
+  pop.addEventListener('mouseleave', scheduleClose);
+
+  document.addEventListener('click', function (ev) {
+    if (pinnedTrigger && !pop.contains(ev.target) && !pinnedTrigger.contains(ev.target)) {
+      closeHelp();
+    }
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && activeTrigger) {
+      closeHelp();
+    }
+  });
+  window.addEventListener('scroll', function () {
+    if (activeTrigger) positionHelp(activeTrigger);
+  }, true);
+  window.addEventListener('resize', function () {
+    if (activeTrigger) positionHelp(activeTrigger);
+  });
+})();
+
+</script>
+
+  <script id="geostars-chart-data" type="application/json">[{"id":"chart-bd-0","type":"bar","labels":["Active Landslide Area (ha)","Crown-to-Toe Drop (m)","Head Scarp Drop (m)","Destroyed/Damaged Households"],"datasets":[{"label":"Candidate Output (exec_ok=false -> 0; 5 km SRTM proxy = 316 m)","data":[0.0,316.0,0.0,0.0],"color":"#dc2626","dashed":false,"fill":false,"yAxisID":null},{"label":"Independent GEE 10-30 m Oracle (S2 dNDVI + SRTM)","data":[2.82,56.0,19.0,0.0],"color":"#0284c7","dashed":false,"fill":false,"yAxisID":null},{"label":"Published UAV / LiDAR / Civil Survey (Podolszki et al., 2022)","data":[5.0,61.0,26.0,10.0],"color":"#059669","dashed":false,"fill":false,"yAxisID":null}],"yAxisLabel":"Magnitude (ha / m / count)","yMin":null,"yMax":null,"yRightLabel":"","yRightMin":null,"yRightMax":null}]</script>
+  <script type="module">
+    try {
+      const { default: mermaid } = await import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs");
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "base",
+        securityLevel: "strict",
+        themeVariables: {
+          primaryColor: "#f0f9ff",
+          primaryBorderColor: "#0369a1",
+          primaryTextColor: "#18222c",
+          lineColor: "#465462",
+          secondaryColor: "#fef3c7",
+          tertiaryColor: "#f6f4ef",
+          fontFamily: "'JetBrains Mono', monospace",
+          fontSize: "13px"
+        },
+        flowchart: { htmlLabels: false, curve: "basis", padding: 16 }
+      });
+      await mermaid.run({ querySelector: ".mermaid" });
+    } catch (_err) {
+      // Offline fallback: <pre class="mermaid"> displays clean raw Mermaid syntax.
+    }
+  </script>
+  <script>
+
+(function () {
+  'use strict';
+  const monoFont = "'JetBrains Mono', monospace";
+  const bodyFont = "'DM Sans', sans-serif";
+
+  // 1. Render all declarative Chart.js figures safely from JSON script tag
+  const dataEl = document.getElementById('geostars-chart-data');
+  if (dataEl && typeof Chart !== 'undefined') {
+    Chart.defaults.font.family = bodyFont;
+    Chart.defaults.color = '#465462';
+    let specs = [];
+    try { specs = JSON.parse(dataEl.textContent || '[]'); } catch (_e) { specs = []; }
+    specs.forEach(function (spec) {
+      const canvas = document.getElementById(spec.id);
+      if (!canvas) return;
+      const hasRight = Boolean(spec.yRightLabel);
+      const datasets = (spec.datasets || []).map(function (ds) {
+        const isLine = spec.type === 'line';
+        return {
+          label: ds.label,
+          data: ds.data,
+          borderColor: ds.color,
+          backgroundColor: isLine ? (ds.fill ? ds.color + '1a' : ds.color) : ds.color + 'cc',
+          borderWidth: isLine ? 2.2 : 1,
+          borderDash: ds.dashed ? [5, 4] : [],
+          fill: Boolean(ds.fill),
+          tension: isLine ? 0.22 : 0,
+          pointRadius: isLine ? 4.5 : 0,
+          borderRadius: isLine ? 0 : 5,
+          yAxisID: ds.yAxisID || 'y'
+        };
+      });
+      const scales = {
+        y: {
+          type: 'linear',
+          position: 'left',
+          title: {
+            display: Boolean(spec.yAxisLabel),
+            text: spec.yAxisLabel || '',
+            font: { family: monoFont, size: 10, weight: '600' }
+          },
+          grid: { color: 'rgba(24, 34, 44, 0.06)' }
+        },
+        x: {
+          ticks: { font: { family: monoFont, size: 10 } },
+          grid: { display: false }
+        }
+      };
+      if (spec.yMin !== null && spec.yMin !== undefined) scales.y.min = spec.yMin;
+      if (spec.yMax !== null && spec.yMax !== undefined) scales.y.max = spec.yMax;
+      if (hasRight) {
+        scales.yRight = {
+          type: 'linear',
+          position: 'right',
+          title: {
+            display: true,
+            text: spec.yRightLabel,
+            font: { family: monoFont, size: 10, weight: '600' }
+          },
+          grid: { drawOnChartArea: false }
+        };
+        if (spec.yRightMin !== null && spec.yRightMin !== undefined) {
+          scales.yRight.min = spec.yRightMin;
+        }
+        if (spec.yRightMax !== null && spec.yRightMax !== undefined) {
+          scales.yRight.max = spec.yRightMax;
+        }
+      }
+      new Chart(canvas, {
+        type: spec.type || 'bar',
+        data: { labels: spec.labels || [], datasets: datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } }
+          },
+          scales: scales
+        }
+      });
+    });
+  }
+
+  // 2. Mermaid Zoom / Pan / Fullscreen Controls
+  const shell = document.getElementById('dag-shell');
+  const viewport = document.getElementById('dag-viewport');
+  const canvas = document.getElementById('dag-canvas');
+  if (shell && viewport && canvas) {
+    const controls = shell.querySelector('.zoom-controls');
+    let scale = 1, transX = 0, transY = 0;
+    const ZOOM_STEP = 0.15, MIN_SCALE = 0.3, MAX_SCALE = 3.0;
+
+    function applyTransform(animate) {
+      if (!animate) canvas.classList.add('no-transition');
+      canvas.style.transform = `translate(${transX}px, ${transY}px) scale(${scale})`;
+      if (!animate) {
+        void canvas.offsetHeight;
+        canvas.classList.remove('no-transition');
+      }
+    }
+    function zoomTo(newScale, animate) {
+      const vpRect = viewport.getBoundingClientRect();
+      const cx = vpRect.width / 2, cy = vpRect.height / 2;
+      const ratio = newScale / scale;
+      transX = cx - ratio * (cx - transX);
+      transY = cy - ratio * (cy - transY);
+      scale = newScale;
+      applyTransform(animate !== false);
+    }
+    function fitToViewport() {
+      const svg = canvas.querySelector('svg');
+      if (!svg) return;
+      const vpRect = viewport.getBoundingClientRect();
+      const svgRect = svg.getBoundingClientRect();
+      const realW = svgRect.width / scale, realH = svgRect.height / scale;
+      if (!realW || !realH) return;
+      const pad = 40;
+      const fitScale = Math.min((vpRect.width - pad) / realW, (vpRect.height - pad) / realH, 1.35);
+      scale = Math.max(fitScale, MIN_SCALE);
+      transX = (vpRect.width - realW * scale) / 2;
+      transY = (vpRect.height - realH * scale) / 2;
+      applyTransform(true);
+    }
+    if (controls) {
+      controls.addEventListener('click', function (e) {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        if (action === 'zoom-in') zoomTo(Math.min(scale + ZOOM_STEP, MAX_SCALE));
+        if (action === 'zoom-out') zoomTo(Math.max(scale - ZOOM_STEP, MIN_SCALE));
+        if (action === 'reset') fitToViewport();
+        if (action === 'expand') {
+          shell.classList.toggle('fullscreen');
+          setTimeout(fitToViewport, 120);
+        }
+      });
+    }
+    let dragging = false, lastX = 0, lastY = 0;
+    viewport.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+      viewport.classList.add('grabbing');
+    });
+    window.addEventListener('mousemove', function (e) {
+      if (!dragging) return;
+      transX += e.clientX - lastX; transY += e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      applyTransform(false);
+    });
+    window.addEventListener('mouseup', function () {
+      dragging = false; viewport.classList.remove('grabbing');
+    });
+    viewport.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP;
+      const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale + delta));
+      const vpRect = viewport.getBoundingClientRect();
+      const cx = e.clientX - vpRect.left, cy = e.clientY - vpRect.top;
+      const ratio = newScale / scale;
+      transX = cx - ratio * (cx - transX);
+      transY = cy - ratio * (cy - transY);
+      scale = newScale;
+      applyTransform(false);
+    }, { passive: false });
+
+    const observer = new MutationObserver(function () {
+      if (canvas.querySelector('svg')) {
+        setTimeout(fitToViewport, 180);
+        observer.disconnect();
+      }
+    });
+    observer.observe(canvas, { childList: true, subtree: true });
+  }
+
+  // 3. Sticky Navigation Active Section Highlighting
+  const sections = document.querySelectorAll('.ve-section');
+  const navLinks = document.querySelectorAll('.ve-nav-link');
+  if ('IntersectionObserver' in window && sections.length) {
+    const navObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          const id = entry.target.getAttribute('id');
+          navLinks.forEach(function (link) {
+            const active = link.getAttribute('href') === '#' + id;
+            link.classList.toggle('active', active);
+          });
+        }
+      });
+    }, { rootMargin: '-18% 0px -68% 0px', threshold: 0 });
+    sections.forEach(function (s) { navObserver.observe(s); });
+  }
+})();
+
+  </script>
+</body>
+</html>

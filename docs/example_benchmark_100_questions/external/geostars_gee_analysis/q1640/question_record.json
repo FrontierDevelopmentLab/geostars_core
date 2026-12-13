@@ -1,0 +1,156 @@
+{
+  "question_id": "q1640",
+  "question": "During the 2019\u20132020 winter in Finland, what was the regional temperature anomaly range for November\u2013March, and how did the maximum snow depths in Helsinki (South) and Sodankyl\u00e4 (North) compare to historical records?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    baseline_start_year: int = 1981,\n    baseline_end_year: int = 2010,\n    station_buffer_m: float = 10000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute 2019-2020 Nov-Mar Finland temperature anomaly range and Helsinki/Sodankyla snow depth records.\"\"\"\n    # 1. Load Finland national boundary\n    gaul = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    finland_fc = gaul.filter(ee.Filter.eq(\"ADM0_NAME\", \"Finland\"))\n    if finland_fc.size().getInfo() == 0:\n        raise ValueError(\"Finland boundary not found in FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    finland_geom = finland_fc.geometry()\n\n    # 2. Load ERA5-Land Monthly Aggregated dataset\n    era5_monthly = ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n    nov_mar_filter = ee.Filter.Or(\n        ee.Filter.calendarRange(11, 12, \"month\"),\n        ee.Filter.calendarRange(1, 3, \"month\"),\n    )\n\n    # 30-winter WMO baseline: Nov of baseline_start_year through Mar of (baseline_end_year + 1)\n    base_start = f\"{baseline_start_year}-11-01\"\n    base_end = f\"{baseline_end_year + 1}-04-01\"\n    baseline_temp_col = (\n        era5_monthly.filterDate(base_start, base_end)\n        .filter(nov_mar_filter)\n        .select(\"temperature_2m\")\n    )\n    target_temp_col = (\n        era5_monthly.filterDate(\"2019-11-01\", \"2020-04-01\")\n        .filter(nov_mar_filter)\n        .select(\"temperature_2m\")\n    )\n\n    if baseline_temp_col.size().getInfo() == 0 or target_temp_col.size().getInfo() == 0:\n        raise ValueError(\"Empty ERA5-Land monthly temperature collection for baseline or 2019-2020 winter.\")\n\n    # Convert Kelvin difference directly to Celsius anomaly (1 K difference == 1 degC difference)\n    baseline_temp_c = baseline_temp_col.mean().subtract(273.15)\n    target_temp_c = target_temp_col.mean().subtract(273.15)\n    temp_anom_c = target_temp_c.subtract(baseline_temp_c).rename(\"temp_anom_c\").clip(finland_geom)\n\n    anom_reducer = (\n        ee.Reducer.minMax()\n        .combine(ee.Reducer.mean(), sharedInputs=True)\n        .combine(ee.Reducer.percentile([5, 95]), sharedInputs=True)\n    )\n    anom_stats = temp_anom_c.reduceRegion(\n        reducer=anom_reducer,\n        geometry=finland_geom,\n        scale=9000,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    anom_min = anom_stats.get(\"temp_anom_c_min\")\n    anom_max = anom_stats.get(\"temp_anom_c_max\")\n    anom_mean = anom_stats.get(\"temp_anom_c_mean\")\n    anom_p5 = anom_stats.get(\"temp_anom_c_p5\")\n    anom_p95 = anom_stats.get(\"temp_anom_c_p95\")\n    if anom_min is None or anom_max is None or anom_mean is None:\n        raise ValueError(\"Failed to compute Finland temperature anomaly statistics.\")\n    anom_span = anom_max - anom_min\n\n    # 3. Define Helsinki (South) and Sodankyla (North) land buffers (meters -> cm via * 100.0)\n    helsinki_geom = ee.Geometry.Point([24.95, 60.22]).buffer(station_buffer_m)\n    sodankyla_geom = ee.Geometry.Point([26.633, 67.367]).buffer(station_buffer_m)\n    sites_fc = ee.FeatureCollection(\n        [\n            ee.Feature(helsinki_geom, {\"site\": \"helsinki\"}),\n            ee.Feature(sodankyla_geom, {\"site\": \"sodankyla\"}),\n        ]\n    )\n\n    # 4. Daily snow depth in 2019-2020 (both Nov-Mar and full Oct-May snow season)\n    era5_daily = ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\").select(\"snow_depth_max\")\n    daily_2019_2020_nov_mar = era5_daily.filterDate(\"2019-11-01\", \"2020-04-01\")\n    daily_2019_2020_oct_may = era5_daily.filterDate(\"2019-10-01\", \"2020-06-01\")\n    if daily_2019_2020_oct_may.size().getInfo() == 0:\n        raise ValueError(\"Empty ERA5-Land daily snow_depth_max collection for 2019-2020.\")\n\n    max_sd_nov_mar_cm = daily_2019_2020_nov_mar.max().multiply(100.0).rename(\"sd_cm\")\n    max_sd_oct_may_cm = daily_2019_2020_oct_may.max().multiply(100.0).rename(\"sd_cm\")\n\n    nov_mar_fc = max_sd_nov_mar_cm.reduceRegions(\n        collection=sites_fc, reducer=ee.Reducer.mean(), scale=9000\n    ).getInfo()[\"features\"]\n    oct_may_fc = max_sd_oct_may_cm.reduceRegions(\n        collection=sites_fc, reducer=ee.Reducer.mean(), scale=9000\n    ).getInfo()[\"features\"]\n\n    sd_nov_mar_2020 = {f[\"properties\"][\"site\"]: f[\"properties\"].get(\"mean\") for f in nov_mar_fc}\n    sd_oct_may_2020 = {f[\"properties\"][\"site\"]: f[\"properties\"].get(\"mean\") for f in oct_may_fc}\n    if any(v is None for v in sd_nov_mar_2020.values()) or any(v is None for v in sd_oct_may_2020.values()):\n        raise ValueError(\"Missing 2019-2020 snow depth values at Helsinki or Sodankyla.\")\n\n    # 5. Historical seasonal (Oct-May) maximum snow depth time series 1950/51 - 2018/19 (69 prior winters)\n    monthly_sd = era5_monthly.select(\"snow_depth_max\")\n    years = ee.List.sequence(1950, 2018)\n\n    def calc_winter_max(yr):\n        yr_num = ee.Number(yr)\n        start = ee.Date.fromYMD(yr_num, 10, 1)\n        end = start.advance(8, \"month\")\n        seasonal_img = monthly_sd.filterDate(start, end).max().multiply(100.0).rename(\"sd_cm\")\n        reduced = seasonal_img.reduceRegions(\n            collection=sites_fc, reducer=ee.Reducer.mean(), scale=9000\n        )\n        hel_val = ee.Feature(reduced.filter(ee.Filter.eq(\"site\", \"helsinki\")).first()).get(\"mean\")\n        sod_val = ee.Feature(reduced.filter(ee.Filter.eq(\"site\", \"sodankyla\")).first()).get(\"mean\")\n        return ee.Feature(None, {\"start_year\": yr_num, \"helsinki_cm\": hel_val, \"sodankyla_cm\": sod_val})\n\n    hist_features = ee.FeatureCollection(years.map(calc_winter_max)).getInfo()[\"features\"]\n    hel_hist = [\n        (int(f[\"properties\"][\"start_year\"]), float(f[\"properties\"][\"helsinki_cm\"]))\n        for f in hist_features\n        if f[\"properties\"].get(\"helsinki_cm\") is not None\n    ]\n    sod_hist = [\n        (int(f[\"properties\"][\"start_year\"]), float(f[\"properties\"][\"sodankyla_cm\"]))\n        for f in hist_features\n        if f[\"properties\"].get(\"sodankyla_cm\") is not None\n    ]\n    if not hel_hist or not sod_hist:\n        raise ValueError(\"Failed to extract historical seasonal snow depth series.\")\n\n    hel_vals = [v for _, v in hel_hist]\n    sod_vals = [v for _, v in sod_hist]\n    hel_norm_81_10 = [v for y, v in hel_hist if baseline_start_year <= y <= baseline_end_year]\n    sod_norm_81_10 = [v for y, v in sod_hist if baseline_start_year <= y <= baseline_end_year]\n\n    hel_hist_mean_81_10 = sum(hel_norm_81_10) / len(hel_norm_81_10)\n    sod_hist_mean_81_10 = sum(sod_norm_81_10) / len(sod_norm_81_10)\n    hel_hist_min = min(hel_vals)\n    hel_hist_max = max(hel_vals)\n    sod_hist_min = min(sod_vals)\n    sod_hist_max = max(sod_vals)\n\n    hel_2020 = float(sd_oct_may_2020[\"helsinki\"])\n    sod_2020 = float(sd_oct_may_2020[\"sodankyla\"])\n    hel_2020_nov_mar = float(sd_nov_mar_2020[\"helsinki\"])\n    sod_2020_nov_mar = float(sd_nov_mar_2020[\"sodankyla\"])\n\n    # Rank among all 70 winters (1950/51 - 2019/20):\n    # For Helsinki: rank from lowest (1 = least snowy winter on record)\n    hel_all_sorted_asc = sorted(hel_vals + [hel_2020])\n    hel_lowest_rank = hel_all_sorted_asc.index(hel_2020) + 1\n    # For Sodankyla: rank from highest (1 = snowiest winter on record)\n    sod_all_sorted_desc = sorted(sod_vals + [sod_2020], reverse=True)\n    sod_highest_rank = sod_all_sorted_desc.index(sod_2020) + 1\n\n    hel_anom_pct = ((hel_2020 - hel_hist_mean_81_10) / hel_hist_mean_81_10) * 100.0\n    sod_anom_pct = ((sod_2020 - sod_hist_mean_81_10) / sod_hist_mean_81_10) * 100.0\n\n    results = [\n        (\"finland_nov_mar_temp_anomaly_min\", round(anom_min, 2), \"degC\"),\n        (\"finland_nov_mar_temp_anomaly_max\", round(anom_max, 2), \"degC\"),\n        (\"finland_nov_mar_temp_anomaly_p5\", round(anom_p5, 2), \"degC\"),\n        (\"finland_nov_mar_temp_anomaly_p95\", round(anom_p95, 2), \"degC\"),\n        (\"finland_nov_mar_temp_anomaly_mean\", round(anom_mean, 2), \"degC\"),\n        (\"finland_nov_mar_temp_anomaly_range_span\", round(anom_span, 2), \"degC\"),\n        (\"helsinki_2019_2020_max_snow_depth_nov_mar\", round(hel_2020_nov_mar, 2), \"cm\"),\n        (\"helsinki_2019_2020_max_snow_depth_seasonal\", round(hel_2020, 2), \"cm\"),\n        (\"helsinki_1981_2010_mean_max_snow_depth\", round(hel_hist_mean_81_10, 2), \"cm\"),\n        (\"helsinki_1950_2019_record_min_max_snow_depth\", round(hel_hist_min, 2), \"cm\"),\n        (\"helsinki_1950_2019_record_max_max_snow_depth\", round(hel_hist_max, 2), \"cm\"),\n        (\"helsinki_snow_depth_anomaly_vs_1981_2010\", round(hel_anom_pct, 2), \"percentage\"),\n        (\"helsinki_lowest_snow_rank_1950_2020\", hel_lowest_rank, \"rank_of_70_winters\"),\n        (\"sodankyla_2019_2020_max_snow_depth_nov_mar\", round(sod_2020_nov_mar, 2), \"cm\"),\n        (\"sodankyla_2019_2020_max_snow_depth_seasonal\", round(sod_2020, 2), \"cm\"),\n        (\"sodankyla_1981_2010_mean_max_snow_depth\", round(sod_hist_mean_81_10, 2), \"cm\"),\n        (\"sodankyla_1950_2019_record_min_max_snow_depth\", round(sod_hist_min, 2), \"cm\"),\n        (\"sodankyla_1950_2019_record_max_max_snow_depth\", round(sod_hist_max, 2), \"cm\"),\n        (\"sodankyla_snow_depth_anomaly_vs_1981_2010\", round(sod_anom_pct, 2), \"percentage\"),\n        (\"sodankyla_highest_snow_rank_1950_2020\", sod_highest_rank, \"rank_of_70_winters\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(finland_geom, 5)\n    m.addLayer(\n        temp_anom_c,\n        {\"min\": 1.0, \"max\": 6.5, \"palette\": [\"ffffb2\", \"fecc5c\", \"fd8d3c\", \"f03b20\", \"bd0026\"]},\n        \"Nov 2019 - Mar 2020 Temp Anomaly (degC)\",\n    )\n    m.addLayer(\n        max_sd_oct_may_cm.clip(finland_geom),\n        {\"min\": 0, \"max\": 130, \"palette\": [\"f7fbff\", \"9ecae1\", \"3182bd\", \"08519c\"]},\n        \"2019-2020 Max Snow Depth (cm)\",\n    )\n    m.addLayer(sites_fc, {\"color\": \"black\"}, \"Helsinki & Sodankyla Buffers\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q1640/q1640.py",
+  "dag_mermaid": "flowchart TD\n    A[\"Load national boundary of Finland (FAO/GAUL_SIMPLIFIED_500m/2015/level0)\"] --> D[\"Mask monthly temperature fields to Finland land area\"]\n    B[\"Load ERA5-Land monthly climate aggregates 1950-2020 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"] --> C[\"Compute November-March 2m temperature normal for 1981-2010 and mean for 2019-2020\"]\n    C --> D\n    D --> E[\"Derive regional November-March 2019-2020 temperature anomaly range and mean across Finland\"]\n    F[\"Load ERA5-Land daily snow depth for 2019-2020 winter-spring season (ECMWF/ERA5_LAND/DAILY_AGGR)\"] --> G[\"Extract 2019-2020 seasonal maximum snow depth at Helsinki South and Sodankyla North\"]\n    B --> H[\"Compute historical seasonal maximum snow depth statistics 1950-2019 and 1981-2010 normal at Helsinki and Sodankyla\"]\n    G --> I[\"Compare 2019-2020 maximum snow depths in Helsinki and Sodankyla against historical records and normals\"]\n    H --> I\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level0",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "ECMWF/ERA5_LAND/DAILY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_min</VARIABLE_NAME>\n  <VALUE>1.46</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_max</VARIABLE_NAME>\n  <VALUE>4.92</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_p5</VARIABLE_NAME>\n  <VALUE>1.91</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_p95</VARIABLE_NAME>\n  <VALUE>4.63</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_mean</VARIABLE_NAME>\n  <VALUE>3.67</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>finland_nov_mar_temp_anomaly_range_span</VARIABLE_NAME>\n  <VALUE>3.46</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_2019_2020_max_snow_depth_nov_mar</VARIABLE_NAME>\n  <VALUE>7.1</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_2019_2020_max_snow_depth_seasonal</VARIABLE_NAME>\n  <VALUE>7.1</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_1981_2010_mean_max_snow_depth</VARIABLE_NAME>\n  <VALUE>37.04</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_1950_2019_record_min_max_snow_depth</VARIABLE_NAME>\n  <VALUE>17.13</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_1950_2019_record_max_max_snow_depth</VARIABLE_NAME>\n  <VALUE>90.34</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_snow_depth_anomaly_vs_1981_2010</VARIABLE_NAME>\n  <VALUE>-80.83</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helsinki_lowest_snow_rank_1950_2020</VARIABLE_NAME>\n  <VALUE>1</VALUE>\n  <UNITS>rank_of_70_winters</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_2019_2020_max_snow_depth_nov_mar</VARIABLE_NAME>\n  <VALUE>106.72</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_2019_2020_max_snow_depth_seasonal</VARIABLE_NAME>\n  <VALUE>106.92</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_1981_2010_mean_max_snow_depth</VARIABLE_NAME>\n  <VALUE>76.99</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_1950_2019_record_min_max_snow_depth</VARIABLE_NAME>\n  <VALUE>54.04</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_1950_2019_record_max_max_snow_depth</VARIABLE_NAME>\n  <VALUE>121.07</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_snow_depth_anomaly_vs_1981_2010</VARIABLE_NAME>\n  <VALUE>38.86</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sodankyla_highest_snow_rank_1950_2020</VARIABLE_NAME>\n  <VALUE>2</VALUE>\n  <UNITS>rank_of_70_winters</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_min",
+      "value": 1.46,
+      "units": "degC"
+    },
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_max",
+      "value": 4.92,
+      "units": "degC"
+    },
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_p5",
+      "value": 1.91,
+      "units": "degC"
+    },
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_p95",
+      "value": 4.63,
+      "units": "degC"
+    },
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_mean",
+      "value": 3.67,
+      "units": "degC"
+    },
+    {
+      "variable_name": "finland_nov_mar_temp_anomaly_range_span",
+      "value": 3.46,
+      "units": "degC"
+    },
+    {
+      "variable_name": "helsinki_2019_2020_max_snow_depth_nov_mar",
+      "value": 7.1,
+      "units": "cm"
+    },
+    {
+      "variable_name": "helsinki_2019_2020_max_snow_depth_seasonal",
+      "value": 7.1,
+      "units": "cm"
+    },
+    {
+      "variable_name": "helsinki_1981_2010_mean_max_snow_depth",
+      "value": 37.04,
+      "units": "cm"
+    },
+    {
+      "variable_name": "helsinki_1950_2019_record_min_max_snow_depth",
+      "value": 17.13,
+      "units": "cm"
+    },
+    {
+      "variable_name": "helsinki_1950_2019_record_max_max_snow_depth",
+      "value": 90.34,
+      "units": "cm"
+    },
+    {
+      "variable_name": "helsinki_snow_depth_anomaly_vs_1981_2010",
+      "value": -80.83,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "helsinki_lowest_snow_rank_1950_2020",
+      "value": 1.0,
+      "units": "rank_of_70_winters"
+    },
+    {
+      "variable_name": "sodankyla_2019_2020_max_snow_depth_nov_mar",
+      "value": 106.72,
+      "units": "cm"
+    },
+    {
+      "variable_name": "sodankyla_2019_2020_max_snow_depth_seasonal",
+      "value": 106.92,
+      "units": "cm"
+    },
+    {
+      "variable_name": "sodankyla_1981_2010_mean_max_snow_depth",
+      "value": 76.99,
+      "units": "cm"
+    },
+    {
+      "variable_name": "sodankyla_1950_2019_record_min_max_snow_depth",
+      "value": 54.04,
+      "units": "cm"
+    },
+    {
+      "variable_name": "sodankyla_1950_2019_record_max_max_snow_depth",
+      "value": 121.07,
+      "units": "cm"
+    },
+    {
+      "variable_name": "sodankyla_snow_depth_anomaly_vs_1981_2010",
+      "value": 38.86,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "sodankyla_highest_snow_rank_1950_2020",
+      "value": 2.0,
+      "units": "rank_of_70_winters"
+    }
+  ],
+  "latency_s": 14.47,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 14.47,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL_SIMPLIFIED_500m/2015/level0, ECMWF/ERA5_LAND/MONTHLY_AGGR, and ECMWF/ERA5_LAND/DAILY_AGGR in STAC. Computed Nov 2019 - Mar 2020 2m temperature anomaly across Finland against the 1981-2010 WMO 30-winter Nov-Mar normal (converting Kelvin differences to degC), yielding +1.46 degC (North) to +4.92 degC (South) with a +3.67 degC national mean. Evaluated 2019-2020 daily maximum physical snow depth (m -> cm) over 10 km land buffers at Helsinki (South) and Sodankyla (North) and ranked them against all 69 prior ERA5-Land snow seasons (1950/51-2018/19) and 1981-2010 normals: Helsinki set an all-time record low (7.1 cm vs 37.04 cm normal, rank 1 lowest of 70 winters), whereas Sodankyla reached near-record high snow depth (106.92 cm vs 76.99 cm normal, +38.86%, rank 2 highest of 70 winters).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_DAILY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO_GAUL_SIMPLIFIED_500m_2015_level0"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q1640.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q1640.py"
+    }
+  ]
+}

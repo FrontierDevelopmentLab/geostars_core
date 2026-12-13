@@ -1,0 +1,146 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — Arm eve_rag_instruct (gee_pipeline)",
+  "kicker": "GeoSTARS GEE Pipeline Validation · Question q0005",
+  "executive_summary": "Audited under gee_pipeline mode, eve_rag_instruct fails structural DAG integrity (INT-01) because it is a prose-only RAG synthesis with no Mermaid DAG or runnable GEE script. Scientifically, its retrieved excerpts from Podolszki et al. (DOI:10.3390/s22010177) accurately report the ~61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.) and the >2.8 cm Sentinel-1 C-band DInSAR half-wavelength aliasing limit, but single-chunk RAG truncation led to an 80% rectangular area overestimate (~90,000 m² vs. ~50,000 m² / ~5 ha modeled landslide body), omitted the 2 cm LOS displacement captured in the landslide center, and falsely claimed destroyed/damaged households (~10) were unquantified.",
+  "metadata_pills": [
+    "Arm: eve_rag_instruct (Non-Code RAG)",
+    "Mode: gee_pipeline (Reference-Free)",
+    "13 March 2018 · Hrvatska Kostajnica, Croatia",
+    "COPERNICUS/S1_GRD (15 scenes in Mar 2018) vs. External SLC DInSAR"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Inferred Area",
+      "value": "~90,000",
+      "unit": "m² (300 × 300 m)",
+      "subtitle": "+80% over LiDAR/ERT-modeled ~5 ha (~50,000 m²) active slide body.",
+      "sensitivity_range": "External: ~50,000 m² active | ~125,000 m² hazard zone",
+      "accent": "warn",
+      "explanation": "eve_rag_instruct multiplied approximate planar dimensions (~300 × 300 m) from Section 2.1 of DOI:10.3390/s22010177, assuming a square footprint rather than the ~5 ha (~50,000 m²) irregular active landslide polygon reported in Section 4.6."
+    },
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "61",
+      "unit": "m (175 → 114 m a.s.l.)",
+      "subtitle": "Matches published ~60–61 m relief drop (~26 m main scarp).",
+      "sensitivity_range": "External reference: 60–61 m",
+      "accent": "robust",
+      "explanation": "Exact arithmetic and bibliographic match to Section 2.1 of Podolszki et al. (2021/2022), which places the crown at 175 m a.s.l. and the toe near Kostajničica stream at 114 m a.s.l."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Captured",
+      "value": "Omitted",
+      "unit": "(2 cm LOS in literature)",
+      "subtitle": "Correctly explained >2.8 cm C-band aliasing limit, missed 2 cm figure.",
+      "sensitivity_range": "External SBAS-DInSAR: 2 cm LOS vs. >few m actual",
+      "accent": "warn",
+      "explanation": "Candidate retrieved Section 4.2 explaining why displacements exceeding half the C-band wavelength (2.8 cm) decorrelate, but missed Section 3.1 stating that 2 cm LOS displacement was actually detected in the landslide center across 150 Sentinel-1A/B scenes."
+    },
+    {
+      "label": "Destroyed / Damaged Homes",
+      "value": "Unquantified",
+      "unit": "(~10 in literature)",
+      "subtitle": "False abstention: Section 5 & crisis reports cite ~10 households.",
+      "sensitivity_range": "External: ~10 households (6–7 demolished/removed)",
+      "accent": "alert",
+      "explanation": "Candidate claimed retrieved sources did not quantify household destruction, whereas Section 5 of the same cited paper (DOI:10.3390/s22010177) explicitly reports ~10 destroyed or heavily damaged households (Stari put odd nos. 11–19 removed, 7 & 9 damaged)."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Claims vs. Full-Text Multi-Sensor Literature Benchmarks",
+      "subtitle": "Normalized comparison across quantitative sub-questions (area in ha, relief in 10 m units, DInSAR in cm, households count)",
+      "badge": "Step 8 Triangulation",
+      "badge_tone": "moderate",
+      "chart_type": "bar",
+      "labels": [
+        "Active Area (ha)",
+        "Elevation Drop (×10 m)",
+        "C-Band Half-Wave Limit (cm)",
+        "Captured DInSAR LOS (cm)",
+        "Destroyed/Damaged Households"
+      ],
+      "datasets": [
+        {
+          "label": "eve_rag_instruct Candidate",
+          "data": [9.0, 6.1, 2.8, 0.0, 0.0],
+          "color": "#d97706"
+        },
+        {
+          "label": "Published Reference (DOI:10.3390/s22010177)",
+          "data": [5.0, 6.1, 2.8, 2.0, 10.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Scaled Magnitude (0 = Omitted by Candidate)",
+      "explanation": "Compares eve_rag_instruct's extracted numbers against full-text benchmarks from Podolszki et al. (2021/2022). Zero bars on Captured DInSAR LOS and Households denote quantitative omissions caused by partial RAG chunk retrieval, while 9.0 ha vs. 5.0 ha illustrates the 300 × 300 m square-box inflation."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why gee_pipeline Mode Fails Step 1 Integrity on eve_rag_instruct",
+      "body": "Under gee_pipeline mode, GeoSTARS audits structural Mermaid DAG integrity (Step 1) and runnable GEE Python code (Steps 5–7). Because eve_rag_instruct is a prose-only RAG arm with no DAG or code, INT-01 fails deterministically while Steps 5–7 are cleanly skipped without fabricating synthetic pipelines.",
+      "explanation": "Preserves strict cross-mode comparability in multi-arm GeoSTARS benchmarks by testing whether an arm actually supplies an executable GEE workflow when evaluated under gee_pipeline."
+    },
+    {
+      "title": "Sentinel-1 GRD in GEE vs. Single Look Complex (SLC) SBAS-DInSAR",
+      "body": "Step 2 verified 15 COPERNICUS/S1_GRD acquisitions over Hrvatska Kostajnica in March 2018. However, GEE's S1_GRD catalog stores detected backscatter amplitude only; measuring the 2 cm LOS interferometric displacement and 2.8 cm phase-wrapping limit requires Level-1 SLC complex phase processing outside standard GEE collections.",
+      "explanation": "Clarifies the physical sensor boundary between GEE-hosted SAR backscatter products (GRD) and interferometric phase time series (SBAS-DInSAR from SLC pairs)."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Absence of Mermaid DAG and Executable GEE Script",
+      "badge": "Pipeline Missing",
+      "badge_tone": "alert",
+      "body": "Candidate response contains prose synthesis and a bibliography entry (DOI:10.3390/s22010177) without any Mermaid execution graph or GEE script.",
+      "interpretation": "Triggers critical INT-01 failure and CMP-02 workflow ordering warning under gee_pipeline validation.",
+      "check_ids": ["INT-01", "CMP-02"],
+      "explanation": "In gee_pipeline mode, a valid Mermaid DAG with dataset roots and processing nodes is mandatory to pass Step 1 structural integrity."
+    },
+    {
+      "title": "Bounding-Box Multiplication Overstates Active Landslide Area (+80%)",
+      "badge": "Area Bias",
+      "badge_tone": "moderate",
+      "body": "Multiplying approximate planar dimensions (~300 × 300 m) yields ~90,000 m² (9 ha), whereas the LiDAR/ERT-derived active landslide body in Section 4.6 of the same paper is ~5 ha (~50,000 m²).",
+      "interpretation": "Always distinguish rough length × width bounding dimensions from irregular polygon scar area (~5 ha) and broader hazard buffer (~12.5 ha).",
+      "check_ids": ["CMP-04", "LIT-03", "LIT-06"],
+      "explanation": "Rotational/composite landslides have irregular lobe geometries whose true planar area is substantially smaller than their enclosing rectangular bounding box."
+    },
+    {
+      "title": "Single-Section RAG Truncation Caused Quantitative Omissions",
+      "badge": "RAG Truncation",
+      "badge_tone": "moderate",
+      "body": "Tool trace inspection shows eve_rag_instruct retrieved primarily Section 2.1 ('###Study Area') and Section 4.2, missing Sections 3.1, 3.2, and 5 of DOI:10.3390/s22010177.",
+      "interpretation": "Explains why the candidate missed both the 2 cm DInSAR center displacement (Section 3.1) and the explicit ~10 destroyed/heavily damaged households count (Section 5).",
+      "check_ids": ["CMP-03", "LIT-06"],
+      "explanation": "Chunk-level retrieval from a relevant paper can still induce false abstentions if quantitative results appear in unretrieved Results or Conclusions sections."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Raw candidate answer generated by arm eve_rag_instruct for question q0005.",
+      "explanation": "Original unmodified prose response audited across Steps 1–8."
+    },
+    {
+      "title": "sources.json",
+      "href": "../sources.json",
+      "description": "Retrieved EVE open-access source metadata (DOI:10.3390/s22010177, section '###Study Area').",
+      "explanation": "Shows exact chunk provenance explaining which sections of Podolszki et al. were visible to the RAG generator."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "MCP retrieval call and truncated document payload for eve_rag_instruct.",
+      "explanation": "Documents the single eve_retrieval_retrieve call executed during candidate generation."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 external literature and web synthesis dossier across 10 verified sources.",
+      "explanation": "Full citation bibliography, comparability matrix (LIT-01), quantitative concordance table (LIT-03), and triangulation notes (LIT-05)."
+    }
+  ]
+}

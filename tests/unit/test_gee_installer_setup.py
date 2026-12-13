@@ -28,23 +28,23 @@ from geostars_core.installer import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for _rel in (
-    "skills/gee-analysis/src",
+    "skills/geostars-gee-analysis/src",
     "mcp_servers/geostars-sanity/src",
 ):
     _src = REPO_ROOT / _rel
     if str(_src) not in sys.path:
         sys.path.insert(0, str(_src))
 
-from gee_analysis import auth as gee_auth  # noqa: E402
+from geostars_gee_analysis import auth as gee_auth  # noqa: E402
 from geostars_sanity_mcp import gee_client as sanity_gee_client  # noqa: E402
 
 
-def _make_gee_manifest(tmp_path: Path, name: str = "gee-analysis") -> ContainerManifest:
+def _make_gee_manifest(tmp_path: Path, name: str = "geostars-gee-analysis") -> ContainerManifest:
     return ContainerManifest(
         kind=ComponentKind.SKILL,
         name=name,
         source_dir=tmp_path,
-        image="geostars-skill-gee-analysis:latest",
+        image="geostars-skill-geostars-gee-analysis:latest",
         env_passthrough=("GEE_PROJECT",),
         mounts=(
             MountSpec(
@@ -396,7 +396,7 @@ def test_containers_load_persistent_service_account_level_2_5(
         def Initialize(self, credentials: Any = None, project: str | None = None) -> None:
             calls.append((credentials, project))
 
-    # 1. gee-analysis auth.py
+    # 1. geostars-gee-analysis auth.py
     gee_auth.reset_gee_init_state()
     proj1 = gee_auth.initialize_gee(force=True, ee_module=FakeEE())
     assert proj1 == "persisted-sa-proj"

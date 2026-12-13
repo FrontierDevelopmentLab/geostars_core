@@ -13,8 +13,8 @@ from geostars_benchmark.eve_runner import (
 )
 from geostars_benchmark.ingestors import (
     export_host_tasks,
-    ingest_gee_analysis_dir,
     ingest_generic_jsonl,
+    ingest_geostars_gee_analysis_dir,
     ingest_litwebreview_dir,
 )
 from geostars_benchmark.report_renderer import (
@@ -63,8 +63,8 @@ __all__ = [
     "extract_python_code_block",
     "extract_thinking_from_payload",
     "extract_thinking_from_text",
-    "ingest_gee_analysis_dir",
     "ingest_generic_jsonl",
+    "ingest_geostars_gee_analysis_dir",
     "ingest_litwebreview_dir",
     "load_trace_events_from_paths",
     "redact_secrets",

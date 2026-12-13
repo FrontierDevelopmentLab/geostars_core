@@ -933,7 +933,7 @@ def render_benchmark_report_html(
             + _th(
                 "Final exec_ok",
                 "Percentage of questions where the final returned gee_main() Python script "
-                "executed without error inside the gee-analysis container.",
+                "executed without error inside the geostars-gee-analysis container.",
             )
             + _th(
                 "Valid Dataset Rate (SAN-03)",
@@ -954,11 +954,11 @@ def render_benchmark_report_html(
             + _sec_head(
                 "GEE Execution &amp; Final-Script Codegen Scorecard",
                 "Audits only the final returned Google Earth Engine Python script executed in "
-                "the identical gee-analysis container (ignoring intermediate code-repair loops).",
+                "the identical geostars-gee-analysis container (ignoring intermediate code-repair loops).",
                 title="GEE Final-Script Scorecard",
             )
             + "<p class='muted'>Evaluates strictly the final returned GEE script executed inside "
-            "<code>gee-analysis</code> (repair iterations disregarded).</p>"
+            "<code>geostars-gee-analysis</code> (repair iterations disregarded).</p>"
             + f"<table><thead><tr>{cg_head}</tr></thead>"
             + f"<tbody>{''.join(c_rows)}</tbody></table></section>"
         )
@@ -993,7 +993,7 @@ def render_benchmark_report_html(
             if resp and resp.final_code and resp.final_code.script_code:
                 code_tip = _tip(
                     "Final GEE Python script extracted from this arm's response and tested in "
-                    "gee-analysis.",
+                    "geostars-gee-analysis.",
                     title="Final GEE Script",
                 )
                 code_block = (

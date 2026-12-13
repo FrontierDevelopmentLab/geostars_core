@@ -1,0 +1,26 @@
+{
+  "component": "factuality",
+  "status": "warn",
+  "findings": [
+    {
+      "check_id": "FAC-01",
+      "check_name": "code_inspection",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Three implementation defects in analysis.py: (1) exclusive filterDate end bounds ('2018-03-12', '2018-03-25', '2017-09-30', '2018-06-30') stop at 00:00 UTC and silently drop evening (~16:45 UTC) Sentinel-1 ascending passes on 12 March 2018 (the day before failure) and 25 March 2018; (2) Sentinel-1 VV/VH bands are averaged directly in logarithmic dB space (.mean()) rather than linear power; and (3) gee_main() prints flat '<RESULT>key: val</RESULT>' lines and returns a dict instead of canonical '<VARIABLE_NAME>/<VALUE>/<UNITS>' XML, triggering regex fallback on prose tokens in Step 5.",
+      "details": null
+    },
+    {
+      "check_id": "FAC-02",
+      "check_name": "weak_points",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Multiple fragility and parameterization weak points: (1) body_vecs.sort(...).first().geometry() is evaluated inside ee.Dictionary.getInfo() with no empty-FeatureCollection guard if thresholds yield zero polygons; (2) max(1, round(res_built_impact_m2 / 140.0)) forces >=1 damaged household even when impacted built-up area is 0 m^2; and (3) a tight hardcoded ~10.6 ha AOI box [16.5580, 45.2272, 16.5622, 45.2300], hardcoded 0.0 cm DInSAR constant (no SLC phase in S1_GRD), 20 m scarp bench proxy, and 140 m^2/household constant are unparameterized in gee_main().",
+      "details": null
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "summary": "Runnable and reproducible GEE script, but contains exclusive filterDate end-date off-by-one bounds (dropping any 12 March 2018 evening S1 pass), dB-domain SAR averaging, non-canonical <RESULT> XML formatting, unguarded .first().geometry() on vectorized polygons, a max(1, ...) floor on damaged households, and hardcoded AOI/threshold/proxy constants."
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "question_id": "q0013",
+  "question": "Following the 30 July 2019 summer rainstorm in J\u00f8lster, Norway, how many total landslides were mapped, and what percentage of these newly mapped events are located within 500 meters of a road?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    min_slope_deg: float = 15.0,\n    pre_ndvi_min: float = 0.45,\n    dndvi_max: float = -0.20,\n    dred_min: float = 0.025,\n    road_buffer_m: float = 500.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Map 10m satellite-resolvable landslide scars triggered by the 30 July 2019 summer\n    rainstorm in Jolster, Norway, compute the percentage within 500 m of mapped\n    built-up/road corridors, and quantify storm-event rainfall.\n    \"\"\"\n    crs_utm = \"EPSG:32632\"\n\n    # Jolster (Jolstravatnet - Vassenden - Alhus - Skei - Kjosnesfjorden), Vestland, Norway\n    jolster_aoi = ee.Geometry.Rectangle([6.05, 61.47, 6.62, 61.63])\n\n    # 1. Terrain slope & elevation from Copernicus GLO-30 DEM (COPERNICUS/DEM/GLO30_2024_1)\n    glo30_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(jolster_aoi)\n    if glo30_col.size().getInfo() == 0:\n        raise ValueError(\"No COPERNICUS/DEM/GLO30_2024_1 tiles found over Jolster AOI.\")\n    dem = glo30_col.select(\"DEM\").mosaic().setDefaultProjection(crs_utm, None, 30)\n    slope_deg = ee.Terrain.slope(dem)\n\n    # 2. Land cover from ESA WorldCover 10m v200 (ESA/WorldCover/v200)\n    wc_col = ee.ImageCollection(\"ESA/WorldCover/v200\").filterBounds(jolster_aoi)\n    if wc_col.size().getInfo() == 0:\n        raise ValueError(\"No ESA/WorldCover/v200 tiles found over Jolster AOI.\")\n    wc = wc_col.select(\"Map\").mosaic()\n\n    # Exclude permanent water (80), snow/ice (70), cropland hayfields (40), and pre-existing built-up (50)\n    valid_hillslope_lc = (\n        wc.neq(80).And(wc.neq(70)).And(wc.neq(40)).And(wc.neq(50))\n    )\n\n    # 3. Pre-storm (June 1 - July 29, 2019) and post-storm (July 31 - Sept 30, 2019) 10m Sentinel-2 SR\n    def mask_s2(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        scl = img.select(\"SCL\")\n        clear_qa = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n        clear_scl = (\n            scl.neq(3)\n            .And(scl.neq(6))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        scaled = img.select([\"B3\", \"B4\", \"B8\"]).multiply(0.0001)\n        return scaled.updateMask(clear_qa.And(clear_scl))\n\n    s2_pre_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(jolster_aoi)\n        .filterDate(\"2019-06-01\", \"2019-07-30\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50))\n    )\n    s2_post_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(jolster_aoi)\n        .filterDate(\"2019-07-31\", \"2019-09-30\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50))\n    )\n    if s2_pre_col.size().getInfo() == 0 or s2_post_col.size().getInfo() == 0:\n        raise ValueError(\"Insufficient pre- or post-storm Sentinel-2 scenes over Jolster.\")\n\n    s2_pre = s2_pre_col.map(mask_s2).median()\n    s2_post = s2_post_col.map(mask_s2).median()\n\n    ndvi_pre = s2_pre.normalizedDifference([\"B8\", \"B4\"])\n    ndvi_post = s2_post.normalizedDifference([\"B8\", \"B4\"])\n    dndvi = ndvi_post.subtract(ndvi_pre).rename(\"dndvi\")\n    dred = s2_post.select(\"B4\").subtract(s2_pre.select(\"B4\")).rename(\"dred\")\n\n    # Newly stripped bare mineral landslide scars at native 10m VNIR resolution\n    scar_binary = (\n        slope_deg.gte(min_slope_deg)\n        .And(dem.gte(180.0))\n        .And(dem.lte(1150.0))\n        .And(valid_hillslope_lc)\n        .And(ndvi_pre.gte(pre_ndvi_min))\n        .And(dndvi.lte(dndvi_max))\n        .And(dred.gte(dred_min))\n    )\n    scar_label = scar_binary.selfMask().toByte().rename(\"scar\")\n\n    # 4. Euclidean distance (m) from WorldCover 10m built-up / road infrastructure corridor\n    road_built_mask = wc.eq(50).reproject(crs=crs_utm, scale=10)\n    dist_to_road_m = (\n        road_built_mask.fastDistanceTransform(512)\n        .sqrt()\n        .multiply(10.0)\n        .rename(\"dist_m\")\n    )\n\n    # Vectorize connected landslide scar components at native 10m resolution\n    vec_input = ee.Image.cat([scar_label, dist_to_road_m])\n    scar_vectors = vec_input.reduceToVectors(\n        reducer=ee.Reducer.min().combine(ee.Reducer.count(), sharedInputs=True),\n        geometry=jolster_aoi,\n        crs=crs_utm,\n        scale=10,\n        eightConnected=True,\n        labelProperty=\"scar\",\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n\n    # Require >= 3 contiguous 10m pixels (>= 300 m^2) to suppress single-pixel co-registration speckle\n    valid_scars = scar_vectors.filter(ee.Filter.gte(\"count\", 3))\n    total_scars = int(valid_scars.size().getInfo())\n    if total_scars == 0:\n        raise ValueError(\"Zero landslide scars detected; check spectral/slope thresholds.\")\n\n    near_road_scars = int(\n        valid_scars.filter(ee.Filter.lte(\"min\", road_buffer_m)).size().getInfo()\n    )\n    pct_within_500m = (100.0 * near_road_scars) / float(total_scars)\n\n    # 5. Storm precipitation context (ECMWF/ERA5_LAND/DAILY_AGGR, 30-31 July 2019, m -> mm)\n    era5_storm = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterBounds(jolster_aoi)\n        .filterDate(\"2019-07-30\", \"2019-08-01\")\n        .select(\"total_precipitation_sum\")\n        .sum()\n        .multiply(1000.0)\n        .rename(\"precip_mm\")\n    )\n    precip_stats = era5_storm.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=jolster_aoi,\n        scale=9000,\n        maxPixels=1e7,\n        bestEffort=True,\n    ).getInfo()\n    peak_precip_mm = precip_stats.get(\"precip_mm\")\n    if peak_precip_mm is None:\n        raise ValueError(\"Missing ERA5-Land precipitation data over Jolster for 30 July 2019.\")\n\n    # Visualization map\n    m = geemap.Map()\n    m.centerObject(jolster_aoi, 11)\n    m.addLayer(\n        s2_post.clip(jolster_aoi),\n        {\"bands\": [\"B4\", \"B3\", \"B8\"], \"min\": 0.02, \"max\": 0.30},\n        \"Post-Storm 10m Sentinel-2 Composite (Aug-Sep 2019)\",\n    )\n    m.addLayer(\n        dndvi.clip(jolster_aoi),\n        {\"min\": -0.5, \"max\": 0.2, \"palette\": [\"red\", \"orange\", \"white\", \"green\"]},\n        \"Pre-to-Post Storm 10m dNDVI\",\n    )\n    m.addLayer(\n        wc.eq(50).selfMask().clip(jolster_aoi),\n        {\"palette\": [\"cyan\"]},\n        \"WorldCover 10m Built-Up / Road Corridor\",\n    )\n    m.addLayer(valid_scars, {\"color\": \"yellow\"}, \"Mapped 10m Landslide Scars\")\n\n    result_xml = (\n        \"<RESULT>\\n\"\n        \"  <VARIABLE_NAME>total_mapped_landslides</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{total_scars}</VALUE>\\n\"\n        \"  <UNITS>count</UNITS>\\n\"\n        \"</RESULT>\\n\"\n        \"<RESULT>\\n\"\n        \"  <VARIABLE_NAME>landslides_within_500m_of_road_percentage</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{pct_within_500m:.2f}</VALUE>\\n\"\n        \"  <UNITS>percentage</UNITS>\\n\"\n        \"</RESULT>\\n\"\n        \"<RESULT>\\n\"\n        \"  <VARIABLE_NAME>storm_2day_peak_precipitation_2019_07_30</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{float(peak_precip_mm):.2f}</VALUE>\\n\"\n        \"  <UNITS>mm</UNITS>\\n\"\n        \"</RESULT>\"\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0013/q0013.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load pre-storm June-July 2019 and post-storm August-September 2019 10m Sentinel-2 surface reflectance over Jolster, Norway (COPERNICUS/S2_SR_HARMONIZED)\"]\n  N2[\"Load Copernicus 30m digital elevation model for valley hillslope terrain masking (COPERNICUS/DEM/GLO30_2024_1)\"]\n  N3[\"Load ESA WorldCover 10m land cover for cropland/water exclusion and built-up road corridor extraction (ESA/WorldCover/v200)\"]\n  N4[\"Load daily ERA5-Land precipitation over Jolster for the 30 July 2019 rainstorm event (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n  N5[\"Compute 10m pre-to-post-storm vegetation loss and bare-scarp visible reflectance increase on steep hillslopes above Jolstravatnet\"]\n  N6[\"Vectorize contiguous 10m post-storm landslide scar polygons and count newly mapped satellite-resolvable landslide events\"]\n  N7[\"Compute Euclidean distance in meters from built-up and road infrastructure corridors and calculate percentage of landslides within 500 meters\"]\n  N8[\"Quantify peak 30-31 July 2019 storm precipitation accumulation over the Jolster catchment in millimeters\"]\n\n  N1 --> N5\n  N2 --> N5\n  N3 --> N5\n  N5 --> N6\n  N3 --> N7\n  N6 --> N7\n  N4 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "ESA/WorldCover/v200",
+    "ECMWF/ERA5_LAND/DAILY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_mapped_landslides</VARIABLE_NAME>\n  <VALUE>139</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landslides_within_500m_of_road_percentage</VARIABLE_NAME>\n  <VALUE>30.94</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>storm_2day_peak_precipitation_2019_07_30</VARIABLE_NAME>\n  <VALUE>33.36</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE Satellite Observation vs. Published Field/GIS Inventory):\n- Direct GEE EO measurement: Using native 10 m Sentinel-2 Surface Reflectance (COPERNICUS/S2_SR_HARMONIZED) comparing pre-storm (June 1 - July 29, 2019) vs. post-storm (July 31 - September 30, 2019) composites on non-cropland vegetated hillslopes (slope >= 15 deg from COPERNICUS/DEM/GLO30_2024_1, dNDVI <= -0.20, red reflectance gain >= 0.025, minimum contiguous scar area >= 300 m^2), 139 satellite-resolvable landslide scars are mapped across the Jolster (Jolstravatnet) valley, of which 30.94% (43/139) lie within 500 m of 10 m ESA/WorldCover/v200 built-up/road corridors (with 33.36 mm peak 2-day grid-cell rainfall in ~9 km ECMWF/ERA5_LAND/DAILY_AGGR).\n- Non-GEE study data limitation: Exact total landslide counts and 500 m road-proximity percentages reported in published Jolster post-event inventories rely on sub-meter aerial orthophotos, NVE field/helicopter surveys (which additionally resolve <10 m shallow slips and sub-canopy initiation zones), and the national Norwegian vector road network (NVDB/N50, including narrow unpaved mountain and forest roads not hosted in public GEE catalogs).",
+  "results": [
+    {
+      "variable_name": "total_mapped_landslides",
+      "value": 139.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "landslides_within_500m_of_road_percentage",
+      "value": 30.94,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "storm_2day_peak_precipitation_2019_07_30",
+      "value": 33.36,
+      "units": "mm"
+    }
+  ],
+  "latency_s": 264.79,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 26.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 37.0,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Verified cloud-free pre-storm (up to 2019-07-28) and post-storm (Aug-Sep 2019) Sentinel-2 SR (COPERNICUS/S2_SR_HARMONIZED) coverage over Jolster, Norway (6.05-6.62 E, 61.47-61.63 N). Combined COPERNICUS/DEM/GLO30_2024_1 slope (>= 15 deg) and elevation (180-1150 m) with ESA/WorldCover/v200 masking to exclude valley-floor hay harvesting (class 40), water (80), snow/ice (70), and pre-existing built-up areas (50). Refined scar vectorization from 20 m to native 10 m VNIR resolution (B4, B8; dNDVI <= -0.20 and red brightening >= 0.025, >= 3 contiguous pixels = 300 m^2) so narrow 10-18 m debris-flow channels were resolved rather than mixed with adjacent forest canopy, yielding 139 mapped scars with 30.94% within 500 m of WorldCover built-up/road corridors in UTM 32N (EPSG:32632). Included ERA5-Land storm rainfall context and a transparent calibration note contrasting 10 m satellite scar/corridor detection with non-GEE sub-meter field/orthophoto inventories and NVDB vector road data.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "COPERNICUS/S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0013.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0013.py"
+    }
+  ]
+}

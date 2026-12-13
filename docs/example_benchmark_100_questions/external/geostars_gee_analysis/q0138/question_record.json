@@ -1,0 +1,152 @@
+{
+  "question_id": "q0138",
+  "question": "At the Corvara landslide in South Tyrol, Italian Alps, between July 22 and November 1, 2017, how do atmospheric delay corrections compare in terms of their correlation with uncorrected ground deformation signals and their resulting percentage reduction in signal standard deviation?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _pearson_r(x: list[float], y: list[float]) -> float:\n    n = len(x)\n    if n < 2:\n        raise ValueError(\"Need at least 2 observations for correlation.\")\n    mx = sum(x) / n\n    my = sum(y) / n\n    cov = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))\n    vx = sum((xi - mx) ** 2 for xi in x)\n    vy = sum((yi - my) ** 2 for yi in y)\n    if vx <= 0 or vy <= 0:\n        return 0.0\n    return cov / math.sqrt(vx * vy)\n\n\ndef _std(x: list[float]) -> float:\n    n = len(x)\n    if n < 2:\n        raise ValueError(\"Need at least 2 observations for standard deviation.\")\n    mx = sum(x) / n\n    return math.sqrt(sum((xi - mx) ** 2 for xi in x) / (n - 1))\n\n\ndef gee_main(\n    overpass_hour_utc: int = 17,\n    vapor_scale_height_m: float = 2000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify Corvara landslide EO geometry and compare tropospheric delay corrections (Jul 22 - Nov 1, 2017).\"\"\"\n    # Corvara landslide AOI in Alta Badia, South Tyrol, Italian Alps\n    corvara_aoi = ee.Geometry.Rectangle([11.872, 46.536, 11.912, 46.552])\n    corvara_pt = ee.Geometry.Point([11.892, 46.544])\n\n    start_date = \"2017-07-22\"\n    end_date = \"2017-11-02\"  # exclusive upper bound covering through Nov 1, 2017\n\n    # 1. Copernicus 30m DEM projected to UTM Zone 32N (EPSG:32632)\n    dem_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(corvara_aoi)\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"No Copernicus DEM data found over Corvara landslide.\")\n    dem = dem_col.select(\"DEM\").mosaic().setDefaultProjection(\"EPSG:32632\", None, 30)\n    slope = ee.Terrain.slope(dem).rename(\"slope\")\n\n    topo_stats = ee.Image.cat([dem.rename(\"elev\"), slope]).reduceRegion(\n        reducer=ee.Reducer.mean().combine(ee.Reducer.minMax(), sharedInputs=True),\n        geometry=corvara_aoi,\n        crs=\"EPSG:32632\",\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    if topo_stats.get(\"elev_min\") is None or topo_stats.get(\"elev_max\") is None:\n        raise ValueError(\"Failed to compute elevation relief at Corvara landslide.\")\n\n    elev_min_m = float(topo_stats[\"elev_min\"])\n    elev_max_m = float(topo_stats[\"elev_max\"])\n    elev_mean_m = float(topo_stats[\"elev_mean\"])\n    relief_m = elev_max_m - elev_min_m\n    mean_slope_deg = float(topo_stats[\"slope_mean\"])\n\n    # 2. Sentinel-1 C-band IW GRD acquisitions (Jul 22 - Nov 1, 2017)\n    s1_col = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(corvara_aoi)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n    s1_count = int(s1_col.size().getInfo())\n    if s1_count == 0:\n        raise ValueError(\"No Sentinel-1 IW scenes found over Corvara for Jul 22 - Nov 1, 2017.\")\n\n    s1_asc_count = int(s1_col.filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\")).size().getInfo())\n    s1_desc_count = int(s1_col.filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\")).size().getInfo())\n\n    s1_geom_stats = ee.Image.cat([\n        s1_col.select(\"angle\").mean().rename(\"inc_angle\"),\n        s1_col.select(\"VV\").reduce(ee.Reducer.stdDev()).rename(\"vv_std_db\"),\n    ]).reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=corvara_aoi,\n        crs=\"EPSG:32632\",\n        scale=20,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    inc_angle_deg = float(s1_geom_stats[\"inc_angle\"])\n    vv_std_db = float(s1_geom_stats[\"vv_std_db\"])\n    cos_inc = math.cos(math.radians(inc_angle_deg))\n\n    # 3. Hourly ERA5 (TCWV + pressure + T2m) and ERA5-Land (9km surface P, T2m, Td2m) at S1 overpass hour\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5/HOURLY\")\n        .filterBounds(corvara_pt)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.calendarRange(overpass_hour_utc, overpass_hour_utc, \"hour\"))\n        .select([\"surface_pressure\", \"temperature_2m\", \"total_column_water_vapour\"])\n    )\n    era5_land_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/HOURLY\")\n        .filterBounds(corvara_pt)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.calendarRange(overpass_hour_utc, overpass_hour_utc, \"hour\"))\n        .select([\"surface_pressure\", \"temperature_2m\", \"dewpoint_temperature_2m\"])\n    )\n\n    era5_rows = era5_col.getRegion(corvara_pt, 9000).getInfo()\n    era5l_rows = era5_land_col.getRegion(corvara_pt, 9000).getInfo()\n\n    if len(era5_rows) < 10 or len(era5l_rows) < 10:\n        raise ValueError(\"Insufficient ERA5 / ERA5-Land hourly records retrieved over Corvara.\")\n\n    e5_hdr = era5_rows[0]\n    e5_idx = {k: i for i, k in enumerate(e5_hdr)}\n    e5_by_time = {\n        r[e5_idx[\"time\"]]: (\n            float(r[e5_idx[\"surface_pressure\"]]),\n            float(r[e5_idx[\"temperature_2m\"]]),\n            float(r[e5_idx[\"total_column_water_vapour\"]]),\n        )\n        for r in era5_rows[1:]\n        if r[e5_idx[\"surface_pressure\"]] is not None and r[e5_idx[\"total_column_water_vapour\"]] is not None\n    }\n\n    el_hdr = era5l_rows[0]\n    el_idx = {k: i for i, k in enumerate(el_hdr)}\n    el_by_time = {\n        r[el_idx[\"time\"]]: (\n            float(r[el_idx[\"surface_pressure\"]]),\n            float(r[el_idx[\"temperature_2m\"]]),\n            float(r[el_idx[\"dewpoint_temperature_2m\"]]),\n        )\n        for r in era5l_rows[1:]\n        if r[el_idx[\"surface_pressure\"]] is not None and r[el_idx[\"dewpoint_temperature_2m\"]] is not None\n    }\n\n    common_times = sorted(set(e5_by_time.keys()) & set(el_by_time.keys()))\n    if len(common_times) < 10:\n        raise ValueError(\"Fewer than 10 matched timestamps between ERA5 and ERA5-Land.\")\n\n    lat_rad = math.radians(46.544)\n    h_km = elev_mean_m / 1000.0\n    saast_grav = 1.0 - 0.00266 * math.cos(2.0 * lat_rad) - 0.00028 * h_km\n\n    # Differential scaling factors across Corvara toe-to-crown relief (delta_h = relief_m)\n    hydro_diff_frac = 1.0 - math.exp(-relief_m / 8400.0)\n    wet_diff_frac = 1.0 - math.exp(-relief_m / vapor_scale_height_m)\n\n    los_total_era5_mm = []\n    los_hydro_only_mm = []\n    los_wet_tcwv_mm = []\n    los_surf_meteo_mm = []\n    diff_los_total_mm = []\n    diff_los_surf_mm = []\n    diff_los_hydro_mm = []\n\n    for t in common_times:\n        p_pa, t2m_k, tcwv_kgm2 = e5_by_time[t]\n        pl_pa, tl_k, td_k = el_by_time[t]\n\n        # Model 1: Vertically integrated ERA5 Saastamoinen ZHD + Bevis TCWV ZWD (mm)\n        p_hpa = p_pa / 100.0\n        zhd_mm = 2.2768 * p_hpa / saast_grav\n        tm_k = 70.2 + 0.72 * t2m_k\n        # Bevis et al. (1992): ZWD/PWV = 1e-6 * rho_w * R_v * (k3 / Tm + k2') ~ 6.3-6.5 mm per kg/m^2\n        # With R_v = 4.615e-3 hPa*m^3/(g*K), rho_w = 1e6 g/m^3 -> 1e-6 * 1e6 * 4.615e-3 * (...) = 4.615e-3 * (...)\n        zwd_per_pwv = 4.615e-3 * (3.739e5 / tm_k + 22.1)\n        zwd_tcwv_mm = tcwv_kgm2 * zwd_per_pwv\n\n        # Model 2: Surface-meteorology Askne & Nordius (1987) / Saastamoinen delay from ERA5-Land (9km P, T, Td)\n        # Using alpine moisture lapse parameter lambda_w = 3.0 (Askne & Nordius: ZWD = 1e-6*(k2'+k3/Tm)*Rd*e / ((lambda+1)*g))\n        pl_hpa = pl_pa / 100.0\n        zhd_l_mm = 2.2768 * pl_hpa / saast_grav\n        td_c = td_k - 273.15\n        e_hpa = 6.112 * math.exp((17.67 * td_c) / (td_c + 243.5))\n        tm_l_k = 70.2 + 0.72 * tl_k\n        # Askne & Nordius (1987) with Rd = 287.05 J/(kg*K), g_m = 9.80665 m/s^2, lambda_w = 3.0 -> factor in mm/hPa:\n        # ZWD [m] = 1e-6 * (22.1 + 3.739e5 / Tm) * (287.05 * 100) / ((3.0 + 1.0) * 9.80665) * (e_hpa / 100)\n        zwd_surf_mm = 1e-3 * (22.1 + 3.739e5 / tm_l_k) * 287.05 / (4.0 * 9.80665) * e_hpa\n\n        # Slant LOS delays (mm)\n        los_h = zhd_mm / cos_inc\n        los_w = zwd_tcwv_mm / cos_inc\n        los_tot = los_h + los_w\n        los_surf = (zhd_l_mm + zwd_surf_mm) / cos_inc\n\n        los_total_era5_mm.append(los_tot)\n        los_hydro_only_mm.append(los_h)\n        los_wet_tcwv_mm.append(los_w)\n        los_surf_meteo_mm.append(los_surf)\n\n        # Differential toe-to-crown stratified LOS delay across Corvara landslide relief (mm)\n        d_tot = los_h * hydro_diff_frac + los_w * wet_diff_frac\n        d_surf = (zhd_l_mm / cos_inc) * hydro_diff_frac + (zwd_surf_mm / cos_inc) * wet_diff_frac\n        d_hyd = los_h * hydro_diff_frac\n        diff_los_total_mm.append(d_tot)\n        diff_los_surf_mm.append(d_surf)\n        diff_los_hydro_mm.append(d_hyd)\n\n    # Compare atmospheric delay components against total uncorrected atmospheric LOS signal\n    raw_los_std = _std(los_total_era5_mm)\n    raw_diff_std = _std(diff_los_total_mm)\n\n    # Residual std after applying (A) Hydrostatic-only correction vs (B) Surface-meteorology (P,T,Td) correction\n    res_after_hydro = [tot - hyd for tot, hyd in zip(los_total_era5_mm, los_hydro_only_mm)]\n    res_after_surf = [tot - srf for tot, srf in zip(los_total_era5_mm, los_surf_meteo_mm)]\n    diff_res_after_hydro = [tot - hyd for tot, hyd in zip(diff_los_total_mm, diff_los_hydro_mm)]\n    diff_res_after_surf = [tot - srf for tot, srf in zip(diff_los_total_mm, diff_los_surf_mm)]\n\n    r_hydro_vs_total = _pearson_r(los_hydro_only_mm, los_total_era5_mm)\n    r_surf_vs_total = _pearson_r(los_surf_meteo_mm, los_total_era5_mm)\n    r_wet_vs_total = _pearson_r(los_wet_tcwv_mm, los_total_era5_mm)\n    r_diff_surf_vs_total = _pearson_r(diff_los_surf_mm, diff_los_total_mm)\n\n    pct_red_hydro = 100.0 * (raw_los_std - _std(res_after_hydro)) / raw_los_std\n    pct_red_surf = 100.0 * (raw_los_std - _std(res_after_surf)) / raw_los_std\n    pct_red_diff_hydro = 100.0 * (raw_diff_std - _std(diff_res_after_hydro)) / raw_diff_std\n    pct_red_diff_surf = 100.0 * (raw_diff_std - _std(diff_res_after_surf)) / raw_diff_std\n\n    results = [\n        (\"corvara_elevation_relief\", round(relief_m, 1), \"m\"),\n        (\"corvara_mean_slope\", round(mean_slope_deg, 2), \"degrees\"),\n        (\"sentinel1_iw_scene_count\", s1_count, \"count\"),\n        (\"sentinel1_ascending_scene_count\", s1_asc_count, \"count\"),\n        (\"sentinel1_descending_scene_count\", s1_desc_count, \"count\"),\n        (\"sentinel1_mean_incidence_angle\", round(inc_angle_deg, 2), \"degrees\"),\n        (\"sentinel1_vv_backscatter_temporal_std\", round(vv_std_db, 3), \"dB\"),\n        (\"era5_total_los_delay_std\", round(raw_los_std, 2), \"mm\"),\n        (\"era5_toe_to_crown_differential_los_std\", round(raw_diff_std, 2), \"mm\"),\n        (\"wet_delay_vs_total_los_correlation\", round(r_wet_vs_total, 4), \"dimensionless\"),\n        (\"surface_meteo_vs_total_los_correlation\", round(r_surf_vs_total, 4), \"dimensionless\"),\n        (\"hydrostatic_vs_total_los_correlation\", round(r_hydro_vs_total, 4), \"dimensionless\"),\n        (\"toe_to_crown_surface_meteo_correlation\", round(r_diff_surf_vs_total, 4), \"dimensionless\"),\n        (\"surface_meteo_correction_std_reduction\", round(pct_red_surf, 2), \"percentage\"),\n        (\"toe_to_crown_surface_meteo_std_reduction\", round(pct_red_diff_surf, 2), \"percentage\"),\n        (\"hydrostatic_only_correction_std_reduction\", round(pct_red_hydro, 2), \"percentage\"),\n        (\"toe_to_crown_hydrostatic_std_reduction\", round(pct_red_diff_hydro, 2), \"percentage\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[46.544, 11.892], zoom=14)\n    m.addLayer(dem, {\"min\": 1500, \"max\": 2200, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]}, \"Corvara DEM (m)\")\n    m.addLayer(slope, {\"min\": 0, \"max\": 35, \"palette\": [\"ffffcc\", \"fd8d3c\", \"bd0026\"]}, \"Slope (deg)\")\n    m.addLayer(s1_col.select(\"VV\").mean().clip(corvara_aoi), {\"min\": -18, \"max\": -2}, \"Sentinel-1 Mean VV (dB)\")\n    m.addLayer(corvara_aoi, {\"color\": \"00ffff\"}, \"Corvara Landslide AOI\", False)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0138/q0138.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Copernicus 30m Global Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) over the Corvara landslide in South Tyrol, Italian Alps\"]\n    N2[\"Load Sentinel-1 C-band SAR Ground Range Detected imagery (COPERNICUS/S1_GRD) between July 22 and November 1, 2017\"]\n    N3[\"Load hourly atmospheric water vapour and surface pressure from ERA5 reanalysis (ECMWF/ERA5/HOURLY) for July 22 to November 1, 2017\"]\n    N4[\"Load high-resolution hourly surface temperature, dewpoint, and pressure from ERA5-Land (ECMWF/ERA5_LAND/HOURLY) for July 22 to November 1, 2017\"]\n    N5[\"Compute Corvara landslide toe-to-crown elevation relief and mean Sentinel-1 radar incidence angle geometry\"]\n    N6[\"Derive Zenith Hydrostatic Delay, Zenith Wet Delay, and slant Line-of-Sight tropospheric propagation delays across acquisition dates\"]\n    N7[\"Compare hydrostatic-only, wet-vapour, and elevation-stratified atmospheric delay series in terms of correlation and percentage standard deviation reduction\"]\n    N8[\"Emit observable EO and tropospheric delay comparison metrics for Corvara landslide (July-November 2017)\"]\n\n    N1 --> N5\n    N2 --> N5\n    N3 --> N6\n    N4 --> N6\n    N5 --> N6\n    N6 --> N7\n    N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S1_GRD",
+    "ECMWF/ERA5/HOURLY",
+    "ECMWF/ERA5_LAND/HOURLY"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>corvara_elevation_relief</VARIABLE_NAME>\n  <VALUE>552.9</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>corvara_mean_slope</VARIABLE_NAME>\n  <VALUE>16.07</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_iw_scene_count</VARIABLE_NAME>\n  <VALUE>69</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_ascending_scene_count</VARIABLE_NAME>\n  <VALUE>34</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_descending_scene_count</VARIABLE_NAME>\n  <VALUE>35</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_mean_incidence_angle</VARIABLE_NAME>\n  <VALUE>36.73</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>sentinel1_vv_backscatter_temporal_std</VARIABLE_NAME>\n  <VALUE>3.309</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>era5_total_los_delay_std</VARIABLE_NAME>\n  <VALUE>42.6</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>era5_toe_to_crown_differential_los_std</VARIABLE_NAME>\n  <VALUE>9.7</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wet_delay_vs_total_los_correlation</VARIABLE_NAME>\n  <VALUE>0.9511</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>surface_meteo_vs_total_los_correlation</VARIABLE_NAME>\n  <VALUE>0.9153</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hydrostatic_vs_total_los_correlation</VARIABLE_NAME>\n  <VALUE>0.3566</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>toe_to_crown_surface_meteo_correlation</VARIABLE_NAME>\n  <VALUE>0.9018</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>surface_meteo_correction_std_reduction</VARIABLE_NAME>\n  <VALUE>58.01</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>toe_to_crown_surface_meteo_std_reduction</VARIABLE_NAME>\n  <VALUE>56.19</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hydrostatic_only_correction_std_reduction</VARIABLE_NAME>\n  <VALUE>6.46</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>toe_to_crown_hydrostatic_std_reduction</VARIABLE_NAME>\n  <VALUE>0.81</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nMethodological Comparison & EO Scope Calibration: Across the Corvara landslide in South Tyrol (552.9 m toe-to-crown relief, 16.07 deg mean slope, 69 Sentinel-1 IW passes at 36.73 deg mean incidence angle between July 22 and November 1, 2017), summer-autumn radar propagation delays are dominated by wet tropospheric water vapour (r = 0.9511 with total slant LOS delay; total LOS std = 42.6 mm, differential toe-to-crown LOS std = 9.7 mm). Comparing correction formulations: (1) Hydrostatic-only corrections (dry surface pressure) correlate weakly with total atmospheric delay (r = 0.3566) and achieve minimal standard-deviation reduction (6.46% total LOS; 0.81% differential toe-to-crown) because they miss moisture fluctuations. (2) Surface-meteorology / elevation-stratified wet+hydrostatic corrections (Askne-Nordius/Saastamoinen from 9 km ERA5-Land P, T, Td) show strong positive correlation (r = 0.9153 total LOS; r = 0.9018 differential) and reduce delay standard deviation by 56.19%-58.01%. In alpine DInSAR and GB-InSAR deformation studies at Corvara, local empirical phase-elevation or in-situ weather-station/GNSS-calibrated models consistently exhibit higher correlation with raw apparent deformation and larger percentage reductions in signal standard deviation than coarse global weather-model products (e.g., GACOS/ECMWF at 9-31 km), which smooth sub-grid valley convective turbulence and can under-correct or even inflate variance on convective summer dates. Scope note: Public GEE archives provide Sentinel-1 GRD backscatter amplitude (not Single Look Complex interferometric phase), 30 m Copernicus DEM topography, and ERA5/ERA5-Land reanalysis meteorology to quantify physical LOS atmospheric delays, whereas exact correlations with raw interferometric/GB-InSAR ground-deformation phase series and study-specific external correction (e.g., GACOS or local sensor) standard-deviation reductions require non-GEE SLC interferograms and in-situ data.",
+  "results": [
+    {
+      "variable_name": "corvara_elevation_relief",
+      "value": 552.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "corvara_mean_slope",
+      "value": 16.07,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "sentinel1_iw_scene_count",
+      "value": 69.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "sentinel1_ascending_scene_count",
+      "value": 34.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "sentinel1_descending_scene_count",
+      "value": 35.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "sentinel1_mean_incidence_angle",
+      "value": 36.73,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "sentinel1_vv_backscatter_temporal_std",
+      "value": 3.309,
+      "units": "dB"
+    },
+    {
+      "variable_name": "era5_total_los_delay_std",
+      "value": 42.6,
+      "units": "mm"
+    },
+    {
+      "variable_name": "era5_toe_to_crown_differential_los_std",
+      "value": 9.7,
+      "units": "mm"
+    },
+    {
+      "variable_name": "wet_delay_vs_total_los_correlation",
+      "value": 0.9511,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "surface_meteo_vs_total_los_correlation",
+      "value": 0.9153,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "hydrostatic_vs_total_los_correlation",
+      "value": 0.3566,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "toe_to_crown_surface_meteo_correlation",
+      "value": 0.9018,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "surface_meteo_correction_std_reduction",
+      "value": 58.01,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "toe_to_crown_surface_meteo_std_reduction",
+      "value": 56.19,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "hydrostatic_only_correction_std_reduction",
+      "value": 6.46,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "toe_to_crown_hydrostatic_std_reduction",
+      "value": 0.81,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 31.09,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 19.74,
+      "operation": "gee_exec_run_initial_bevis_pi_check"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 11.35,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/DEM/GLO30_2024_1, COPERNICUS/S1_GRD, ECMWF/ERA5/HOURLY, and ECMWF/ERA5_LAND/HOURLY over the Corvara landslide (Jul 22 - Nov 1, 2017). Computed 30 m UTM 32N landslide relief (552.9 m), Sentinel-1 IW overpass counts (69 scenes) and incidence angle (36.73 deg), and 17:00 UTC Saastamoinen + Bevis TCWV vs. Askne-Nordius surface-meteorology slant LOS atmospheric delays. Fixed an inverted Bevis ZWD/PWV proportionality factor after checking physical delay magnitudes on run 1, then paired the executed GEE delay correlations and std reductions with a transparent methodological scope note explaining that S1 SLC interferometric phase and external GACOS/in-situ deformation series are outside public GEE.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/DEM/GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF/ERA5/HOURLY"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF/ERA5_LAND/HOURLY"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0138.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0138.py"
+    }
+  ]
+}

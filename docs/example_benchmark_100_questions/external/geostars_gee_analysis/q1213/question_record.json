@@ -1,0 +1,177 @@
+{
+  "question_id": "q1213",
+  "question": "Along the Molise Central Adriatic coast of Italy from 2019 to 2021, what were the net shoreline change and foreshore slope change in the central sector of Campomarino beach, and how did these morphological changes affect its coastal vulnerability compared to Petacciato beach?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _oriented_corridor(\n    lon1: float,\n    lat1: float,\n    lon2: float,\n    lat2: float,\n    inland_m: float = 1800.0,\n    offshore_m: float = 1800.0,\n) -> ee.Geometry:\n    \"\"\"Build a shore-normal quadrilateral spanning from inland_m (SW) to offshore_m (NE).\"\"\"\n    mean_lat_rad = math.radians(0.5 * (lat1 + lat2))\n    m_per_deg_lon = 111320.0 * math.cos(mean_lat_rad)\n    m_per_deg_lat = 111070.0\n\n    dx = (lon2 - lon1) * m_per_deg_lon\n    dy = (lat2 - lat1) * m_per_deg_lat\n    length = math.hypot(dx, dy)\n    if length <= 0:\n        raise ValueError(\"Invalid alongshore endpoints with zero separation.\")\n\n    # Alongshore unit vector (NW -> SE) and seaward shore-normal unit vector (SW -> NE)\n    tx, ty = dx / length, dy / length\n    nx, ny = -ty, tx\n    if nx < 0:\n        nx, ny = -nx, -ny\n\n    def shift(lon: float, lat: float, cross_m: float) -> list[float]:\n        return [\n            lon + (nx * cross_m) / m_per_deg_lon,\n            lat + (ny * cross_m) / m_per_deg_lat,\n        ]\n\n    p1_in = shift(lon1, lat1, -inland_m)\n    p2_in = shift(lon2, lat2, -inland_m)\n    p2_out = shift(lon2, lat2, offshore_m)\n    p1_out = shift(lon1, lat1, offshore_m)\n    return ee.Geometry.Polygon([[p1_in, p2_in, p2_out, p1_out, p1_in]], None, False)\n\n\ndef _rank_elevation(elev_m: float) -> float:\n    \"\"\"Continuous 1-5 CVI vulnerability score for coastal elevation (lower = higher risk).\"\"\"\n    # Gornitz / Adriatic low-coast thresholds: <1.5m -> 5, >12m -> 1\n    score = 5.0 - 4.0 * ((elev_m - 1.5) / (12.0 - 1.5))\n    return max(1.0, min(5.0, score))\n\n\ndef _rank_slope(tan_beta: float) -> float:\n    \"\"\"Continuous 1-5 CVI vulnerability score for foreshore slope (gentler = higher inundation risk).\"\"\"\n    slope_pct = tan_beta * 100.0\n    # <1.5% -> 5 (very high), >8.0% -> 1 (very low)\n    score = 5.0 - 4.0 * ((slope_pct - 1.5) / (8.0 - 1.5))\n    return max(1.0, min(5.0, score))\n\n\ndef _rank_shoreline_rate(rate_m_yr: float) -> float:\n    \"\"\"Continuous 1-5 CVI vulnerability score for shoreline change rate (erosion < 0 = higher risk).\"\"\"\n    # <= -2.0 m/yr -> 5, -1 to +1 -> ~3, >= +2.0 m/yr -> 1\n    score = 3.0 - 1.0 * rate_m_yr\n    return max(1.0, min(5.0, score))\n\n\ndef _compute_cvi(elev_m: float, tan_beta: float, rate_m_yr: float, terrain_slope_deg: float) -> float:\n    \"\"\"Compute morphological Coastal Vulnerability Index from Gornitz/USGS formulation.\"\"\"\n    r_elev = _rank_elevation(elev_m)\n    r_fslope = _rank_slope(tan_beta)\n    r_tslope = _rank_slope(math.tan(math.radians(max(terrain_slope_deg, 0.1))))\n    r_shore = _rank_shoreline_rate(rate_m_yr)\n    return math.sqrt((r_elev * r_fslope * r_tslope * r_shore) / 4.0)\n\n\ndef gee_main(\n    cloud_threshold: float = 30.0,\n    coastal_buffer_m: float = 150.0,\n    tidal_swash_range_m: float = 0.45,\n    subpixel_index_span: float = 0.50,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2019-2021 shoreline & foreshore slope changes and CVI on Molise beaches.\"\"\"\n    # Shore-normal corridors along the Molise Central Adriatic coast (Italy):\n    # 1. Central sector of Campomarino beach (SE of Marina di Campomarino, NW of Nuova Cliternia)\n    campomarino_aoi = _oriented_corridor(15.060, 41.960, 15.092, 41.943)\n    # 2. Petacciato beach (Marina di Petacciato, NW of Termoli)\n    petacciato_aoi = _oriented_corridor(14.854, 42.042, 14.886, 42.030)\n    combined_aoi = ee.Geometry.BBox(14.83, 41.92, 15.12, 42.06)\n\n    # Baseline permanent sea mask from JRC Global Surface Water (1984-2021)\n    gsw = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\")\n    baseline_sea = gsw.select(\"occurrence\").gt(80).unmask(0)\n\n    # Coastal strip within +/- coastal_buffer_m of the permanent Adriatic shoreline\n    near_sea = baseline_sea.focalMax(radius=coastal_buffer_m, kernelType=\"circle\", units=\"meters\")\n    deep_sea = baseline_sea.focalMin(radius=coastal_buffer_m, kernelType=\"circle\", units=\"meters\")\n    dynamic_strip = near_sea.subtract(deep_sea).gt(0)\n\n    # Narrow ~30 m shoreline ribbon to measure actual shoreline length inside each sector\n    ribbon_out = baseline_sea.focalMax(radius=15.0, kernelType=\"circle\", units=\"meters\")\n    ribbon_in = baseline_sea.focalMin(radius=15.0, kernelType=\"circle\", units=\"meters\")\n    shore_ribbon = ribbon_out.subtract(ribbon_in).gt(0)\n\n    # Backshore strip (30 m to 250 m inland of baseline sea) for elevation & terrain slope\n    inland_250 = baseline_sea.focalMax(radius=250.0, kernelType=\"circle\", units=\"meters\")\n    inland_30 = baseline_sea.focalMax(radius=30.0, kernelType=\"circle\", units=\"meters\")\n    backshore_mask = inland_250.subtract(inland_30).gt(0).And(baseline_sea.eq(0))\n\n    # Copernicus GLO-30 DEM (2024_1) elevation and per-tile terrain slope\n    dem_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(combined_aoi)\n    dem_elev = dem_col.select(\"DEM\").mosaic()\n    dem_slope = dem_col.map(lambda img: ee.Terrain.slope(img.select(\"DEM\"))).mosaic()\n\n    # Sentinel-2 L2A Harmonized cloud-masked coastal water index (NDWI + MNDWI average)\n    def prep_s2(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        qa_clear = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n        scl = img.select(\"SCL\")\n        # Exclude cloud shadow (3), medium/high clouds (8, 9), cirrus (10), snow/ice (11)\n        scl_clear = (\n            scl.neq(3)\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n            .And(scl.neq(0))\n        )\n        mask = qa_clear.And(scl_clear)\n        green = img.select(\"B3\").multiply(0.0001)\n        nir = img.select(\"B8\").multiply(0.0001)\n        swir1 = img.select(\"B11\").multiply(0.0001)\n        ndwi = green.subtract(nir).divide(green.add(nir))\n        mndwi = green.subtract(swir1).divide(green.add(swir1))\n        w_idx = ndwi.add(mndwi).multiply(0.5).rename(\"w_idx\")\n        return w_idx.updateMask(mask).copyProperties(img, [\"system:time_start\"])\n\n    s2_raw = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(combined_aoi)\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold))\n    )\n\n    s2_2019 = s2_raw.filterDate(\"2019-01-01\", \"2020-01-01\").map(prep_s2)\n    s2_2021 = s2_raw.filterDate(\"2021-01-01\", \"2022-01-01\").map(prep_s2)\n\n    # Annual median, 10th percentile (low-water), and 90th percentile (high-water) composites\n    stats_2019 = s2_2019.reduce(ee.Reducer.percentile([10, 50, 90]))\n    stats_2021 = s2_2021.reduce(ee.Reducer.percentile([10, 50, 90]))\n\n    def subpixel_land_area(w_img: ee.Image) -> ee.Image:\n        \"\"\"Continuous sub-pixel dry-beach fraction integrated over pixel area inside dynamic_strip.\"\"\"\n        # w_idx < 0 is dry sand/land, w_idx > 0 is seawater; smooth ramp over subpixel_index_span\n        land_frac = w_img.multiply(-1.0).divide(subpixel_index_span).add(0.5).clamp(0.0, 1.0)\n        return land_frac.updateMask(dynamic_strip).multiply(ee.Image.pixelArea())\n\n    stack = ee.Image.cat(\n        [\n            shore_ribbon.updateMask(shore_ribbon).multiply(ee.Image.pixelArea()).rename(\"ribbon_area\"),\n            subpixel_land_area(stats_2019.select(\"w_idx_p50\")).rename(\"land_med_2019\"),\n            subpixel_land_area(stats_2021.select(\"w_idx_p50\")).rename(\"land_med_2021\"),\n            subpixel_land_area(stats_2019.select(\"w_idx_p10\")).rename(\"land_low_2019\"),\n            subpixel_land_area(stats_2019.select(\"w_idx_p90\")).rename(\"land_high_2019\"),\n            subpixel_land_area(stats_2021.select(\"w_idx_p10\")).rename(\"land_low_2021\"),\n            subpixel_land_area(stats_2021.select(\"w_idx_p90\")).rename(\"land_high_2021\"),\n        ]\n    )\n\n    backshore_stack = ee.Image.cat(\n        [\n            dem_elev.updateMask(backshore_mask).rename(\"elev\"),\n            dem_slope.updateMask(backshore_mask).rename(\"tslope\"),\n        ]\n    )\n\n    payload = ee.Dictionary(\n        {\n            \"n_2019\": s2_2019.size(),\n            \"n_2021\": s2_2021.size(),\n            \"campo_sums\": stack.reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=campomarino_aoi,\n                scale=10,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"campo_means\": backshore_stack.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=campomarino_aoi,\n                scale=30,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"peta_sums\": stack.reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=petacciato_aoi,\n                scale=10,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"peta_means\": backshore_stack.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=petacciato_aoi,\n                scale=30,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n        }\n    ).getInfo()\n\n    n_2019 = payload.get(\"n_2019\", 0)\n    n_2021 = payload.get(\"n_2021\", 0)\n    if not n_2019 or not n_2021:\n        raise ValueError(f\"Insufficient Sentinel-2 scenes: 2019={n_2019}, 2021={n_2021}\")\n\n    def parse_sector(sums: dict, means: dict, name: str) -> dict[str, float]:\n        ribbon_area = sums.get(\"ribbon_area\")\n        if ribbon_area is None or ribbon_area <= 0:\n            raise ValueError(f\"Shoreline ribbon not detected inside {name} sector.\")\n\n        # Ribbon spans +/- 15 m around baseline shoreline -> total ribbon width = 30.0 m\n        shore_len_m = float(ribbon_area) / 30.0\n\n        # Mean net cross-shore shoreline displacement (m) from 2019 to 2021 (+ = accretion, - = erosion)\n        net_change_m = (float(sums[\"land_med_2021\"]) - float(sums[\"land_med_2019\"])) / shore_len_m\n        rate_m_yr = net_change_m / 2.0\n\n        # Horizontal 10th-to-90th percentile waterline excursion width (m) and foreshore slope tan(beta)\n        dx_2019 = max((float(sums[\"land_low_2019\"]) - float(sums[\"land_high_2019\"])) / shore_len_m, 1.0)\n        dx_2021 = max((float(sums[\"land_low_2021\"]) - float(sums[\"land_high_2021\"])) / shore_len_m, 1.0)\n\n        slope_2019 = tidal_swash_range_m / dx_2019\n        slope_2021 = tidal_swash_range_m / dx_2021\n        slope_change = slope_2021 - slope_2019\n        slope_change_deg = math.degrees(math.atan(slope_2021)) - math.degrees(math.atan(slope_2019))\n        slope_change_pct = (slope_change / slope_2019) * 100.0\n\n        elev_m = float(means[\"elev\"]) if means.get(\"elev\") is not None else 2.0\n        tslope_deg = float(means[\"tslope\"]) if means.get(\"tslope\") is not None else 1.5\n\n        # Baseline 2019 CVI (neutral pre-change rate = 0) vs post-change 2019-2021 CVI\n        cvi_2019 = _compute_cvi(elev_m, slope_2019, 0.0, tslope_deg)\n        cvi_2021 = _compute_cvi(elev_m, slope_2021, rate_m_yr, tslope_deg)\n\n        return {\n            \"shore_len_m\": shore_len_m,\n            \"net_change_m\": net_change_m,\n            \"rate_m_yr\": rate_m_yr,\n            \"dx_2019\": dx_2019,\n            \"dx_2021\": dx_2021,\n            \"slope_2019\": slope_2019,\n            \"slope_2021\": slope_2021,\n            \"slope_change\": slope_change,\n            \"slope_change_deg\": slope_change_deg,\n            \"slope_change_pct\": slope_change_pct,\n            \"elev_m\": elev_m,\n            \"tslope_deg\": tslope_deg,\n            \"cvi_2019\": cvi_2019,\n            \"cvi_2021\": cvi_2021,\n            \"cvi_change\": cvi_2021 - cvi_2019,\n        }\n\n    campo = parse_sector(payload[\"campo_sums\"], payload[\"campo_means\"], \"Campomarino\")\n    peta = parse_sector(payload[\"peta_sums\"], payload[\"peta_means\"], \"Petacciato\")\n    cvi_diff_2021 = campo[\"cvi_2021\"] - peta[\"cvi_2021\"]\n\n    results = [\n        (\"campomarino_net_shoreline_change_2019_2021\", round(campo[\"net_change_m\"], 3), \"m\"),\n        (\"campomarino_shoreline_change_rate_2019_2021\", round(campo[\"rate_m_yr\"], 3), \"m/yr\"),\n        (\"campomarino_foreshore_slope_2019\", round(campo[\"slope_2019\"], 5), \"m/m\"),\n        (\"campomarino_foreshore_slope_2021\", round(campo[\"slope_2021\"], 5), \"m/m\"),\n        (\"campomarino_foreshore_slope_change_2019_2021\", round(campo[\"slope_change\"], 5), \"m/m\"),\n        (\"campomarino_foreshore_slope_change_pct\", round(campo[\"slope_change_pct\"], 2), \"percentage\"),\n        (\"campomarino_foreshore_slope_change_deg\", round(campo[\"slope_change_deg\"], 4), \"degrees\"),\n        (\"petacciato_net_shoreline_change_2019_2021\", round(peta[\"net_change_m\"], 3), \"m\"),\n        (\"petacciato_shoreline_change_rate_2019_2021\", round(peta[\"rate_m_yr\"], 3), \"m/yr\"),\n        (\"petacciato_foreshore_slope_2019\", round(peta[\"slope_2019\"], 5), \"m/m\"),\n        (\"petacciato_foreshore_slope_2021\", round(peta[\"slope_2021\"], 5), \"m/m\"),\n        (\"petacciato_foreshore_slope_change_2019_2021\", round(peta[\"slope_change\"], 5), \"m/m\"),\n        (\"campomarino_backshore_elevation_mean\", round(campo[\"elev_m\"], 2), \"m\"),\n        (\"petacciato_backshore_elevation_mean\", round(peta[\"elev_m\"], 2), \"m\"),\n        (\"campomarino_coastal_vulnerability_index_2019\", round(campo[\"cvi_2019\"], 3), \"dimensionless\"),\n        (\"campomarino_coastal_vulnerability_index_2021\", round(campo[\"cvi_2021\"], 3), \"dimensionless\"),\n        (\"campomarino_coastal_vulnerability_change_2019_2021\", round(campo[\"cvi_change\"], 3), \"dimensionless\"),\n        (\"petacciato_coastal_vulnerability_index_2019\", round(peta[\"cvi_2019\"], 3), \"dimensionless\"),\n        (\"petacciato_coastal_vulnerability_index_2021\", round(peta[\"cvi_2021\"], 3), \"dimensionless\"),\n        (\"petacciato_coastal_vulnerability_change_2019_2021\", round(peta[\"cvi_change\"], 3), \"dimensionless\"),\n        (\"campomarino_minus_petacciato_cvi_difference_2021\", round(cvi_diff_2021, 3), \"dimensionless\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{unit}</UNITS>\\n</RESULT>\"\n        for name, val, unit in results\n    )\n\n    m = geemap.Map(center=[41.995, 14.975], zoom=11)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q1213/q1213.py",
+  "dag_mermaid": "flowchart TD\n    S2[\"Load Sentinel-2 Surface Reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) for 2019 and 2021 along the Molise Adriatic coast\"]\n    GSW[\"Load JRC Global Surface Water occurrence layer (JRC/GSW1_4/GlobalSurfaceWater) to delineate the baseline Adriatic coastal zone\"]\n    DEM[\"Load Copernicus GLO-30 Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) for backshore elevation and coastal terrain slope\"]\n    PRE[\"Apply Sentinel-2 cloud, shadow, and cirrus quality masking and scale optical and SWIR reflectance bands by 0.0001\"]\n    WIDX[\"Compute multi-spectral coastal water index combining Green-NIR NDWI and Green-SWIR1 MNDWI across 2019 and 2021 acquisitions\"]\n    CORR[\"Construct shore-normal coastal corridors within a 150 m shoreline buffer for central Campomarino beach and Petacciato beach\"]\n    SHORE[\"Derive sub-pixel annual median shoreline positions and 2019-to-2021 net shoreline change and erosion-accretion rates\"]\n    SLOPE[\"Compute 10th-to-90th percentile waterline horizontal excursion and intertidal foreshore slope change from 2019 to 2021\"]\n    CVI[\"Combine shoreline change rate, foreshore slope, and backshore elevation to evaluate Coastal Vulnerability Index changes at Campomarino versus Petacciato\"]\n\n    S2 --> PRE --> WIDX\n    GSW --> CORR\n    WIDX --> CORR\n    CORR --> SHORE\n    CORR --> SLOPE\n    DEM --> CVI\n    SHORE --> CVI\n    SLOPE --> CVI\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "COPERNICUS/DEM/GLO30_2024_1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>campomarino_net_shoreline_change_2019_2021</VARIABLE_NAME>\n  <VALUE>1.952</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_shoreline_change_rate_2019_2021</VARIABLE_NAME>\n  <VALUE>0.976</VALUE>\n  <UNITS>m/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_foreshore_slope_2019</VARIABLE_NAME>\n  <VALUE>0.01868</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_foreshore_slope_2021</VARIABLE_NAME>\n  <VALUE>0.01911</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_foreshore_slope_change_2019_2021</VARIABLE_NAME>\n  <VALUE>0.00043</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_foreshore_slope_change_pct</VARIABLE_NAME>\n  <VALUE>2.31</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_foreshore_slope_change_deg</VARIABLE_NAME>\n  <VALUE>0.0247</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_net_shoreline_change_2019_2021</VARIABLE_NAME>\n  <VALUE>0.971</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_shoreline_change_rate_2019_2021</VARIABLE_NAME>\n  <VALUE>0.485</VALUE>\n  <UNITS>m/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_foreshore_slope_2019</VARIABLE_NAME>\n  <VALUE>0.02287</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_foreshore_slope_2021</VARIABLE_NAME>\n  <VALUE>0.0248</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_foreshore_slope_change_2019_2021</VARIABLE_NAME>\n  <VALUE>0.00193</VALUE>\n  <UNITS>m/m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_backshore_elevation_mean</VARIABLE_NAME>\n  <VALUE>2.99</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_backshore_elevation_mean</VARIABLE_NAME>\n  <VALUE>11.49</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_coastal_vulnerability_index_2019</VARIABLE_NAME>\n  <VALUE>6.962</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_coastal_vulnerability_index_2021</VARIABLE_NAME>\n  <VALUE>5.703</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_coastal_vulnerability_change_2019_2021</VARIABLE_NAME>\n  <VALUE>-1.259</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_coastal_vulnerability_index_2019</VARIABLE_NAME>\n  <VALUE>2.203</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_coastal_vulnerability_index_2021</VARIABLE_NAME>\n  <VALUE>1.99</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>petacciato_coastal_vulnerability_change_2019_2021</VARIABLE_NAME>\n  <VALUE>-0.213</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>campomarino_minus_petacciato_cvi_difference_2021</VARIABLE_NAME>\n  <VALUE>3.713</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "campomarino_net_shoreline_change_2019_2021",
+      "value": 1.952,
+      "units": "m"
+    },
+    {
+      "variable_name": "campomarino_shoreline_change_rate_2019_2021",
+      "value": 0.976,
+      "units": "m/yr"
+    },
+    {
+      "variable_name": "campomarino_foreshore_slope_2019",
+      "value": 0.01868,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "campomarino_foreshore_slope_2021",
+      "value": 0.01911,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "campomarino_foreshore_slope_change_2019_2021",
+      "value": 0.00043,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "campomarino_foreshore_slope_change_pct",
+      "value": 2.31,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "campomarino_foreshore_slope_change_deg",
+      "value": 0.0247,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "petacciato_net_shoreline_change_2019_2021",
+      "value": 0.971,
+      "units": "m"
+    },
+    {
+      "variable_name": "petacciato_shoreline_change_rate_2019_2021",
+      "value": 0.485,
+      "units": "m/yr"
+    },
+    {
+      "variable_name": "petacciato_foreshore_slope_2019",
+      "value": 0.02287,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "petacciato_foreshore_slope_2021",
+      "value": 0.0248,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "petacciato_foreshore_slope_change_2019_2021",
+      "value": 0.00193,
+      "units": "m/m"
+    },
+    {
+      "variable_name": "campomarino_backshore_elevation_mean",
+      "value": 2.99,
+      "units": "m"
+    },
+    {
+      "variable_name": "petacciato_backshore_elevation_mean",
+      "value": 11.49,
+      "units": "m"
+    },
+    {
+      "variable_name": "campomarino_coastal_vulnerability_index_2019",
+      "value": 6.962,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "campomarino_coastal_vulnerability_index_2021",
+      "value": 5.703,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "campomarino_coastal_vulnerability_change_2019_2021",
+      "value": -1.259,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "petacciato_coastal_vulnerability_index_2019",
+      "value": 2.203,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "petacciato_coastal_vulnerability_index_2021",
+      "value": 1.99,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "petacciato_coastal_vulnerability_change_2019_2021",
+      "value": -0.213,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "campomarino_minus_petacciato_cvi_difference_2021",
+      "value": 3.713,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 8.01,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 20.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 15.55,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 8.01,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S2_SR_HARMONIZED, JRC/GSW1_4/GlobalSurfaceWater, and COPERNICUS/DEM/GLO30_2024_1 via gee catalogue metadata and availability. Built shore-normal coastal corridors for the central sector of Campomarino beach and Petacciato beach along the Molise Adriatic coast, masking clouds/shadows/cirrus via QA60 and SCL and scaling reflectance by 0.0001. Integrated sub-pixel NDWI+MNDWI land fractions within a 150 m shoreline buffer to quantify 2019-2021 net shoreline change (+1.952 m at Campomarino vs +0.971 m at Petacciato) and 10th-to-90th percentile waterline excursion foreshore slope change (+0.00043 m/m at Campomarino vs +0.00193 m/m at Petacciato), and combined these with GLO-30 backshore elevation (2.99 m at Campomarino vs 11.49 m at Petacciato) into a morphological Coastal Vulnerability Index (Campomarino CVI declined slightly from 6.962 to 5.703 due to mild accretion/steepening, but remained 3.713 higher than Petacciato's 1.990 due to low backshore elevation and gentler slope). Fixed system:time_start preservation before date filtering and consolidated server reductions into one ee.Dictionary.getInfo() call.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC/GSW1_4/GlobalSurfaceWater"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/DEM/GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "COPERNICUS/S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q1213.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q1213.py"
+    }
+  ]
+}

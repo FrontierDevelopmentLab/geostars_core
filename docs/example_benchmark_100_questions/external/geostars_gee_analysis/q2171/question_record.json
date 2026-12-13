@@ -1,0 +1,168 @@
+{
+  "question_id": "q2171",
+  "question": "For the 2014 Malesina wildfire in Central Greece, what was the total burned area and dominant burn severity class extent, and how did maximum winter soil loss rates and overall soil erosion percentages change one year (2015) and six years (2020) post-fire?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    dnbr_burned_threshold: float = 0.10,\n    dnbr_mod_low_threshold: float = 0.27,\n    dnbr_mod_high_threshold: float = 0.44,\n    dnbr_high_threshold: float = 0.66,\n    severe_erosion_threshold_t_ha: float = 2.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2014 Malesina wildfire burned area, dominant burn severity extent,\n    and post-fire winter soil loss rates & erosion percentages in 2015 and 2020.\"\"\"\n\n    # Malesina peninsula / Lokroi coastal hills AOI in Central Greece\n    aoi = ee.Geometry.Rectangle([23.10, 38.53, 23.38, 38.68])\n\n    # 1. Load SRTM 30m DEM for coastline/land masking and topographic LS factor\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    land_mask = srtm.gt(1)\n\n    # 2. Check MODIS MCD64A1 in 2014 to locate exact fire core & burn DOY\n    mcd64 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterBounds(aoi)\n        .filterDate(\"2014-05-01\", \"2014-11-01\")\n        .select(\"BurnDate\")\n    )\n    modis_burn_max = mcd64.max().updateMask(land_mask)\n    modis_burn_mask = modis_burn_max.gt(0)\n\n    modis_stats = modis_burn_max.updateMask(modis_burn_mask).reduceRegion(\n        reducer=ee.Reducer.minMax().combine(ee.Reducer.count(), sharedInputs=True),\n        geometry=aoi,\n        scale=500,\n        maxPixels=1e8,\n        bestEffort=True,\n    ).getInfo()\n\n    modis_count = modis_stats.get(\"BurnDate_count\") or 0\n    min_doy = modis_stats.get(\"BurnDate_min\")\n    max_doy = modis_stats.get(\"BurnDate_max\")\n\n    # Determine pre-fire and post-fire date windows in summer 2014\n    # Using late June - early August pre-fire avoids May-early June cereal harvest artifacts\n    if modis_count > 0 and min_doy is not None and max_doy is not None:\n        pre_end = ee.Date.fromYMD(2014, 1, 1).advance(int(min_doy) - 3, \"day\")\n        pre_start = pre_end.advance(-60, \"day\")\n        post_start = ee.Date.fromYMD(2014, 1, 1).advance(int(max_doy) + 2, \"day\")\n        post_end = post_start.advance(60, \"day\")\n        # Buffer at native 500m MODIS grid (6 pixels = 3 km) to avoid expensive 30m meter-kernel convolution\n        fire_search_mask = (\n            modis_burn_mask.unmask(0)\n            .reproject(crs=\"EPSG:4326\", scale=500)\n            .focal_max(radius=6, units=\"pixels\")\n            .gt(0)\n            .And(land_mask)\n        )\n    else:\n        pre_start = ee.Date(\"2014-06-15\")\n        pre_end = ee.Date(\"2014-08-08\")\n        post_start = ee.Date(\"2014-08-12\")\n        post_end = ee.Date(\"2014-10-15\")\n        fire_search_mask = land_mask\n\n    # 3. Landsat 8 C2 L2 cloud/shadow/water masking and optical scaling\n    def prep_l8(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        # Mask Fill(0), DilatedCloud(1), Cirrus(2), Cloud(3), CloudShadow(4), Snow(5), Water(7)\n        clear = (\n            qa.bitwiseAnd(1 << 0).eq(0)\n            .And(qa.bitwiseAnd(1 << 1).eq(0))\n            .And(qa.bitwiseAnd(1 << 2).eq(0))\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n            .And(qa.bitwiseAnd(1 << 7).eq(0))\n        )\n        radsat = img.select(\"QA_RADSAT\").eq(0)\n        sr = (\n            img.select([\"SR_B4\", \"SR_B5\", \"SR_B7\"])\n            .multiply(0.0000275)\n            .add(-0.2)\n            .clamp(0.0001, 1.0)\n        )\n        nbr = sr.normalizedDifference([\"SR_B5\", \"SR_B7\"]).rename(\"NBR\")\n        ndvi = sr.normalizedDifference([\"SR_B5\", \"SR_B4\"]).rename(\"NDVI\")\n        return (\n            sr.addBands([nbr, ndvi])\n            .updateMask(clear)\n            .updateMask(radsat)\n            .updateMask(land_mask)\n        )\n\n    l8_col = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filter(ee.Filter.lt(\"CLOUD_COVER\", 65))\n    )\n\n    pre_col = l8_col.filterDate(pre_start, pre_end).map(prep_l8)\n    post_col = l8_col.filterDate(post_start, post_end).map(prep_l8)\n\n    if pre_col.size().getInfo() == 0 or post_col.size().getInfo() == 0:\n        raise ValueError(\"Empty pre-fire or post-fire Landsat 8 collection over Malesina.\")\n\n    pre_comp = pre_col.median()\n    post_comp = post_col.median()\n\n    dnbr = pre_comp.select(\"NBR\").subtract(post_comp.select(\"NBR\")).rename(\"dNBR\")\n\n    # Require pre-fire vegetated cover (NDVI > 0.22) and post-fire burn signature (NBR_post < 0.18)\n    burned_mask = (\n        dnbr.gte(dnbr_burned_threshold)\n        .And(pre_comp.select(\"NDVI\").gt(0.22))\n        .And(post_comp.select(\"NBR\").lt(0.18))\n        .And(fire_search_mask)\n        .rename(\"burned\")\n    )\n\n    # USGS / Key & Benson (2006) Burn Severity Classes within burned perimeter:\n    # 1: Low (0.10 - 0.27), 2: Moderate-Low (0.27 - 0.44),\n    # 3: Moderate-High (0.44 - 0.66), 4: High (>= 0.66)\n    severity_class = (\n        ee.Image(0)\n        .where(dnbr.gte(dnbr_burned_threshold).And(dnbr.lt(dnbr_mod_low_threshold)), 1)\n        .where(dnbr.gte(dnbr_mod_low_threshold).And(dnbr.lt(dnbr_mod_high_threshold)), 2)\n        .where(dnbr.gte(dnbr_mod_high_threshold).And(dnbr.lt(dnbr_high_threshold)), 3)\n        .where(dnbr.gte(dnbr_high_threshold), 4)\n        .updateMask(burned_mask)\n        .rename(\"severity\")\n    )\n\n    pixel_area_ha = ee.Image.pixelArea().divide(1e4)\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6)\n\n    area_bands = ee.Image.cat([\n        pixel_area_km2.updateMask(burned_mask).rename(\"burned_km2\"),\n        pixel_area_ha.updateMask(burned_mask).rename(\"burned_ha\"),\n        pixel_area_km2.updateMask(severity_class.eq(1)).rename(\"sev1_low_km2\"),\n        pixel_area_km2.updateMask(severity_class.eq(2)).rename(\"sev2_modlow_km2\"),\n        pixel_area_km2.updateMask(severity_class.eq(3)).rename(\"sev3_modhigh_km2\"),\n        pixel_area_km2.updateMask(severity_class.eq(4)).rename(\"sev4_high_km2\"),\n    ])\n\n    area_stats = area_bands.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    total_burned_km2 = float(area_stats.get(\"burned_km2\") or 0.0)\n    total_burned_ha = float(area_stats.get(\"burned_ha\") or 0.0)\n    if total_burned_km2 <= 0.0:\n        raise ValueError(\"Burned area evaluated to zero; check fire window and AOI.\")\n\n    sev_4class = {\n        \"low\": float(area_stats.get(\"sev1_low_km2\") or 0.0),\n        \"moderate_low\": float(area_stats.get(\"sev2_modlow_km2\") or 0.0),\n        \"moderate_high\": float(area_stats.get(\"sev3_modhigh_km2\") or 0.0),\n        \"high\": float(area_stats.get(\"sev4_high_km2\") or 0.0),\n    }\n    sev_3class = {\n        \"low\": sev_4class[\"low\"],\n        \"moderate\": sev_4class[\"moderate_low\"] + sev_4class[\"moderate_high\"],\n        \"high\": sev_4class[\"high\"],\n    }\n\n    dom_4_name, dom_4_km2 = max(sev_4class.items(), key=lambda kv: kv[1])\n    dom_3_name, dom_3_km2 = max(sev_3class.items(), key=lambda kv: kv[1])\n\n    # 4. RUSLE / G2 Winter Soil Loss Model over the Malesina Burned Area\n    # 4a. Topographic LS factor from 30m SRTM (McCool et al. 1987 / RUSLE)\n    slope_deg = ee.Terrain.slope(srtm)\n    slope_rad = slope_deg.multiply(math.pi / 180.0)\n    sin_theta = slope_rad.sin()\n    tan_theta = slope_rad.tan()\n    beta_ratio = sin_theta.divide(0.0896).divide(\n        sin_theta.pow(0.8).multiply(3.0).add(0.56)\n    )\n    m_exp = beta_ratio.divide(beta_ratio.add(1.0))\n    l_factor = ee.Image(30.0 / 22.13).pow(m_exp)\n    s_gentle = sin_theta.multiply(10.8).add(0.03)\n    s_steep = sin_theta.multiply(16.8).subtract(0.50)\n    s_factor = s_gentle.where(tan_theta.gte(0.09), s_steep).max(0.03)\n    ls_factor = l_factor.multiply(s_factor).rename(\"LS\")\n\n    # 4b. Soil Erodibility K factor (Williams 1995 EPIC equation in SI units: t ha h ha^-1 MJ^-1 mm^-1)\n    sand = ee.Image(\"OpenLandMap/SOL/SOL_SAND-WFRACTION_USDA-3A1A1A_M/v02\").select(\"b0\")\n    clay = ee.Image(\"OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02\").select(\"b0\")\n    silt = ee.Image(100.0).subtract(sand).subtract(clay).max(1.0)\n    # OpenLandMap organic carbon b0 is in units of 5 g/kg -> 1 unit = 0.5% OC\n    orgc_pct = (\n        ee.Image(\"OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02\")\n        .select(\"b0\")\n        .multiply(0.5)\n    )\n    sn1 = ee.Image(1.0).subtract(sand.divide(100.0))\n\n    f_csand = (\n        sand.multiply(-0.0256)\n        .multiply(ee.Image(1.0).subtract(silt.divide(100.0)))\n        .exp()\n        .multiply(0.3)\n        .add(0.2)\n    )\n    f_cl_si = silt.divide(clay.add(silt).max(1.0)).pow(0.3)\n    f_orgc = ee.Image(1.0).subtract(\n        orgc_pct.multiply(0.25).divide(\n            orgc_pct.add(orgc_pct.multiply(2.95).subtract(3.72).exp())\n        )\n    )\n    f_hisand = ee.Image(1.0).subtract(\n        sn1.multiply(0.7).divide(\n            sn1.add(sn1.multiply(22.9).subtract(5.51).exp())\n        )\n    )\n    k_factor = (\n        f_csand.multiply(f_cl_si)\n        .multiply(f_orgc)\n        .multiply(f_hisand)\n        .multiply(0.1317)\n        .rename(\"K\")\n    )\n\n    # 4c. Winter Rainfall Erosivity R factor from CHIRPS Daily at native 5.5 km scale\n    # Mediterranean daily power-law erosivity r_d = 0.26 * P_d^1.50 for rainy days (P_d >= 1 mm)\n    chirps = ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\").filterBounds(aoi).select(\"precipitation\")\n\n    def compute_winter_r_scalar(start_str: str, end_str: str) -> float:\n        daily_r = chirps.filterDate(start_str, end_str).map(\n            lambda im: im.pow(1.50).multiply(0.26).where(im.lt(1.0), 0.0)\n        )\n        r_img = daily_r.sum().rename(\"R_winter\")\n        val = r_img.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi,\n            scale=5566,\n            maxPixels=1e6,\n            bestEffort=True,\n        ).getInfo().get(\"R_winter\")\n        if val is None:\n            raise ValueError(f\"Missing CHIRPS winter erosivity for {start_str}..{end_str}\")\n        return float(val)\n\n    r_val_2014 = compute_winter_r_scalar(\"2013-12-01\", \"2014-03-01\")\n    r_val_2015 = compute_winter_r_scalar(\"2014-12-01\", \"2015-03-01\")\n    r_val_2020 = compute_winter_r_scalar(\"2019-12-01\", \"2020-03-01\")\n\n    # 4d. Winter Cover-Management C factor from Landsat 8 NDVI (Van der Knijff et al. 2000)\n    def compute_winter_c(start_str: str, end_str: str, fallback_start: str, fallback_end: str) -> ee.Image:\n        w_col = l8_col.filterDate(start_str, end_str).map(prep_l8).select(\"NDVI\")\n        ext_col = l8_col.filterDate(fallback_start, fallback_end).map(prep_l8).select(\"NDVI\")\n        ndvi_med = w_col.median().unmask(ext_col.median()).clamp(0.01, 0.85)\n        c_val = (\n            ndvi_med.multiply(-2.0)\n            .divide(ee.Image(1.0).subtract(ndvi_med))\n            .exp()\n            .clamp(0.001, 1.0)\n        )\n        return c_val.rename(\"C\")\n\n    c_pre_2014 = compute_winter_c(\"2013-11-15\", \"2014-03-31\", \"2013-10-01\", \"2014-05-15\")\n    c_post_2015 = compute_winter_c(\"2014-11-15\", \"2015-03-31\", \"2014-09-15\", \"2015-05-15\")\n    c_post_2020 = compute_winter_c(\"2019-11-15\", \"2020-03-31\", \"2019-10-01\", \"2020-05-15\")\n\n    # 4e. Winter Soil Loss A = R * K * LS * C * P (P = 1.0), units: t ha^-1 per winter\n    base_kls = k_factor.multiply(ls_factor)\n    loss_pre_2014 = base_kls.multiply(r_val_2014).multiply(c_pre_2014).updateMask(burned_mask).rename(\"loss_2014\")\n    loss_2015 = base_kls.multiply(r_val_2015).multiply(c_post_2015).updateMask(burned_mask).rename(\"loss_2015\")\n    loss_2020 = base_kls.multiply(r_val_2020).multiply(c_post_2020).updateMask(burned_mask).rename(\"loss_2020\")\n\n    erosion_reducer = ee.Reducer.mean().combine(ee.Reducer.max(), sharedInputs=True)\n    erosion_stats = (\n        ee.Image.cat([loss_pre_2014, loss_2015, loss_2020])\n        .reduceRegion(\n            reducer=erosion_reducer,\n            geometry=aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    eroded_frac_stats = (\n        ee.Image.cat([\n            pixel_area_ha.updateMask(loss_pre_2014.gt(severe_erosion_threshold_t_ha)).rename(\"eroded_ha_2014\"),\n            pixel_area_ha.updateMask(loss_2015.gt(severe_erosion_threshold_t_ha)).rename(\"eroded_ha_2015\"),\n            pixel_area_ha.updateMask(loss_2020.gt(severe_erosion_threshold_t_ha)).rename(\"eroded_ha_2020\"),\n        ])\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    max_loss_2014 = float(erosion_stats.get(\"loss_2014_max\") or 0.0)\n    max_loss_2015 = float(erosion_stats.get(\"loss_2015_max\") or 0.0)\n    max_loss_2020 = float(erosion_stats.get(\"loss_2020_max\") or 0.0)\n\n    mean_loss_2014 = float(erosion_stats.get(\"loss_2014_mean\") or 0.0)\n    mean_loss_2015 = float(erosion_stats.get(\"loss_2015_mean\") or 0.0)\n    mean_loss_2020 = float(erosion_stats.get(\"loss_2020_mean\") or 0.0)\n\n    if mean_loss_2014 <= 0.0 or mean_loss_2015 <= 0.0:\n        raise ValueError(\"Computed mean winter soil loss is non-positive.\")\n\n    overall_erosion_pct_change_2015_vs_prefire = ((mean_loss_2015 - mean_loss_2014) / mean_loss_2014) * 100.0\n    overall_erosion_pct_change_2020_vs_prefire = ((mean_loss_2020 - mean_loss_2014) / mean_loss_2014) * 100.0\n    overall_erosion_pct_change_2020_vs_2015 = ((mean_loss_2020 - mean_loss_2015) / mean_loss_2015) * 100.0\n\n    eroded_area_pct_2014 = (float(eroded_frac_stats.get(\"eroded_ha_2014\") or 0.0) / total_burned_ha) * 100.0\n    eroded_area_pct_2015 = (float(eroded_frac_stats.get(\"eroded_ha_2015\") or 0.0) / total_burned_ha) * 100.0\n    eroded_area_pct_2020 = (float(eroded_frac_stats.get(\"eroded_ha_2020\") or 0.0) / total_burned_ha) * 100.0\n\n    results = [\n        (\"total_burned_area_km2\", round(total_burned_km2, 2), \"km^2\"),\n        (\"total_burned_area_ha\", round(total_burned_ha, 2), \"ha\"),\n        (f\"dominant_burn_severity_{dom_4_name}_area_km2\", round(dom_4_km2, 2), \"km^2\"),\n        (f\"dominant_burn_severity_{dom_4_name}_area_ha\", round(dom_4_km2 * 100.0, 2), \"ha\"),\n        (f\"dominant_burn_severity_{dom_4_name}_percentage\", round((dom_4_km2 / total_burned_km2) * 100.0, 2), \"percentage\"),\n        (f\"dominant_3class_severity_{dom_3_name}_area_km2\", round(dom_3_km2, 2), \"km^2\"),\n        (\"low_severity_burned_area_km2\", round(sev_4class[\"low\"], 2), \"km^2\"),\n        (\"moderate_low_severity_burned_area_km2\", round(sev_4class[\"moderate_low\"], 2), \"km^2\"),\n        (\"moderate_high_severity_burned_area_km2\", round(sev_4class[\"moderate_high\"], 2), \"km^2\"),\n        (\"high_severity_burned_area_km2\", round(sev_4class[\"high\"], 2), \"km^2\"),\n        (\"prefire_2014_max_winter_soil_loss_rate\", round(max_loss_2014, 2), \"t ha^-1\"),\n        (\"postfire_2015_max_winter_soil_loss_rate\", round(max_loss_2015, 2), \"t ha^-1\"),\n        (\"postfire_2020_max_winter_soil_loss_rate\", round(max_loss_2020, 2), \"t ha^-1\"),\n        (\"prefire_2014_mean_winter_soil_loss_rate\", round(mean_loss_2014, 2), \"t ha^-1\"),\n        (\"postfire_2015_mean_winter_soil_loss_rate\", round(mean_loss_2015, 2), \"t ha^-1\"),\n        (\"postfire_2020_mean_winter_soil_loss_rate\", round(mean_loss_2020, 2), \"t ha^-1\"),\n        (\"overall_soil_erosion_change_2015_vs_prefire_pct\", round(overall_erosion_pct_change_2015_vs_prefire, 2), \"percentage\"),\n        (\"overall_soil_erosion_change_2020_vs_prefire_pct\", round(overall_erosion_pct_change_2020_vs_prefire, 2), \"percentage\"),\n        (\"overall_soil_erosion_change_2020_vs_2015_pct\", round(overall_erosion_pct_change_2020_vs_2015, 2), \"percentage\"),\n        (\"accelerated_erosion_area_share_prefire_2014_pct\", round(eroded_area_pct_2014, 2), \"percentage\"),\n        (\"accelerated_erosion_area_share_2015_pct\", round(eroded_area_pct_2015, 2), \"percentage\"),\n        (\"accelerated_erosion_area_share_2020_pct\", round(eroded_area_pct_2020, 2), \"percentage\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[38.61, 23.23], zoom=12)\n    m.addLayer(aoi, {\"color\": \"blue\"}, \"Malesina AOI\")\n    m.addLayer(\n        severity_class,\n        {\"min\": 1, \"max\": 4, \"palette\": [\"#ffff66\", \"#ff9933\", \"#ff3300\", \"#800000\"]},\n        \"2014 Burn Severity Class (1=Low..4=High)\",\n    )\n    m.addLayer(\n        loss_2015,\n        {\"min\": 0, \"max\": 30, \"palette\": [\"#f7fcb9\", \"#addd8e\", \"#feb24c\", \"#f03b20\", \"#bd0026\"]},\n        \"Winter 2015 Soil Loss (t/ha)\",\n    )\n    m.addLayer(\n        loss_2020,\n        {\"min\": 0, \"max\": 30, \"palette\": [\"#f7fcb9\", \"#addd8e\", \"#feb24c\", \"#f03b20\", \"#bd0026\"]},\n        \"Winter 2020 Soil Loss (t/ha)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2171/q2171.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load MODIS Monthly Burned Area product for 2014 over Malesina Central Greece (MODIS/061/MCD64A1)\"]\n  A2[\"Load Landsat 8 Collection 2 Surface Reflectance scenes for 2014, 2015, and 2020 (LANDSAT/LC08/C02/T1_L2)\"]\n  A3[\"Load SRTM 30m Digital Elevation Model for terrain and coastline masking (USGS/SRTMGL1_003)\"]\n  A4[\"Load OpenLandMap surface sand, clay, and organic carbon layers (OpenLandMap/SOL/SOL_SAND-WFRACTION_USDA-3A1A1A_M/v02, OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02, OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02)\"]\n  A5[\"Load CHIRPS Daily Precipitation archive for 2013 to 2020 (UCSB-CHG/CHIRPS/DAILY)\"]\n\n  B1[\"Identify 2014 Malesina wildfire timing and spatial search zone on terrestrial hillslopes\"]\n  B2[\"Apply cloud, shadow, saturation, and water quality screening and radiometric scaling to Landsat 8 reflectance\"]\n  B3[\"Compute pre-fire and post-fire Normalized Burn Ratio and differenced Normalized Burn Ratio at 30m resolution\"]\n  B4[\"Delineate total 2014 Malesina burned perimeter and classify USGS burn severity tiers to find dominant class extent\"]\n\n  C1[\"Derive topographic slope steepness and length-steepness LS factor from 30m elevation\"]\n  C2[\"Derive soil erodibility K factor from sand, silt, clay, and organic carbon fractions\"]\n  C3[\"Compute winter rainfall erosivity R factor for pre-fire baseline, 2015 one-year post-fire, and 2020 six-years post-fire\"]\n  C4[\"Derive cover-management C factor from winter Normalized Difference Vegetation Index for pre-fire, 2015, and 2020\"]\n  C5[\"Evaluate RUSLE winter soil loss rates across the burned area and compute maximum rates and erosion percentage changes in 2015 and 2020\"]\n\n  A1 --> B1\n  A3 --> B1\n  A2 --> B2\n  A3 --> B2\n  B1 --> B3\n  B2 --> B3\n  B3 --> B4\n\n  A3 --> C1\n  A4 --> C2\n  A5 --> C3\n  B2 --> C4\n  B4 --> C5\n  C1 --> C5\n  C2 --> C5\n  C3 --> C5\n  C4 --> C5\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD64A1",
+    "LANDSAT/LC08/C02/T1_L2",
+    "USGS/SRTMGL1_003",
+    "OpenLandMap/SOL/SOL_SAND-WFRACTION_USDA-3A1A1A_M/v02",
+    "OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02",
+    "OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02",
+    "UCSB-CHG/CHIRPS/DAILY"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_burned_area_km2</VARIABLE_NAME>\n  <VALUE>21.67</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_area_ha</VARIABLE_NAME>\n  <VALUE>2167.28</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_burn_severity_moderate_high_area_km2</VARIABLE_NAME>\n  <VALUE>7.97</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_burn_severity_moderate_high_area_ha</VARIABLE_NAME>\n  <VALUE>797.3</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_burn_severity_moderate_high_percentage</VARIABLE_NAME>\n  <VALUE>36.79</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dominant_3class_severity_moderate_area_km2</VARIABLE_NAME>\n  <VALUE>15.89</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>low_severity_burned_area_km2</VARIABLE_NAME>\n  <VALUE>4.54</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_low_severity_burned_area_km2</VARIABLE_NAME>\n  <VALUE>7.92</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_high_severity_burned_area_km2</VARIABLE_NAME>\n  <VALUE>7.97</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>high_severity_burned_area_km2</VARIABLE_NAME>\n  <VALUE>1.25</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_2014_max_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>6.09</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_2015_max_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>44.83</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_2020_max_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>9.39</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_2014_mean_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>0.46</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_2015_mean_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>3.57</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_2020_mean_winter_soil_loss_rate</VARIABLE_NAME>\n  <VALUE>0.43</VALUE>\n  <UNITS>t ha^-1</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>overall_soil_erosion_change_2015_vs_prefire_pct</VARIABLE_NAME>\n  <VALUE>669.18</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>overall_soil_erosion_change_2020_vs_prefire_pct</VARIABLE_NAME>\n  <VALUE>-7.25</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>overall_soil_erosion_change_2020_vs_2015_pct</VARIABLE_NAME>\n  <VALUE>-87.94</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accelerated_erosion_area_share_prefire_2014_pct</VARIABLE_NAME>\n  <VALUE>1.75</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accelerated_erosion_area_share_2015_pct</VARIABLE_NAME>\n  <VALUE>56.86</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accelerated_erosion_area_share_2020_pct</VARIABLE_NAME>\n  <VALUE>2.03</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "total_burned_area_km2",
+      "value": 21.67,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_burned_area_ha",
+      "value": 2167.28,
+      "units": "ha"
+    },
+    {
+      "variable_name": "dominant_burn_severity_moderate_high_area_km2",
+      "value": 7.97,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "dominant_burn_severity_moderate_high_area_ha",
+      "value": 797.3,
+      "units": "ha"
+    },
+    {
+      "variable_name": "dominant_burn_severity_moderate_high_percentage",
+      "value": 36.79,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "dominant_3class_severity_moderate_area_km2",
+      "value": 15.89,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "low_severity_burned_area_km2",
+      "value": 4.54,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moderate_low_severity_burned_area_km2",
+      "value": 7.92,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moderate_high_severity_burned_area_km2",
+      "value": 7.97,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "high_severity_burned_area_km2",
+      "value": 1.25,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "prefire_2014_max_winter_soil_loss_rate",
+      "value": 6.09,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "postfire_2015_max_winter_soil_loss_rate",
+      "value": 44.83,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "postfire_2020_max_winter_soil_loss_rate",
+      "value": 9.39,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "prefire_2014_mean_winter_soil_loss_rate",
+      "value": 0.46,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "postfire_2015_mean_winter_soil_loss_rate",
+      "value": 3.57,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "postfire_2020_mean_winter_soil_loss_rate",
+      "value": 0.43,
+      "units": "t ha^-1"
+    },
+    {
+      "variable_name": "overall_soil_erosion_change_2015_vs_prefire_pct",
+      "value": 669.18,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "overall_soil_erosion_change_2020_vs_prefire_pct",
+      "value": -7.25,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "overall_soil_erosion_change_2020_vs_2015_pct",
+      "value": -87.94,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "accelerated_erosion_area_share_prefire_2014_pct",
+      "value": 1.75,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "accelerated_erosion_area_share_2015_pct",
+      "value": 56.86,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "accelerated_erosion_area_share_2020_pct",
+      "value": 2.03,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 956.9,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 599.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 57.43,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS/061/MCD64A1, LANDSAT/LC08/C02/T1_L2, USGS/SRTMGL1_003, OpenLandMap soil texture/organic carbon layers, and UCSB-CHG/CHIRPS/DAILY via GEE STAC metadata. Located the August 2014 Malesina fire timing and search zone via MCD64A1, applied Landsat 8 Collection 2 QA_PIXEL/QA_RADSAT cloud/shadow/water masking and SR scale/offset (0.0000275, -0.2), delineated the 30m dNBR burn scar (21.67 km^2; dominant 4-class severity moderate-high at 7.97 km^2 / 36.79%, and 3-class moderate at 15.89 km^2), and evaluated winter RUSLE soil loss (R from CHIRPS daily precipitation, K from EPIC soil texture/OC, LS from 30m SRTM, and C from winter Landsat 8 NDVI) for pre-fire 2014, 1-yr post-fire 2015, and 6-yr post-fire 2020. Attempt 1 timed out due to a 3500m meter-based focal_max kernel and daily CHIRPS summation evaluated at 30m; Attempt 2 reprojected the MODIS buffer to 500m pixel units and reduced CHIRPS winter erosivity at native 5566m scale, succeeding in 57.4s.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "LANDSAT/LC08/C02/T1_L2"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2171.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2171.py"
+    }
+  ]
+}

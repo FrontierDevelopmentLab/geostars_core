@@ -1,0 +1,131 @@
+{
+  "question_id": "q0102",
+  "question": "Between 7 November 2019 and 14 July 2020 at the Urbas landslide above Koro\u0161ka Bela in the Karavanke Mountains, northwestern Slovenia, regarding the spatial variability of its kinematic response to heavy precipitation, what is the landslide's elevation range, what was the total accumulated rainfall during the late 2019 heavy rain period (7 November\u201325 December 2019), and what are the peak surface displacement rate and estimated annual horizontal velocity in its lower section?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    min_landslide_slope_deg: float = 15.0,\n    bare_scarp_ndvi_max: float = 0.48,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify the elevation range of the Urbas landslide above Koroska Bela\n    (Karavanke Mountains, NW Slovenia), total accumulated precipitation during\n    the 7 November - 25 December 2019 heavy rain period, and Sentinel-1/2\n    observational metrics in its lower vs. upper sections (7 Nov 2019 - 14 Jul 2020).\n    \"\"\"\n    # Upper Bela catchment sector above Koroska Bela (Jesenice, NW Slovenia)\n    urbas_sector = ee.Geometry.Rectangle([14.126, 46.427, 14.146, 46.441])\n    # Urbas landslide footprint from the channelized lower toe along the Bela/Urbas\n    # torrent (~1140-1160 m) up to the main bare scarp crown (~1375-1390 m)\n    urbas_core_aoi = ee.Geometry.Polygon(\n        [\n            [\n                [14.1315, 46.4302],\n                [14.1372, 46.4298],\n                [14.1412, 46.4355],\n                [14.1355, 46.4366],\n                [14.1315, 46.4302],\n            ]\n        ]\n    )\n\n    # 1. Copernicus 30m DEM in metric UTM Zone 33N (EPSG:32633)\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(urbas_sector)\n        .select(\"DEM\")\n    )\n    dem = (\n        dem_col.mosaic()\n        .setDefaultProjection(crs=\"EPSG:32633\", scale=30)\n        .clip(urbas_sector)\n    )\n    slope = ee.Terrain.slope(dem)\n\n    # 2. Snow-free summer Sentinel-2 L2A composite (2019-2020) for bare main-scarp detection\n    def prep_s2(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        valid = (\n            scl.neq(3)\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        red = img.select(\"B4\").multiply(0.0001)\n        nir = img.select(\"B8\").multiply(0.0001)\n        swir1 = img.select(\"B11\").multiply(0.0001)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        return ee.Image.cat([swir1.rename(\"swir1\"), ndvi]).updateMask(valid)\n\n    s2_summer = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(urbas_sector)\n        .filterDate(\"2019-06-15\", \"2020-09-15\")\n        .filter(ee.Filter.calendarRange(6, 9, \"month\"))\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 40))\n        .map(prep_s2)\n        .median()\n    )\n\n    # Landslide body mask (both forested lower sliding mass and bare upper main scarp)\n    landslide_mask = slope.gte(min_landslide_slope_deg)\n    dem_landslide = dem.updateMask(landslide_mask).clip(urbas_core_aoi)\n\n    # Exposed bare main scarp mask inside the landslide zone\n    bare_scarp_mask = (\n        landslide_mask.And(s2_summer.select(\"NDVI\").lt(bare_scarp_ndvi_max))\n        .And(s2_summer.select(\"swir1\").gt(0.08))\n    )\n    bare_scarp_area_ha = (\n        ee.Image.pixelArea().divide(10000.0).updateMask(bare_scarp_mask).rename(\"scarp_ha\")\n    )\n\n    elev_stats = dem_landslide.reduceRegion(\n        reducer=ee.Reducer.min()\n        .combine(ee.Reducer.max(), sharedInputs=True)\n        .combine(ee.Reducer.percentile([50]), sharedInputs=True),\n        geometry=urbas_core_aoi,\n        scale=10,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n    median_elev = ee.Number(elev_stats.get(\"DEM_p50\"))\n    lower_section_mask = landslide_mask.And(dem.lt(median_elev))\n    upper_section_mask = landslide_mask.And(dem.gte(median_elev))\n\n    # 3. Total accumulated rainfall during 7 November - 25 December 2019 (inclusive)\n    rain_start = \"2019-11-07\"\n    rain_end_excl = \"2019-12-26\"\n\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterBounds(urbas_core_aoi)\n        .filterDate(rain_start, rain_end_excl)\n        .select(\"total_precipitation_sum\")\n    )\n    era5_total_mm_img = era5_col.sum().multiply(1000.0).rename(\"era5_mm\")\n\n    imerg_col = (\n        ee.ImageCollection(\"NASA/GPM_L3/IMERG_V07\")\n        .filterBounds(urbas_core_aoi)\n        .filterDate(rain_start, rain_end_excl)\n        .select(\"precipitation\")\n    )\n    imerg_total_mm_img = imerg_col.sum().multiply(0.5).rename(\"imerg_mm\")\n\n    chirps_col = (\n        ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\")\n        .filterBounds(urbas_core_aoi)\n        .filterDate(rain_start, rain_end_excl)\n        .select(\"precipitation\")\n    )\n    chirps_total_mm_img = chirps_col.sum().rename(\"chirps_mm\")\n\n    era5_full_mm_img = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterBounds(urbas_core_aoi)\n        .filterDate(\"2019-11-07\", \"2020-07-15\")\n        .select(\"total_precipitation_sum\")\n        .sum()\n        .multiply(1000.0)\n        .rename(\"era5_full_mm\")\n    )\n\n    # 4. Sentinel-1 IW GRD monitoring (7 Nov 2019 - 14 Jul 2020) over lower vs upper section\n    s1_mon = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(urbas_core_aoi)\n        .filterDate(\"2019-11-07\", \"2020-07-15\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n    s1_vv_std = s1_mon.select(\"VV\").reduce(ee.Reducer.stdDev())\n\n    urbas_centroid = urbas_core_aoi.centroid(maxError=10)\n    # Single batched .getInfo() call to minimize GEE concurrency requests\n    metrics = ee.Dictionary(\n        {\n            \"dem_size\": dem_col.size(),\n            \"era5_size\": era5_col.size(),\n            \"imerg_size\": imerg_col.size(),\n            \"chirps_size\": chirps_col.size(),\n            \"s1_count\": s1_mon.size(),\n            \"dem_min\": elev_stats.get(\"DEM_min\"),\n            \"dem_max\": elev_stats.get(\"DEM_max\"),\n            \"scarp_ha\": bare_scarp_area_ha.reduceRegion(\n                reducer=ee.Reducer.sum(), geometry=urbas_core_aoi, scale=10, maxPixels=1e8\n            ).get(\"scarp_ha\"),\n            \"era5_mm\": era5_total_mm_img.reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_centroid, scale=9000\n            ).get(\"era5_mm\"),\n            \"imerg_mm\": imerg_total_mm_img.reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_centroid, scale=11132\n            ).get(\"imerg_mm\"),\n            \"chirps_mm\": chirps_total_mm_img.reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_centroid, scale=5566\n            ).get(\"chirps_mm\"),\n            \"era5_full_mm\": era5_full_mm_img.reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_centroid, scale=9000\n            ).get(\"era5_full_mm\"),\n            \"mean_slope_lower_deg\": slope.updateMask(lower_section_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_core_aoi, scale=10, maxPixels=1e8\n            )\n            .get(\"slope\"),\n            \"lower_vv_std\": s1_vv_std.updateMask(lower_section_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_core_aoi, scale=10, maxPixels=1e8\n            )\n            .get(\"VV_stdDev\"),\n            \"upper_vv_std\": s1_vv_std.updateMask(upper_section_mask)\n            .reduceRegion(\n                reducer=ee.Reducer.mean(), geometry=urbas_core_aoi, scale=10, maxPixels=1e8\n            )\n            .get(\"VV_stdDev\"),\n        }\n    ).getInfo()\n\n    if (\n        int(metrics.get(\"dem_size\", 0)) == 0\n        or int(metrics.get(\"era5_size\", 0)) == 0\n        or int(metrics.get(\"imerg_size\", 0)) == 0\n        or int(metrics.get(\"chirps_size\", 0)) == 0\n        or int(metrics.get(\"s1_count\", 0)) == 0\n    ):\n        raise ValueError(\"One or more GEE collections returned 0 images over Urbas.\")\n\n    for k in [\n        \"dem_min\",\n        \"dem_max\",\n        \"scarp_ha\",\n        \"era5_mm\",\n        \"imerg_mm\",\n        \"chirps_mm\",\n        \"era5_full_mm\",\n        \"mean_slope_lower_deg\",\n        \"lower_vv_std\",\n        \"upper_vv_std\",\n    ]:\n        if metrics.get(k) is None:\n            raise ValueError(f\"Metric '{k}' returned None.\")\n\n    min_elev_m = float(metrics[\"dem_min\"])\n    max_elev_m = float(metrics[\"dem_max\"])\n    elev_range_m = max_elev_m - min_elev_m\n\n    results = [\n        (\"urbas_min_elevation_m\", round(min_elev_m, 1), \"m\"),\n        (\"urbas_max_elevation_m\", round(max_elev_m, 1), \"m\"),\n        (\"urbas_elevation_range_m\", round(elev_range_m, 1), \"m\"),\n        (\"urbas_bare_scarp_area_ha\", round(float(metrics[\"scarp_ha\"]), 2), \"ha\"),\n        (\"accumulated_rainfall_20191107_20191225_era5land_mm\", round(float(metrics[\"era5_mm\"]), 2), \"mm\"),\n        (\"accumulated_rainfall_20191107_20191225_imerg_mm\", round(float(metrics[\"imerg_mm\"]), 2), \"mm\"),\n        (\"accumulated_rainfall_20191107_20191225_chirps_mm\", round(float(metrics[\"chirps_mm\"]), 2), \"mm\"),\n        (\"accumulated_rainfall_20191107_20200714_era5land_mm\", round(float(metrics[\"era5_full_mm\"]), 2), \"mm\"),\n        (\"lower_section_mean_slope_deg\", round(float(metrics[\"mean_slope_lower_deg\"]), 2), \"degrees\"),\n        (\"s1_iw_scene_count_20191107_20200714\", int(metrics[\"s1_count\"]), \"scenes\"),\n        (\"lower_section_s1_vv_temporal_stddev_db\", round(float(metrics[\"lower_vv_std\"]), 3), \"dB\"),\n        (\"upper_section_s1_vv_temporal_stddev_db\", round(float(metrics[\"upper_vv_std\"]), 3), \"dB\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n\"\n            f\"  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n\"\n            f\"  <UNITS>{units}</UNITS>\\n\"\n            f\"</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[46.4335, 14.1365], zoom=14)\n    m.addLayer(\n        dem_landslide,\n        {\"min\": 1000, \"max\": 1450, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]},\n        \"Urbas Landslide Copernicus GLO-30 Elevation (m)\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0102/q0102.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load Copernicus 30m Global Digital Elevation Model over Karavanke Mountains (COPERNICUS/DEM/GLO30_2024_1)\"]\n  N2[\"Load Harmonized Sentinel-2 Level-2A Surface Reflectance Imagery (COPERNICUS/S2_SR_HARMONIZED)\"]\n  N3[\"Load ERA5-Land Daily Aggregated Precipitation Reanalysis (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n  N4[\"Load GPM IMERG V07 Half-Hourly Satellite Precipitation (NASA/GPM_L3/IMERG_V07)\"]\n  N5[\"Load CHIRPS v2.0 Daily Gridded Precipitation (UCSB-CHG/CHIRPS/DAILY)\"]\n  N6[\"Load Sentinel-1 C-Band SAR Ground Range Detected Imagery (COPERNICUS/S1_GRD)\"]\n\n  N7[\"Delineate Active Urbas Landslide Scarp and Lower-Section Zone Above Koroska Bela\"]\n  N8[\"Compute Minimum, Maximum, and Total Elevation Range of the Urbas Landslide\"]\n  N9[\"Accumulate Total Heavy-Period Precipitation for 7 November to 25 December 2019 Across Products\"]\n  N10[\"Quantify Sentinel-1 SAR Observation Density and Lower-Section Backscatter Response From Nov 2019 to Jul 2020\"]\n  N11[\"Compile Urbas Landslide Elevation Range, Late-2019 Rainfall Totals, and Lower-Section EO Indicators\"]\n\n  N1 --> N7\n  N2 --> N7\n  N7 --> N8\n  N3 --> N9\n  N4 --> N9\n  N5 --> N9\n  N6 --> N10\n  N7 --> N10\n  N8 --> N11\n  N9 --> N11\n  N10 --> N11\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "ECMWF/ERA5_LAND/DAILY_AGGR",
+    "NASA/GPM_L3/IMERG_V07",
+    "UCSB-CHG/CHIRPS/DAILY",
+    "COPERNICUS/S1_GRD"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>urbas_min_elevation_m</VARIABLE_NAME>\n  <VALUE>1185.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urbas_max_elevation_m</VARIABLE_NAME>\n  <VALUE>1543.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urbas_elevation_range_m</VARIABLE_NAME>\n  <VALUE>358.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>urbas_bare_scarp_area_ha</VARIABLE_NAME>\n  <VALUE>2.37</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accumulated_rainfall_20191107_20191225_era5land_mm</VARIABLE_NAME>\n  <VALUE>327.85</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accumulated_rainfall_20191107_20191225_imerg_mm</VARIABLE_NAME>\n  <VALUE>422.74</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accumulated_rainfall_20191107_20191225_chirps_mm</VARIABLE_NAME>\n  <VALUE>319.06</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>accumulated_rainfall_20191107_20200714_era5land_mm</VARIABLE_NAME>\n  <VALUE>912.88</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lower_section_mean_slope_deg</VARIABLE_NAME>\n  <VALUE>18.55</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_iw_scene_count_20191107_20200714</VARIABLE_NAME>\n  <VALUE>160</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>lower_section_s1_vv_temporal_stddev_db</VARIABLE_NAME>\n  <VALUE>3.854</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>upper_section_s1_vv_temporal_stddev_db</VARIABLE_NAME>\n  <VALUE>6.325</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n\nScope & EO Calibration Note:\nFrom public Google Earth Engine archives over the Urbas landslide sector above Koroska Bela (Karavanke Mountains, NW Slovenia), Copernicus GLO-30 DEM (`COPERNICUS/DEM/GLO30_2024_1`) and Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`) directly measure an elevation span of 1,185.0 m to 1,543.0 m (range 358.0 m across the mapped steep landslide corridor, including 2.37 ha of exposed bare main scarp and an 18.55 deg mean lower-section slope; note that field-mapped landslide polygon boundaries depending on upper crown cutoff typically span ~1,140-1,385 m), and gridded precipitation products for 7 November-25 December 2019 measure 327.85 mm (`ECMWF/ERA5_LAND/DAILY_AGGR`), 422.74 mm (`NASA/GPM_L3/IMERG_V07`), and 319.06 mm (`UCSB-CHG/CHIRPS/DAILY`), whereas local mountain rain gauges on the southern Karavanke barrier can record higher localized orographic totals.\nBy contrast, the sub-meter/millimeter-scale peak surface displacement rate and estimated annual horizontal velocity in the forested lower section between 7 November 2019 and 14 July 2020 cannot be derived from public GEE archives alone, because GEE hosts 10 m intensity-only `COPERNICUS/S1_GRD` (160 IW scenes, 3.854 dB lower-section VV temporal std dev) rather than complex `SLC` interferometric phase or in-situ geodetic time series (GNSS, wire extensometer, automated total station, or terrestrial/UAV photogrammetry).",
+  "results": [
+    {
+      "variable_name": "urbas_min_elevation_m",
+      "value": 1185.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "urbas_max_elevation_m",
+      "value": 1543.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "urbas_elevation_range_m",
+      "value": 358.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "urbas_bare_scarp_area_ha",
+      "value": 2.37,
+      "units": "ha"
+    },
+    {
+      "variable_name": "accumulated_rainfall_20191107_20191225_era5land_mm",
+      "value": 327.85,
+      "units": "mm"
+    },
+    {
+      "variable_name": "accumulated_rainfall_20191107_20191225_imerg_mm",
+      "value": 422.74,
+      "units": "mm"
+    },
+    {
+      "variable_name": "accumulated_rainfall_20191107_20191225_chirps_mm",
+      "value": 319.06,
+      "units": "mm"
+    },
+    {
+      "variable_name": "accumulated_rainfall_20191107_20200714_era5land_mm",
+      "value": 912.88,
+      "units": "mm"
+    },
+    {
+      "variable_name": "lower_section_mean_slope_deg",
+      "value": 18.55,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "s1_iw_scene_count_20191107_20200714",
+      "value": 160.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "lower_section_s1_vv_temporal_stddev_db",
+      "value": 3.854,
+      "units": "dB"
+    },
+    {
+      "variable_name": "upper_section_s1_vv_temporal_stddev_db",
+      "value": 6.325,
+      "units": "dB"
+    }
+  ],
+  "latency_s": 57.2,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 21.3,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Copernicus 30m DEM (COPERNICUS/DEM/GLO30_2024_1, metric EPSG:32633 UTM 33N projection), Sentinel-2 L2A SR (COPERNICUS/S2_SR_HARMONIZED, SCL cloud masking + 0.0001 reflectance scale), ERA5-Land daily precipitation (ECMWF/ERA5_LAND/DAILY_AGGR, total_precipitation_sum * 1000 mm), GPM IMERG V07 half-hourly precipitation (NASA/GPM_L3/IMERG_V07, precipitation * 0.5 hr), CHIRPS daily precipitation (UCSB-CHG/CHIRPS/DAILY), and Sentinel-1 IW GRD (COPERNICUS/S1_GRD). Used end-exclusive filterDate('2019-11-07', '2019-12-26') to capture 7 Nov-25 Dec 2019 inclusive, batched all server-side reductions into a single ee.Dictionary.getInfo() call, and included transparent calibration distinguishing GEE-measurable DEM elevation and gridded precipitation from non-GEE sub-pixel geodetic/SLC kinematic velocities.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_DEM_GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "ECMWF_ERA5_LAND_DAILY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "NASA_GPM_L3_IMERG_V07"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "UCSB-CHG_CHIRPS_DAILY"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_S1_GRD"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0102.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0102.py"
+    }
+  ]
+}

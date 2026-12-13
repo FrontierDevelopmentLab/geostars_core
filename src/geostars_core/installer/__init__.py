@@ -62,13 +62,14 @@ from geostars_core.installer.manifest import (
     discover_components,
     load_container_manifest,
 )
-from geostars_core.installer.wrappers import render_skill_command_wrapper
+from geostars_core.installer.wrappers import CONTAINER_HOME, render_skill_command_wrapper
 
 __all__ = [
     "AGENT_CHOICES",
     "AGENT_TARGETS",
     "AGENT_TARGETS_BY_ID",
     "BASE_DOCKERFILE_REL",
+    "CONTAINER_HOME",
     "DEFAULT_BASE_IMAGE",
     "DEFAULT_EVE_BASE_URL",
     "MANIFEST_FILENAME",

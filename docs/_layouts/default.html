@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% seo %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
+  {% if page.math %}
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']],
+        processEscapes: true
+      },
+      options: {
+        skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+      }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+  {% endif %}
+</head>
+<body>
+  <a href="#content" class="skip-link">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="{{ '/' | relative_url }}">
+        <span class="brand-kicker">GeoSTARS</span>
+        <span class="brand-name">{{ site.title }}</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <ul>
+          {% for item in site.navigation %}
+          <li>
+            <a href="{{ item.url | relative_url }}"
+               {% if page.nav_id == item.id %}aria-current="page" class="active"{% endif %}>
+              {{ item.title }}
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="content" class="page-main" tabindex="-1">
+    <article class="doc-card">
+      {% if page.kicker %}
+      <p class="doc-kicker">{{ page.kicker }}</p>
+      {% endif %}
+      {{ content }}
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span><strong>{{ site.title }}</strong> — Earth Observation Analysis, Validation &amp; Benchmarking</span>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="{{ '/' | relative_url }}">Home</a></li>
+          <li><a href="{{ '/validation.html' | relative_url }}">Validation</a></li>
+          <li><a href="{{ '/benchmarks.html' | relative_url }}">Benchmarks</a></li>
+          <li><a href="{{ '/spec.html' | relative_url }}">Specification</a></li>
+          <li><a href="{{ '/example_benchmark_100_questions/index.html' | relative_url }}">100-Q Example</a></li>
+          <li><a href="{{ '/example_question_benchmark_and_validation_q0005/index.html' | relative_url }}">q0005 Portal</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    // Wrap wide Markdown tables in a horizontally scrollable container
+    document.querySelectorAll('.doc-card > table, .doc-card li > table').forEach(function (tbl) {
+      var wrapper = document.createElement('div');
+      wrapper.className = 'table-wrap';
+      tbl.parentNode.insertBefore(wrapper, tbl);
+      wrapper.appendChild(tbl);
+    });
+
+    // Render fenced ```mermaid blocks lazily only if present on the page
+    (function () {
+      var blocks = document.querySelectorAll('pre > code.language-mermaid');
+      if (!blocks.length) return;
+      blocks.forEach(function (code) {
+        var pre = code.parentNode;
+        var container = document.createElement('div');
+        container.className = 'mermaid';
+        container.textContent = code.textContent;
+        if (pre.parentNode && pre.parentNode.classList.contains('highlight')) {
+          pre.parentNode.parentNode.replaceChild(container, pre.parentNode);
+        } else {
+          pre.parentNode.replaceChild(container, pre);
+        }
+      });
+      var s = document.createElement('script');
+      s.type = 'module';
+      s.textContent =
+        "import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';" +
+        "mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'loose' });" +
+        "mermaid.run();";
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

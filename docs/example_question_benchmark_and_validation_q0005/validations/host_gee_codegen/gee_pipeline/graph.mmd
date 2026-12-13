@@ -1,0 +1,60 @@
+flowchart TD
+  S2_PRE["Load pre-event Sentinel-2 Level-2A surface reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) over Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300] for 2017-05-01 to 2017-09-30 with cloudy pixel percentage below 20%"]
+  S2_POST["Load post-event Sentinel-2 Level-2A surface reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) over Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300] for 2018-04-01 to 2018-06-30 with cloudy pixel percentage below 20%"]
+  S1_PRE["Load pre-event Sentinel-1 C-band IW ascending VV and VH GRD backscatter imagery (COPERNICUS/S1_GRD) over Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300] for 2018-03-01 to 2018-03-12"]
+  S1_POST["Load post-event Sentinel-1 C-band IW ascending VV and VH GRD backscatter imagery (COPERNICUS/S1_GRD) over Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300] for 2018-03-14 to 2018-03-25"]
+  SRTM["Load NASA SRTM 30 m digital elevation model elevation band (USGS/SRTMGL1_003) clipped to Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300]"]
+  GHSL["Load 2018 JRC GHSL 10 m built-up surface imagery (JRC/GHSL/P2023A/GHS_BUILT_S_10m) over Stari put AOI [16.5580, 45.2272, 16.5622, 45.2300] for 2018-01-01 to 2019-01-01"]
+
+  S2_PRE_COMP["Mask clouds, shadows, cirrus, and snow using QA60 bits 10-11 and SCL classes 1,3,8,9,10,11, scale bands B2,B3,B4,B8,B11,B12 by 0.0001, and build pre-event temporal median composite with pre-event NDVI from B8 and B4"]
+  S2_POST_COMP["Mask clouds, shadows, cirrus, and snow using QA60 bits 10-11 and SCL classes 1,3,8,9,10,11, scale bands B2,B3,B4,B8,B11,B12 by 0.0001, and build post-event temporal median composite with post-event NDVI from B8 and B4"]
+  OPT_DIFF["Compute optical disturbance rasters: NDVI change dNDVI = NDVI_post - NDVI_pre and Red reflectance change dRed = B4_post - B4_pre"]
+
+  S1_COMP["Compute pre-event and post-event temporal average VV and VH backscatter rasters and absolute co-event VV backscatter change raster |dVV| = |VV_post - VV_pre| in dB"]
+
+  TERRAIN["Derive terrain slope angle raster in degrees from SRTM elevation and build hillslope conditioning mask (elevation >= 116 m and slope >= 4 degrees)"]
+
+  SCAR_MASK["Classify exposed main scarp binary mask where dNDVI < -0.15 and dRed > 0.02 within the hillslope mask"]
+  BODY_POLY["Classify candidate landslide disturbance mask ((dNDVI < -0.08 or dRed > 0.02 or |dVV| > 3.5 dB) within hillslope mask), apply 20 m circular morphological closing, vectorize 8-connected polygons at 10 m resolution, and select the largest polygon and its convex hull"]
+
+  GHSL_RES["Mosaic GHSL 2018 tiles, isolate purely residential built-up surface m^2 per pixel (built_surface where built_surface_nres == 0), and mask impacted residential pixels where |dVV| > 2.5 dB or dRed > 0.015 or dNDVI < -0.08"]
+
+  OUT_AREA["Quantify total landslide polygon area (ha), convex hull area (ha), exposed main scarp area (ha), and mean NDVI change inside the delineated landslide polygon at 10 m scale"]
+  OUT_ELEV["Quantify crown (max) and toe (min) elevation, crown-to-toe drop (max - min), p95-to-p5 relief, mean and max slope angles, and geometric main-scarp vertical drop (20 m * tan(max_slope)) inside the landslide polygon at 10 m scale"]
+  OUT_SAR["Quantify co-event |dVV| mean, max, and fraction > 3.0 dB inside the landslide polygon, and report theoretical C-band (5.546576 cm) DInSAR limits (2.77 cm half-wavelength fringe, 1.39 cm/pixel Nyquist limit, and 0.0 cm coherent core displacement captured due to GRD amplitude-only data and phase decorrelation)"]
+  OUT_HOUSES["Sum total and impacted residential built-up surface area (m^2) inside the landslide polygon at 10 m scale and divide impacted surface by 140 m^2 per household (rounded, minimum 1) to estimate destroyed or heavily damaged households"]
+
+  S2_PRE --> S2_PRE_COMP
+  S2_POST --> S2_POST_COMP
+  S2_PRE_COMP --> OPT_DIFF
+  S2_POST_COMP --> OPT_DIFF
+
+  S1_PRE --> S1_COMP
+  S1_POST --> S1_COMP
+
+  SRTM --> TERRAIN
+
+  OPT_DIFF --> SCAR_MASK
+  TERRAIN --> SCAR_MASK
+
+  OPT_DIFF --> BODY_POLY
+  S1_COMP --> BODY_POLY
+  TERRAIN --> BODY_POLY
+
+  GHSL --> GHSL_RES
+  OPT_DIFF --> GHSL_RES
+  S1_COMP --> GHSL_RES
+
+  BODY_POLY --> OUT_AREA
+  SCAR_MASK --> OUT_AREA
+  OPT_DIFF --> OUT_AREA
+
+  BODY_POLY --> OUT_ELEV
+  SRTM --> OUT_ELEV
+  TERRAIN --> OUT_ELEV
+
+  BODY_POLY --> OUT_SAR
+  S1_COMP --> OUT_SAR
+
+  BODY_POLY --> OUT_HOUSES
+  GHSL_RES --> OUT_HOUSES

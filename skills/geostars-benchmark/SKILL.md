@@ -3,7 +3,7 @@ name: geostars-benchmark
 description: >
   End-to-end Earth Observation QA benchmarking skill for comparing user-selected arms across
   ESA Earth Virtual Expert (EVE) configurations (fine-tuned model, retrieval, RAG, hosted
-  agentic MCPs, and GEE code generation), external peers (`gee-analysis`,
+  agentic MCPs, and GEE code generation), external peers (`geostars-gee-analysis`,
   `geostars-litwebreview`, host LLM, host GEE codegen), and custom or longitudinal snapshots
   on `eoqa_benchmark.json` or custom user EO questions (with or without ground truth).
   Computes the unified 7-rubric scorecard (`R1`–`R7`) and renders an editorial HTML benchmark
@@ -12,14 +12,14 @@ license: Apache-2.0
 compatibility: >
   Requires Docker with outbound network access (`network = "bridge"`), ESA EVE credentials
   (`EVE_API_KEY` or `~/.config/eve/credentials.json`) for EVE arms, and optional companion
-  MCP server `geostars-benchmark-dataset` plus skills `gee-analysis`, `geostars-litwebreview`,
+  MCP server `geostars-benchmark-dataset` plus skills `geostars-gee-analysis`, `geostars-litwebreview`,
   and `geostars-validation` for dataset sampling and external peer arms.
 ---
 
 # GeoSTARS EOQA Benchmark Skill (`geostars-benchmark`)
 
 Benchmark user-selected **Earth Observation (EO) arms** — across ESA **Earth Virtual Expert (EVE)**
-configurations, external GeoSTARS skills (`gee-analysis`, `geostars-litwebreview`), host LLM /
+configurations, external GeoSTARS skills (`geostars-gee-analysis`, `geostars-litwebreview`), host LLM /
 codegen baselines, and custom or longitudinal EVE snapshots — using a **single unified 7-rubric
 decision scorecard (`R1`–`R7`)** on both `data/eoqa_benchmark.json` (flat `question`/`answer` schema)
 and user-supplied custom EO questions (with or without reference answers).
@@ -35,7 +35,7 @@ and user-supplied custom EO questions (with or without reference answers).
    - **Do NOT write ad-hoc Python scripts** to inspect, search, filter, retrieve, or sample `data/eoqa_benchmark.json`.
    - Always use the local in-memory-cached `geostars-benchmark-dataset` MCP tools (`inspect_dataset`, `list_domains`, `count_questions`, `sample_questions`, `get_question`, `get_questions`, `search_questions`, `estimate_benchmark_tokens`) — they execute in milliseconds and emit schema-valid `SplitManifest` JSON directly. Fall back to `./scripts/eobench dataset ...` only if the MCP server is unavailable.
 3. **Log Component & Stage Execution Timings for All Reports**:
-   - Measure and record wall-clock durations for every component involved in the run: **`sampling`**, **`eve`** (per arm), **`host_agent`** (per external peer arm: `host_llm`, `geostars_litwebreview`, `gee_analysis`, `host_gee_codegen`), **`llm_judging`**, **`scoring`**, and **`reporting`**.
+   - Measure and record wall-clock durations for every component involved in the run: **`sampling`**, **`eve`** (per arm), **`host_agent`** (per external peer arm: `host_llm`, `geostars_litwebreview`, `geostars_gee_analysis`, `host_gee_codegen`), **`llm_judging`**, **`scoring`**, and **`reporting`**.
    - `./scripts/eobench` commands automatically log `sampling`, `index_check`, `eve:<arm_id>`, `export_tasks`, `judge_prepare`, `scoring`, and `reporting` to `timings.jsonl`.
    - For host-side phases outside the container, record timings via:
      - `--duration-s <seconds>` on `./scripts/eobench ingest-arm` (for peer arms),
@@ -45,7 +45,7 @@ and user-supplied custom EO questions (with or without reference answers).
 4. **Store Complete Execution Traces Adjacent to Every Generated Report (`*_trace.json`)**:
    - Every generated report **MUST** have an adjacent JSON trace file in the same directory (`<report_stem>_trace.json` — default **`benchmark_report_trace.json`** next to `benchmark_report.html`) recording **all calls, LLM responses, thinking/reasoning, tool calls/results, errors, and retries** (with all API keys / Bearer tokens automatically redacted).
    - `./scripts/eobench` commands (`dataset`, `run-eve`, `export-tasks`, `ingest-arm`, `judge-prepare`, `score`, `compare`, `report`) automatically append structured `TraceEvent`s to `traces.jsonl` (including EVE HTTP/SSE calls, thinking/reasoning frames, `final["trace"]`, automatic transient-error retries, and CLI/runtime errors).
-   - For host-side actions outside the container (MCP dataset calls, `host_llm`, `geostars-litwebreview`, `gee-analysis`, `host_gee_codegen`, blind LLM judging, retries, or errors):
+   - For host-side actions outside the container (MCP dataset calls, `host_llm`, `geostars-litwebreview`, `geostars-gee-analysis`, `host_gee_codegen`, blind LLM judging, retries, or errors):
      - Log events via `./scripts/eobench log-trace --trace-log ./bench_out/traces.jsonl ...` (supports `--event-type`, `--request`/`--response`/`--thinking` or `--*-file`, `--attempt`, `--max-attempts`, `--retry-delay-s`, `--error`, or batch `--from-file`), AND/OR
      - Include `thinking`, `attempts`/`retries`, `error`, and `trace` fields directly in peer JSONL records and `judgements.json`.
    - `./scripts/eobench report` automatically discovers `traces.jsonl`, run `responses.jsonl`/`snapshots.json`, and `judgements.json`, and writes **`benchmark_report_trace.json`** alongside `benchmark_report.html` (linked from `benchmark_report.html`, `index.html`, and `summary_tables.md`).
@@ -62,7 +62,7 @@ and user-supplied custom EO questions (with or without reference answers).
 Users simply specify which arms they want to execute and evaluate via `--arms` (on `run-eve`, `judge-prepare`, and `score`). See [references/arms_and_ingestion.md](references/arms_and_ingestion.md) for exact API payloads, custom `--arms-file` definitions, and illustrative experiment comparisons:
 
 - **Built-in ESA EVE arms (`eobench run-eve`)**: `eve_retrieve`, `eve_llm_instruct`, `eve_llm_fallback`, `eve_llm_jsc_large`, `eve_rag_instruct`, `eve_rag_fallback`, `eve_rag_jsc_large`, `eve_agentic`, `eve_gee_codegen_instruct`, `eve_gee_codegen_rag`, `eve_gee_codegen_jsc_large` (plus custom arms via `--arms-file`).
-- **Built-in external peer arms (`eobench ingest-arm`)**: `host_llm`, `geostars_litwebreview`, `gee_analysis`, `host_gee_codegen` (plus any custom JSONL peer arm).
+- **Built-in external peer arms (`eobench ingest-arm`)**: `host_llm`, `geostars_litwebreview`, `geostars_gee_analysis`, `host_gee_codegen` (plus any custom JSONL peer arm).
 
 ## Unified 7-Rubric Scorecard (`R1`–`R7`)
 
@@ -80,7 +80,11 @@ See [references/rubric_r1_r7.md](references/rubric_r1_r7.md) for full anchored d
 
 ## Standard Workflow (`geostars-benchmark-dataset` MCP + `./scripts/eobench`)
 
-Run all `./scripts/eobench` commands from the workspace root or benchmark output parent so `${PWD}` mounts cleanly at `/workspace`. Save the exact verbatim user request to `./bench_out/generation_prompt.txt` at the start of the run.
+Invoke the installed wrapper `<skill-dir>/scripts/eobench` (abbreviated `./scripts/eobench`
+below) from the workspace root or benchmark output parent (do **not** `cd` into the skill
+directory) so `${PWD}` mounts cleanly at `/workspace`. The wrapper runs as your host
+UID:GID and automatically rewrites absolute paths under `${PWD}` to `/workspace`. Save the
+exact verbatim user request to `./bench_out/generation_prompt.txt` at the start of the run.
 
 ### 1. Prepare a Frozen Split (Prefer `geostars-benchmark-dataset` MCP)
 
@@ -140,7 +144,7 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
 ```
 
 - Automatically captures an immutable `SystemSnapshot` (`/health` API version, `llm_type`, resolved models, collections, MCP servers, wall-clock `duration_s`), logs per-arm `eve:<arm_id>` timings to `timings.jsonl` and full HTTP/SSE/thinking/retry/error events to `traces.jsonl`, retries transient `408`/`429`/`5xx`/network errors with exponential backoff (`--max-retries`, `--retry-backoff-s`), cleans up every temporary conversation, respects `--max-tokens`, and checkpoints resumable JSONL (`--no-resume` disables resume).
-- For **`gee_codegen` arms (`eve_gee_codegen_*`)**, `run-eve` saves the **final returned Python script** per question under `./bench_out/runs/eve_current/codegen/<arm_id>/<qid>.py`. Execute those scripts with our `gee-analysis` skill (`./scripts/gee exec`) and ingest the executed records back via `ingest-arm` (with `--duration-s` for execution time) so EVE and host code run in the **exact same GEE container**.
+- For **`gee_codegen` arms (`eve_gee_codegen_*`)**, `run-eve` saves the **final returned Python script** per question under `./bench_out/runs/eve_current/codegen/<arm_id>/<qid>.py`. Execute those scripts with our `geostars-gee-analysis` skill (`./scripts/gee exec`) and ingest the executed records back via `ingest-arm` (with `--duration-s` for execution time) so EVE and host code run in the **exact same GEE container**.
 
 ### 3. Run & Ingest External Skill / Host Arms
 
@@ -161,14 +165,14 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
        --timing-log ./bench_out/timings.jsonl \
        --output-dir ./bench_out/runs/litwebreview
      ```
-   - **`gee_analysis` and executed `gee_codegen` arms (`host_gee_codegen`, `eve_gee_codegen_*`)**: run `./scripts/gee exec` (and optionally `geostars-validation`) per question, then ingest:
+   - **`geostars_gee_analysis` and executed `gee_codegen` arms (`host_gee_codegen`, `eve_gee_codegen_*`)**: run `./scripts/gee exec` (and optionally `geostars-validation`) per question, then ingest:
      ```bash
      ./scripts/eobench ingest-arm \
-       --arm gee_analysis \
-       --from-gee-dir ./bench_out/external/gee_analysis \
+       --arm geostars_gee_analysis \
+       --from-gee-dir ./bench_out/external/geostars_gee_analysis \
        --duration-s 215.0 \
        --timing-log ./bench_out/timings.jsonl \
-       --output-dir ./bench_out/runs/gee_analysis
+       --output-dir ./bench_out/runs/geostars_gee_analysis
      ```
    - **`host_llm` or any custom baseline**: write JSONL/JSON records (including optional `thinking`, `attempts`/`retries`, `error`, and `trace` fields) and ingest via `--from-jsonl` with `--duration-s`, `--timing-log`, and `--trace-log`.
 3. Log any additional host-side calls, thinking/reasoning, tool invocations, errors, or retries directly to `./bench_out/traces.jsonl`:
@@ -192,8 +196,8 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
    ```bash
    ./scripts/eobench judge-prepare \
      --split ./bench_out/split_manifest.json \
-     --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
-     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,gee_analysis \
+     --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/geostars_gee_analysis \
+     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,geostars_gee_analysis \
      --timing-log ./bench_out/timings.jsonl \
      --output-dir ./bench_out/judging
    ```
@@ -211,8 +215,8 @@ Run all `./scripts/eobench` commands from the workspace root or benchmark output
    ```bash
    ./scripts/eobench score \
      --split ./bench_out/split_manifest.json \
-     --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
-     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,gee_analysis \
+     --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/geostars_gee_analysis \
+     --arms eve_llm_instruct,eve_rag_instruct,eve_agentic,geostars_litwebreview,geostars_gee_analysis \
      --judgements ./bench_out/judging/judgements.json \
      --blind-key ./bench_out/judging/blind_key.json \
      --prompt-file ./bench_out/generation_prompt.txt \
@@ -245,7 +249,7 @@ Render the editorial HTML dashboard (`benchmark_report.html`), **adjacent execut
 ./scripts/eobench report \
   --summary ./bench_out/benchmark_summary.json \
   --split ./bench_out/split_manifest.json \
-  --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/gee_analysis \
+  --runs ./bench_out/runs/eve_current,./bench_out/runs/litwebreview,./bench_out/runs/geostars_gee_analysis \
   --judgements ./bench_out/judging/judgements.json \
   --blind-key ./bench_out/judging/blind_key.json \
   --prompt-file ./bench_out/generation_prompt.txt \

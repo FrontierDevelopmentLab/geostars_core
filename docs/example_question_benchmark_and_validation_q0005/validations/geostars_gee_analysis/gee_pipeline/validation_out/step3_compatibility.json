@@ -1,0 +1,42 @@
+{
+  "component": "compatibility",
+  "status": "warn",
+  "findings": [
+    {
+      "check_id": "CMP-01",
+      "check_name": "dataset_appropriateness",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Sentinel-2 L2A/L1C (10 m) and Copernicus GLO-30 / SRTM (30 m) are well suited for scar delineation and topographic crown-to-toe relief, and the pipeline rightly flags that GEE COPERNICUS/S1_GRD lacks SLC phase for DInSAR. However, GLO-30/SRTM are static pre-event 30 m DSMs (measuring slope relief rather than post-failure DEM-of-Difference), and 10 m–100 m JRC GHSL layers quantify pre-existing residential exposure rather than post-event structural damage grades.",
+      "details": null
+    },
+    {
+      "check_id": "CMP-02",
+      "check_name": "operation_ordering",
+      "status": "pass",
+      "severity": "info",
+      "message": "Operations are logically ordered: spatial/temporal filtering and SCL+QA60 cloud masking precede median compositing, spectral differencing, morphological closing, vectorization, and zonal reduction; native projections are preserved before slope calculation and ascending/descending SAR passes are separated prior to temporal averaging. (The precheck hint on node AOI is benign as AOI defines bounding geometry, not spatial aggregation.)",
+      "details": null
+    },
+    {
+      "check_id": "CMP-03",
+      "check_name": "missing_steps",
+      "status": "pass",
+      "severity": "info",
+      "message": "Cloud/shadow masking, reflectance scaling (0.0001 on dRed), native projection preservation prior to ee.Terrain.slope(), orbit pass separation for Sentinel-1 IW, and m^2-to-hectare unit conversion are all present.",
+      "details": null
+    },
+    {
+      "check_id": "CMP-04",
+      "check_name": "domain_concerns",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Three EO domain caveats merit attention: (1) S2 L2A full-body delineation compares summer (May-Aug 2017) vs early spring (Apr-May 2018), which risks partial deciduous phenology sensitivity despite anchoring to the April 2017/2018 anniversary scarp; (2) household count relies on an isotropic 45 m polygon buffer (masked only below headscarp elevation) and an empirical 140 m^2/household divisor on GHSL built-up area, which can include adjacent undamaged houses; and (3) Sentinel-1 VV temporal averaging is performed directly in dB space rather than linear sigma0 power.",
+      "details": null
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "summary": "Scientifically coherent multi-sensor GEE workflow that accurately accounts for GEE catalog constraints (absence of Sentinel-1 SLC phase for DInSAR and absence of Google Open Buildings in Croatia), with domain caveats regarding summer-vs-spring S2 L2A phenology, static 30 m DEM relief vs DoD, and heuristic GHSL buffer/footprint household estimation."
+  }
+}

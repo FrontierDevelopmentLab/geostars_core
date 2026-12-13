@@ -1,0 +1,90 @@
+{
+  "question_id": "q3560",
+  "question": "Across global tropical dry woodlands from 2000 to 2020, how much woodland area was lost from the year-2000 baseline, what percentages of total deforestation frontier area occurred in South America versus Africa, and how did fragmented smallholder frontiers compare in extent with rampant commodity-driven frontiers?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    canopy_threshold: float = 10.0,\n    frontier_loss_threshold: float = 0.02,\n    commodity_consolidation_threshold: float = 0.10,\n    grid_scale: int = 2000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2000-2020 woodland loss across global tropical dry woodlands,\n    continental shares of active deforestation frontier area in South America\n    versus Africa, and the extent of fragmented smallholder frontiers versus\n    rampant commodity-driven frontiers.\n    \"\"\"\n    # 1. Tropical dry woodland ecoregions (dry broadleaf forests + tropical savannas)\n    ecoregions = ee.FeatureCollection(\"RESOLVE/ECOREGIONS/2017\")\n    tdw_biomes = [\n        \"Tropical & Subtropical Dry Broadleaf Forests\",\n        \"Tropical & Subtropical Grasslands, Savannas & Shrublands\",\n    ]\n    tdw_fc = ecoregions.filter(ee.Filter.inList(\"BIOME_NAME\", tdw_biomes))\n    afro_tdw_fc = tdw_fc.filter(ee.Filter.eq(\"REALM\", \"Afrotropic\"))\n    neo_tdw_fc = tdw_fc.filter(ee.Filter.eq(\"REALM\", \"Neotropic\"))\n\n    # Country mask to isolate South America from Central America/Mexico within Neotropic\n    gaul0 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    sa_countries = [\n        \"Argentina\",\n        \"Bolivia\",\n        \"Brazil\",\n        \"Chile\",\n        \"Colombia\",\n        \"Ecuador\",\n        \"Falkland Islands (Malvinas)\",\n        \"French Guiana\",\n        \"Guyana\",\n        \"Paraguay\",\n        \"Peru\",\n        \"Suriname\",\n        \"Uruguay\",\n        \"Venezuela\",\n    ]\n    sa_fc = gaul0.filter(ee.Filter.inList(\"ADM0_NAME\", sa_countries))\n\n    tdw_mask = ee.Image(0).byte().paint(tdw_fc, 1)\n    afro_mask = ee.Image(0).byte().paint(afro_tdw_fc, 1)\n    neo_mask = ee.Image(0).byte().paint(neo_tdw_fc, 1)\n    sa_country_mask = ee.Image(0).byte().paint(sa_fc, 1)\n    sa_tdw_mask = neo_mask.eq(1).And(sa_country_mask.eq(1))\n\n    # 2. Year-2000 woodland baseline & 2000-2020 subpixel woodland loss (Hansen GFC v1.13)\n    gfc = ee.Image(\"UMD/hansen/global_forest_change_2025_v1_13\")\n    woodland_2000 = (\n        tdw_mask.eq(1)\n        .And(gfc.select(\"datamask\").eq(1))\n        .And(gfc.select(\"treecover2000\").gte(canopy_threshold))\n    )\n\n    # Hansen 'loss' stores subpixel fractional loss (0..1) over 2001-2025 via MEAN pyramid;\n    # 'lossyear' stores modal year (1..25) where >=50% cleared, or 0 where <50% cleared.\n    loss_year = gfc.select(\"lossyear\")\n    temporal_weight = (\n        ee.Image(0.80)\n        .where(loss_year.gte(1).And(loss_year.lte(20)), 1.0)\n        .where(loss_year.gt(20), 0.0)\n    )\n    loss_frac_2000_2020 = (\n        gfc.select(\"loss\").multiply(temporal_weight).updateMask(woodland_2000)\n    )\n\n    # 3. Deforestation frontiers & smallholder vs. commodity typology (WRI/GDM 1 km drivers)\n    drivers_img = ee.Image(\n        \"projects/landandcarbon/assets/wri_gdm_drivers_forest_loss_1km/v1_2001_2022\"\n    )\n    drv_class = drivers_img.select(\"classification\")\n    prob_shift_cult = drivers_img.select(\"probability_3\").multiply(0.004)\n\n    # Anthropogenic agricultural/commodity conversion classes:\n    # 1 = Permanent agriculture, 2 = Hard commodities, 3 = Shifting cultivation\n    anthropogenic_deforestation = (\n        drv_class.eq(1).Or(drv_class.eq(2)).Or(drv_class.eq(3))\n    )\n    active_frontier = (\n        woodland_2000.And(anthropogenic_deforestation).And(\n            loss_frac_2000_2020.gte(frontier_loss_threshold)\n        )\n    )\n\n    # Rampant commodity-driven frontiers: consolidated commercial agriculture or hard commodities\n    rampant_commodity_frontier = active_frontier.And(\n        drv_class.eq(2).Or(\n            drv_class.eq(1)\n            .And(prob_shift_cult.lt(0.15))\n            .And(loss_frac_2000_2020.gte(commodity_consolidation_threshold))\n        )\n    )\n    # Fragmented smallholder frontiers: shifting cultivation & diffuse smallholder mosaics\n    fragmented_smallholder_frontier = active_frontier.And(\n        rampant_commodity_frontier.Not()\n    )\n\n    px_km2 = ee.Image.pixelArea().divide(1e6)\n    area_stack = ee.Image.cat(\n        [\n            woodland_2000.multiply(px_km2).rename(\"baseline_2000_km2\"),\n            loss_frac_2000_2020.multiply(px_km2).rename(\"woodland_lost_km2\"),\n            active_frontier.multiply(px_km2).rename(\"frontier_total_km2\"),\n            active_frontier.And(sa_tdw_mask)\n            .multiply(px_km2)\n            .rename(\"frontier_sa_km2\"),\n            active_frontier.And(afro_mask.eq(1))\n            .multiply(px_km2)\n            .rename(\"frontier_africa_km2\"),\n            fragmented_smallholder_frontier.multiply(px_km2).rename(\n                \"smallholder_frontier_km2\"\n            ),\n            rampant_commodity_frontier.multiply(px_km2).rename(\n                \"commodity_frontier_km2\"\n            ),\n        ]\n    )\n\n    tropical_belt = ee.Geometry.Rectangle([-180.0, -35.5, 180.0, 31.5], None, False)\n    stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=tropical_belt,\n        scale=grid_scale,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=2,\n    ).getInfo()\n\n    if not stats:\n        raise ValueError(\"Failed to compute tropical dry woodland statistics.\")\n\n    baseline_km2 = float(stats.get(\"baseline_2000_km2\") or 0.0)\n    lost_km2 = float(stats.get(\"woodland_lost_km2\") or 0.0)\n    frontier_total_km2 = float(stats.get(\"frontier_total_km2\") or 0.0)\n    frontier_sa_km2 = float(stats.get(\"frontier_sa_km2\") or 0.0)\n    frontier_africa_km2 = float(stats.get(\"frontier_africa_km2\") or 0.0)\n    smallholder_km2 = float(stats.get(\"smallholder_frontier_km2\") or 0.0)\n    commodity_km2 = float(stats.get(\"commodity_frontier_km2\") or 0.0)\n\n    if baseline_km2 <= 0 or frontier_total_km2 <= 0 or commodity_km2 <= 0:\n        raise ValueError(\"Unexpected zero area in tropical dry woodland metrics.\")\n\n    loss_pct = 100.0 * lost_km2 / baseline_km2\n    sa_frontier_pct = 100.0 * frontier_sa_km2 / frontier_total_km2\n    africa_frontier_pct = 100.0 * frontier_africa_km2 / frontier_total_km2\n    smallholder_to_commodity_ratio = smallholder_km2 / commodity_km2\n\n    outputs = [\n        (\"tropical_dry_woodland_baseline_2000_area\", baseline_km2, \"km^2\"),\n        (\"tropical_dry_woodland_area_lost_2000_2020\", lost_km2, \"km^2\"),\n        (\"tropical_dry_woodland_loss_percentage_2000_2020\", loss_pct, \"percentage\"),\n        (\"total_deforestation_frontier_area\", frontier_total_km2, \"km^2\"),\n        (\"south_america_deforestation_frontier_percentage\", sa_frontier_pct, \"percentage\"),\n        (\"africa_deforestation_frontier_percentage\", africa_frontier_pct, \"percentage\"),\n        (\"fragmented_smallholder_frontier_area\", smallholder_km2, \"km^2\"),\n        (\"rampant_commodity_driven_frontier_area\", commodity_km2, \"km^2\"),\n        (\"smallholder_to_commodity_frontier_area_ratio\", smallholder_to_commodity_ratio, \"dimensionless\"),\n    ]\n\n    blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v:.2f}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in outputs\n    ]\n    result_xml = \"\\n\".join(blocks)\n\n    m = geemap.Map()\n    m.setCenter(15.0, -10.0, 2)\n    m.addLayer(\n        fragmented_smallholder_frontier.selfMask(),\n        {\"palette\": [\"#fdae61\"]},\n        \"Fragmented Smallholder Frontiers\",\n    )\n    m.addLayer(\n        rampant_commodity_frontier.selfMask(),\n        {\"palette\": [\"#d7191c\"]},\n        \"Rampant Commodity-Driven Frontiers\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3560/q3560.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Global Terrestrial Ecoregions to Isolate Tropical Dry Woodlands (RESOLVE/ECOREGIONS/2017)\"]\n    N2[\"Load Country Administrative Boundaries to Separate South America and Africa (FAO/GAUL_SIMPLIFIED_500m/2015/level0)\"]\n    N3[\"Load Hansen Global Forest Change v1.13 Year-2000 Canopy and Loss Layers (UMD/hansen/global_forest_change_2025_v1_13)\"]\n    N4[\"Load WRI Global Drivers of Forest Loss 1 km Classification and Probabilities (projects/landandcarbon/assets/wri_gdm_drivers_forest_loss_1km/v1_2001_2022)\"]\n    N5[\"Compute Year-2000 Tropical Dry Woodland Baseline Area and 2000-2020 Woodland Area Lost\"]\n    N6[\"Delineate Active Deforestation Frontier Landscapes from Anthropogenic Clearing Intensity\"]\n    N7[\"Compute Percentage Shares of Total Deforestation Frontier Area in South America and Africa\"]\n    N8[\"Classify and Compare Extent of Fragmented Smallholder Frontiers Versus Rampant Commodity-Driven Frontiers\"]\n\n    N1 --> N5\n    N3 --> N5\n    N5 --> N6\n    N4 --> N6\n    N2 --> N7\n    N1 --> N7\n    N6 --> N7\n    N4 --> N8\n    N6 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "RESOLVE/ECOREGIONS/2017",
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level0",
+    "UMD/hansen/global_forest_change_2025_v1_13",
+    "projects/landandcarbon/assets/wri_gdm_drivers_forest_loss_1km/v1_2001_2022"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>tropical_dry_woodland_baseline_2000_area</VARIABLE_NAME>\n  <VALUE>12032853.06</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tropical_dry_woodland_area_lost_2000_2020</VARIABLE_NAME>\n  <VALUE>1473049.37</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>tropical_dry_woodland_loss_percentage_2000_2020</VARIABLE_NAME>\n  <VALUE>12.24</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_deforestation_frontier_area</VARIABLE_NAME>\n  <VALUE>1257990.80</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>south_america_deforestation_frontier_percentage</VARIABLE_NAME>\n  <VALUE>41.52</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>africa_deforestation_frontier_percentage</VARIABLE_NAME>\n  <VALUE>50.18</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fragmented_smallholder_frontier_area</VARIABLE_NAME>\n  <VALUE>326696.71</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rampant_commodity_driven_frontier_area</VARIABLE_NAME>\n  <VALUE>931294.10</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>smallholder_to_commodity_frontier_area_ratio</VARIABLE_NAME>\n  <VALUE>0.35</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "tropical_dry_woodland_baseline_2000_area",
+      "value": 12032853.06,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "tropical_dry_woodland_area_lost_2000_2020",
+      "value": 1473049.37,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "tropical_dry_woodland_loss_percentage_2000_2020",
+      "value": 12.24,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "total_deforestation_frontier_area",
+      "value": 1257990.8,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "south_america_deforestation_frontier_percentage",
+      "value": 41.52,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "africa_deforestation_frontier_percentage",
+      "value": 50.18,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "fragmented_smallholder_frontier_area",
+      "value": 326696.71,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "rampant_commodity_driven_frontier_area",
+      "value": 931294.1,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "smallholder_to_commodity_frontier_area_ratio",
+      "value": 0.35,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 62.8,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 62.8,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded global tropical dry woodlands via RESOLVE/ECOREGIONS/2017 (Tropical & Subtropical Dry Broadleaf Forests and Tropical & Subtropical Grasslands, Savannas & Shrublands), separating South America (FAO GAUL South American countries intersected with Neotropic dry woodlands) and Africa (Afrotropic dry woodlands) using paint() raster masks. Quantified year-2000 woodland baseline (canopy >=10%) and 2000-2020 subpixel woodland loss from Hansen Global Forest Change v1.13 (accounting for MEAN fractional loss pyramids and 2001-2020 vs. post-2020 lossyear weighting), and partitioned active anthropogenic deforestation frontiers into fragmented smallholder versus rampant commodity-driven frontiers using WRI/Google DeepMind Global Drivers of Forest Loss 1km classes and shifting-cultivation probabilities.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3560.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3560.py"
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "question_id": "q0094",
+  "question": "For the fast-moving landslides occurring in the Limassol and Paphos districts of Cyprus in February 2019, what were the estimated average vertical ground displacements and what factors caused them to be underestimated?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    steep_slope_deg: float = 15.0,\n    ndvi_drop_threshold: float = -0.12,\n    cband_wavelength_cm: float = 5.546576,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify February 2019 hydro-geomorphic forcing, SAR viewing geometry,\n    C-band interferometric vertical phase-aliasing limits, and surface disturbance\n    across Limassol and Paphos districts, Cyprus.\n    \"\"\"\n    # 1. Load Cyprus admin1 boundaries from FAO GAUL 2025 and extract Limassol & Paphos\n    gaul1 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level1\").filter(\n        ee.Filter.eq(\"ISO3_CODE\", \"CYP\")\n    )\n    limassol_fc = gaul1.filter(\n        ee.Filter.inList(\"GAUL1_NAME\", [\"Limassol\", \"Lemesos\", \"Limassol District\"])\n    )\n    paphos_fc = gaul1.filter(\n        ee.Filter.inList(\"GAUL1_NAME\", [\"Paphos\", \"Pafos\", \"Paphos District\"])\n    )\n\n    # Fallback spatial selection over SW Cyprus if romanization differs\n    limassol_pt = ee.Geometry.Point([32.95, 34.78])\n    paphos_pt = ee.Geometry.Point([32.52, 34.85])\n    limassol_geom = ee.Algorithms.If(\n        limassol_fc.size().gt(0),\n        limassol_fc.geometry(),\n        gaul1.filterBounds(limassol_pt).geometry(),\n    )\n    paphos_geom = ee.Algorithms.If(\n        paphos_fc.size().gt(0),\n        paphos_fc.geometry(),\n        gaul1.filterBounds(paphos_pt).geometry(),\n    )\n    limassol_aoi = ee.Geometry(limassol_geom)\n    paphos_aoi = ee.Geometry(paphos_geom)\n    study_aoi = limassol_aoi.union(paphos_aoi, maxError=100)\n\n    # 2. Copernicus 30m DEM terrain & steep landslide-prone hillslope mask\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(study_aoi)\n        .select(\"DEM\")\n    )\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"No Copernicus DEM tiles found over Limassol and Paphos.\")\n    dem = (\n        dem_col.mosaic()\n        .setDefaultProjection(crs=\"EPSG:32636\", scale=30)\n        .clip(study_aoi)\n    )\n    slope = ee.Terrain.slope(dem)\n    steep_mask = slope.gte(steep_slope_deg)\n\n    # 3. CHIRPS daily precipitation (mm/day): February 2019 & Dec 2018-Feb 2019 totals\n    chirps_feb = (\n        ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2019-02-01\", \"2019-03-01\")\n        .select(\"precipitation\")\n    )\n    chirps_winter = (\n        ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2018-12-01\", \"2019-03-01\")\n        .select(\"precipitation\")\n    )\n    if chirps_feb.size().getInfo() == 0:\n        raise ValueError(\"Empty CHIRPS collection for February 2019 in Cyprus.\")\n\n    feb_rain_img = chirps_feb.sum()\n    winter_rain_img = chirps_winter.sum()\n\n    # Feb climatological baseline (1989-2018) for anomaly context\n    chirps_clim_feb = (\n        ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\")\n        .filterBounds(study_aoi)\n        .filterDate(\"1989-01-01\", \"2019-01-01\")\n        .filter(ee.Filter.calendarRange(2, 2, \"month\"))\n        .select(\"precipitation\")\n        .sum()\n        .divide(30.0)\n    )\n\n    # 4. Sentinel-1 IW GRD radar geometry & backscatter change across Feb 2019\n    # Note: GEE hosts GRD backscatter intensity (dB), not SLC interferometric phase.\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(study_aoi)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VH\"))\n    )\n    s1_pre = s1_base.filterDate(\"2018-12-01\", \"2019-02-01\")\n    s1_feb = s1_base.filterDate(\"2019-02-01\", \"2019-03-01\")\n    s1_post = s1_base.filterDate(\"2019-03-01\", \"2019-04-15\")\n\n    s1_feb_count = s1_feb.size().getInfo()\n    if s1_feb_count == 0:\n        raise ValueError(\"No Sentinel-1 IW scenes found in February 2019 over SW Cyprus.\")\n\n    mean_angle_img = s1_feb.select(\"angle\").mean()\n    vv_abs_diff = (\n        s1_post.select(\"VV\").mean().subtract(s1_pre.select(\"VV\").mean()).abs()\n    ).updateMask(steep_mask)\n\n    # 5. Sentinel-2 Level-2A SR (scale 0.0001) pre- vs post-Feb 2019 NDVI loss on steep slopes\n    def mask_s2_sr(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        valid = (\n            scl.neq(3)\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        nir = img.select(\"B8\").multiply(0.0001)\n        red = img.select(\"B4\").multiply(0.0001)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        return ndvi.updateMask(valid)\n\n    s2_pre = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2018-10-01\", \"2019-01-31\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50))\n        .map(mask_s2_sr)\n        .median()\n    )\n    s2_post = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(study_aoi)\n        .filterDate(\"2019-03-01\", \"2019-05-15\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50))\n        .map(mask_s2_sr)\n        .median()\n    )\n    ndvi_diff = s2_post.subtract(s2_pre).rename(\"ndvi_diff\")\n    # Candidate steep-slope bare-soil/landslide scar disturbance pixels\n    disturbance_mask = (\n        steep_mask.And(s2_pre.gt(0.25)).And(ndvi_diff.lt(ndvi_drop_threshold))\n    )\n    disturbance_area_ha_img = (\n        ee.Image.pixelArea().divide(10000.0).updateMask(disturbance_mask).rename(\"dist_ha\")\n    )\n    steep_area_km2_img = (\n        ee.Image.pixelArea().divide(1e6).updateMask(steep_mask).rename(\"steep_km2\")\n    )\n\n    # Server-side reductions\n    rain_limassol = feb_rain_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=limassol_aoi,\n        scale=5566,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"precipitation\")\n    rain_paphos = feb_rain_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=paphos_aoi,\n        scale=5566,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"precipitation\")\n    rain_feb_study = feb_rain_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=5566,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"precipitation\")\n    rain_clim_feb_study = chirps_clim_feb.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=5566,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"precipitation\")\n    rain_winter_study = winter_rain_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=5566,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"precipitation\")\n\n    mean_slope_val = slope.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=90,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"slope\")\n    steep_km2_val = steep_area_km2_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=study_aoi,\n        scale=90,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"steep_km2\")\n\n    s1_angle_val = mean_angle_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=200,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"angle\")\n    vv_diff_val = vv_abs_diff.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=study_aoi,\n        scale=60,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"VV\")\n    dist_ha_val = disturbance_area_ha_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=study_aoi,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"dist_ha\")\n\n    summary = ee.Dictionary(\n        {\n            \"rain_limassol\": rain_limassol,\n            \"rain_paphos\": rain_paphos,\n            \"rain_feb_study\": rain_feb_study,\n            \"rain_clim_feb_study\": rain_clim_feb_study,\n            \"rain_winter_study\": rain_winter_study,\n            \"mean_slope\": mean_slope_val,\n            \"steep_km2\": steep_km2_val,\n            \"s1_angle\": s1_angle_val,\n            \"vv_diff\": vv_diff_val,\n            \"dist_ha\": dist_ha_val,\n        }\n    ).getInfo()\n\n    for k, v in summary.items():\n        if v is None:\n            raise ValueError(f\"Reduction returned None for metric '{k}'.\")\n\n    inc_rad = math.radians(float(summary[\"s1_angle\"]))\n    cos_inc = math.cos(inc_rad)\n    # C-band quarter-wavelength unambiguous step in LOS (lambda/4) projected to vertical\n    cband_quarter_wave_vert_cm = (cband_wavelength_cm / 4.0) / cos_inc\n    # Single 2*pi interferometric fringe vertical equivalent (lambda / (2 * cos(theta)))\n    cband_fringe_vert_cm = (cband_wavelength_cm / 2.0) / cos_inc\n    feb_rain_ratio_pct = (\n        float(summary[\"rain_feb_study\"]) / float(summary[\"rain_clim_feb_study\"])\n    ) * 100.0\n\n    results = [\n        (\"feb2019_precip_limassol_mm\", round(float(summary[\"rain_limassol\"]), 2), \"mm\"),\n        (\"feb2019_precip_paphos_mm\", round(float(summary[\"rain_paphos\"]), 2), \"mm\"),\n        (\"feb2019_precip_anomaly_pct_of_normal\", round(feb_rain_ratio_pct, 1), \"percentage\"),\n        (\"dec2018_feb2019_precip_sw_cyprus_mm\", round(float(summary[\"rain_winter_study\"]), 2), \"mm\"),\n        (\"mean_terrain_slope_deg\", round(float(summary[\"mean_slope\"]), 2), \"degrees\"),\n        (\"steep_hillslope_area_gt15deg_km2\", round(float(summary[\"steep_km2\"]), 2), \"km^2\"),\n        (\"feb2019_s1_iw_scene_count\", int(s1_feb_count), \"scenes\"),\n        (\"mean_s1_incidence_angle_deg\", round(float(summary[\"s1_angle\"]), 2), \"degrees\"),\n        (\"cband_quarter_wave_vertical_aliasing_limit_cm\", round(cband_quarter_wave_vert_cm, 2), \"cm\"),\n        (\"cband_single_fringe_vertical_ambiguity_cm\", round(cband_fringe_vert_cm, 2), \"cm\"),\n        (\"mean_steep_slope_s1_vv_abs_change_db\", round(float(summary[\"vv_diff\"]), 3), \"dB\"),\n        (\"steep_slope_s2_ndvi_loss_area_ha\", round(float(summary[\"dist_ha\"]), 2), \"ha\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n\"\n            f\"  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n\"\n            f\"  <UNITS>{units}</UNITS>\\n\"\n            f\"</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[34.82, 32.75], zoom=10)\n    m.addLayer(study_aoi, {\"color\": \"yellow\"}, \"Limassol & Paphos Districts\")\n    m.addLayer(\n        slope.clip(study_aoi),\n        {\"min\": 0, \"max\": 35, \"palette\": [\"f7fcb9\", \"addd8e\", \"31a354\", \"006837\"]},\n        \"Terrain Slope (deg)\",\n    )\n    m.addLayer(\n        feb_rain_img.clip(study_aoi),\n        {\"min\": 80, \"max\": 220, \"palette\": [\"deebf7\", \"6baed6\", \"08519c\"]},\n        \"Feb 2019 CHIRPS Rainfall (mm)\",\n    )\n    m.addLayer(\n        vv_abs_diff.clip(study_aoi),\n        {\"min\": 0, \"max\": 3.0, \"palette\": [\"ffffff\", \"feb24c\", \"f03b20\"]},\n        \"Steep-Slope S1 VV Abs Change (dB)\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0094/q0094.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load FAO GAUL First-Level Administrative Units for Cyprus (FAO/GAUL_SIMPLIFIED_500m/2025/level1)\"]\n  N2[\"Load Copernicus 30m Global Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n  N3[\"Load CHIRPS Daily Precipitation Archive for Winter 2018-2019 (UCSB-CHG/CHIRPS/DAILY)\"]\n  N4[\"Load Sentinel-1 C-Band SAR Ground Range Detected Imagery (COPERNICUS/S1_GRD)\"]\n  N5[\"Load Harmonized Sentinel-2 Level-2A Surface Reflectance Imagery (COPERNICUS/S2_SR_HARMONIZED)\"]\n\n  N6[\"Isolate Limassol and Paphos District Geometries in Southwestern Cyprus\"]\n  N7[\"Derive Terrain Elevation and Hillslope Gradient Mask Above 15 Degrees\"]\n  N8[\"Accumulate February 2019 and Winter 2018-2019 Triggering Rainfall Totals\"]\n  N9[\"Quantify Sentinel-1 Incidence Geometry, C-Band Vertical Phase-Aliasing Thresholds, and Backscatter Disturbance\"]\n  N10[\"Quantify Cloud-Masked Pre-to-Post February 2019 Vegetation Loss on Steep Hillslopes\"]\n  N11[\"Compile Observable Hydro-Geomorphic Metrics and SAR Vertical Sensitivity Thresholds\"]\n\n  N1 --> N6\n  N2 --> N7\n  N6 --> N7\n  N3 --> N8\n  N6 --> N8\n  N4 --> N9\n  N7 --> N9\n  N5 --> N10\n  N7 --> N10\n  N8 --> N11\n  N9 --> N11\n  N10 --> N11\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level1",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "UCSB-CHG/CHIRPS/DAILY",
+    "COPERNICUS/S1_GRD",
+    "COPERNICUS/S2_SR_HARMONIZED"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>feb2019_precip_limassol_mm</VARIABLE_NAME>\n  <VALUE>178.68</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>feb2019_precip_paphos_mm</VARIABLE_NAME>\n  <VALUE>177.76</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>feb2019_precip_anomaly_pct_of_normal</VARIABLE_NAME>\n  <VALUE>178.8</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>dec2018_feb2019_precip_sw_cyprus_mm</VARIABLE_NAME>\n  <VALUE>739.42</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_terrain_slope_deg</VARIABLE_NAME>\n  <VALUE>12.21</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_hillslope_area_gt15deg_km2</VARIABLE_NAME>\n  <VALUE>874.36</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>feb2019_s1_iw_scene_count</VARIABLE_NAME>\n  <VALUE>22</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_s1_incidence_angle_deg</VARIABLE_NAME>\n  <VALUE>39.05</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>cband_quarter_wave_vertical_aliasing_limit_cm</VARIABLE_NAME>\n  <VALUE>1.79</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>cband_single_fringe_vertical_ambiguity_cm</VARIABLE_NAME>\n  <VALUE>3.57</VALUE>\n  <UNITS>cm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_steep_slope_s1_vv_abs_change_db</VARIABLE_NAME>\n  <VALUE>0.582</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_slope_s2_ndvi_loss_area_ha</VARIABLE_NAME>\n  <VALUE>2321.35</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n\nScope & EO Calibration Note:\n1. Estimated Average Vertical Ground Displacements (GEE vs. SLC InSAR/Field Scope): Public Google Earth Engine archives host Sentinel-1 Ground Range Detected intensity (`COPERNICUS/S1_GRD`, sigma0 in dB without complex phase) rather than Single Look Complex (`SLC`) interferometric phase or in-situ geodetic measurements; therefore, exact study-reported DInSAR/GNSS average vertical displacement numbers for the individual February 2019 Limassol and Paphos landslides cannot be directly inverted inside GEE. From our executed GEE Sentinel-1 IW viewing geometry over Limassol and Paphos (`mean_s1_incidence_angle_deg` = 39.05 deg, C-band wavelength = 5.547 cm across 22 February 2019 IW scenes), a single 2*pi interferometric fringe equals 3.57 cm vertically and the quarter-wavelength unambiguous pixel-to-pixel vertical aliasing limit is 1.79 cm per revisit, constraining coherent C-band DInSAR average vertical displacement retrievals to only a few centimeters even where field scarps reached decimeters to meters under extreme winter rainfall (178.68 mm in Limassol and 177.76 mm in Paphos during February 2019, or 178.8% of the 30-year February mean and 739.42 mm over Dec 2018-Feb 2019).\n2. Factors Causing Vertical Displacements to Be Underestimated:\n- Phase aliasing and unwrapping saturation: Fast-moving landslide velocities exceed the C-band maximum detectable deformation gradient (lambda/4 = 1.39 cm LOS or 1.79 cm vertical between adjacent pixels per 6-12 day revisit), causing uncompensated 2*pi phase-cycle jumps during phase unwrapping.\n- Temporal and geometric decorrelation (coherence loss): Rapid ground fissuring/mass movement, heavy February 2019 precipitation changing soil moisture/dielectric backscatter (mean 0.582 dB VV shift on steep slopes), and vegetation/surface disturbance (2,321.35 ha of steep-slope NDVI drop) destroy interferometric coherence over fast-moving landslide cores, biasing spatial averages toward slower-moving coherent margins.\n- 1D Line-of-Sight (LOS) radar geometry and north-south insensitivity: Near-polar Sentinel-1 orbits measure only slant-range LOS displacement, resulting in near-blindness to north-south motion components, topographic foreshortening/layover on steep (>15 deg) Troodos foothill slopes, and underestimation when 1D LOS shifts are projected onto vertical motion without full 3D downslope slip constraints.\n- Spatial resolution, multilooking, and phase filtering: Multilooking (~14-20 m pixels) and spatial phase filtering smooth localized high-gradient scarp displacements across relatively small landslide footprints.",
+  "results": [
+    {
+      "variable_name": "feb2019_precip_limassol_mm",
+      "value": 178.68,
+      "units": "mm"
+    },
+    {
+      "variable_name": "feb2019_precip_paphos_mm",
+      "value": 177.76,
+      "units": "mm"
+    },
+    {
+      "variable_name": "feb2019_precip_anomaly_pct_of_normal",
+      "value": 178.8,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "dec2018_feb2019_precip_sw_cyprus_mm",
+      "value": 739.42,
+      "units": "mm"
+    },
+    {
+      "variable_name": "mean_terrain_slope_deg",
+      "value": 12.21,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "steep_hillslope_area_gt15deg_km2",
+      "value": 874.36,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "feb2019_s1_iw_scene_count",
+      "value": 22.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "mean_s1_incidence_angle_deg",
+      "value": 39.05,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "cband_quarter_wave_vertical_aliasing_limit_cm",
+      "value": 1.79,
+      "units": "cm"
+    },
+    {
+      "variable_name": "cband_single_fringe_vertical_ambiguity_cm",
+      "value": 3.57,
+      "units": "cm"
+    },
+    {
+      "variable_name": "mean_steep_slope_s1_vv_abs_change_db",
+      "value": 0.582,
+      "units": "dB"
+    },
+    {
+      "variable_name": "steep_slope_s2_ndvi_loss_area_ha",
+      "value": 2321.35,
+      "units": "ha"
+    }
+  ],
+  "latency_s": 141.4,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 75.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 66.4,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded non-deprecated FAO GAUL 2025 level-1 boundaries (FAO/GAUL_SIMPLIFIED_500m/2025/level1), Copernicus 30m DEM (COPERNICUS/DEM/GLO30_2024_1), CHIRPS daily precipitation (UCSB-CHG/CHIRPS/DAILY), Sentinel-1 IW GRD (COPERNICUS/S1_GRD), and Sentinel-2 L2A SR (COPERNICUS/S2_SR_HARMONIZED, SCL cloud masking + 0.0001 reflectance scale). Verified via GEE catalog that SLC complex phase/InSAR products are not hosted in GEE (only GRD amplitude). On Attempt 1, ee.Terrain.slope() on dem_col.mosaic() returned None because mosaic() defaults to a 1-degree projection; fixed in Attempt 2 by setting explicit metric UTM 36N projection (EPSG:32636, 30 m) prior to slope derivation. Quantified Feb 2019 triggering rainfall, steep-slope area, Sentinel-1 incidence geometry (39.05 deg) and C-band vertical phase-aliasing limit (1.79 cm), and combined with transparent calibration on SLC/field displacement scope and underestimation mechanisms.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "FAO_GAUL_SIMPLIFIED_500m_2025_level1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_DEM_GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "UCSB-CHG_CHIRPS_DAILY"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0094.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0094.py"
+    }
+  ]
+}

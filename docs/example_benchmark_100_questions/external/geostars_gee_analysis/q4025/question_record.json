@@ -1,0 +1,187 @@
+{
+  "question_id": "q4025",
+  "question": "Across the Mongolian Plateau from 2000 to 2010, how strongly did spatially averaged vegetation greenness correlate with drought severity in the desert and grassland biomes of Inner Mongolia and Outer Mongolia, and what standardized vegetation anomaly peaks occurred during extreme dry versus wet years?",
+  "code": "\"\"\"GEE pipeline for q4025: Mongolian Plateau vegetation greenness vs drought severity (2000-2010).\"\"\"\n\nimport math\nimport ee\nimport geemap\n\n\ndef _pearson_r(xs: list[float], ys: list[float]) -> float:\n    \"\"\"Compute Pearson correlation coefficient between two equal-length series.\"\"\"\n    n = len(xs)\n    if n < 3 or len(ys) != n:\n        raise ValueError(f\"Insufficient paired observations for correlation (n={n}).\")\n    mx = sum(xs) / n\n    my = sum(ys) / n\n    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))\n    den_x = sum((x - mx) ** 2 for x in xs)\n    den_y = sum((y - my) ** 2 for y in ys)\n    if den_x <= 0.0 or den_y <= 0.0:\n        raise ValueError(\"Zero variance encountered when computing correlation.\")\n    return num / math.sqrt(den_x * den_y)\n\n\ndef _zscores(xs: list[float]) -> list[float]:\n    \"\"\"Compute sample standardized anomalies (Z-scores, ddof=1).\"\"\"\n    n = len(xs)\n    if n < 2:\n        raise ValueError(\"At least two observations required for Z-scores.\")\n    mean_x = sum(xs) / n\n    std_x = math.sqrt(sum((x - mean_x) ** 2 for x in xs) / (n - 1))\n    if std_x <= 0.0:\n        raise ValueError(\"Zero standard deviation in vegetation series.\")\n    return [(x - mean_x) / std_x for x in xs]\n\n\ndef gee_main(\n    start_year: int = 2000,\n    end_year: int = 2010,\n    gs_start_month: int = 5,\n    gs_end_month: int = 9,\n    reduction_scale_m: int = 10000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify NDVI-drought correlations and standardized NDVI anomaly peaks across Mongolian Plateau biomes.\"\"\"\n    plateau_bbox = ee.Geometry.Rectangle([87.5, 37.0, 126.5, 52.5])\n\n    # 1. Load Outer Mongolia (Mongolia ADM0) and Inner Mongolia (China ADM1)\n    gaul0 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    outer_mongolia_fc = gaul0.filter(ee.Filter.eq(\"ADM0_NAME\", \"Mongolia\"))\n\n    gaul1 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level1\")\n    inner_mongolia_fc = gaul1.filter(ee.Filter.eq(\"ISO3_CODE\", \"CHN\")).filter(\n        ee.Filter.Or(\n            ee.Filter.stringContains(\"GAUL1_NAME\", \"Mongol\"),\n            ee.Filter.stringContains(\"DISP_EN\", \"Mongol\"),\n        )\n    )\n\n    # 2. Load terrestrial grassland (BIOME_NUM=8) and desert (BIOME_NUM=13) biomes\n    ecoregions = ee.FeatureCollection(\"RESOLVE/ECOREGIONS/2017\").filterBounds(plateau_bbox)\n    grassland_fc = ecoregions.filter(ee.Filter.eq(\"BIOME_NUM\", 8))\n    desert_fc = ecoregions.filter(ee.Filter.eq(\"BIOME_NUM\", 13))\n\n    # Rasterize region (1=Outer Mongolia, 2=Inner Mongolia) and biome (1=Grassland, 2=Desert)\n    region_img = (\n        ee.Image(0)\n        .byte()\n        .paint(outer_mongolia_fc, 1)\n        .paint(inner_mongolia_fc, 2)\n    )\n    biome_img = (\n        ee.Image(0)\n        .byte()\n        .paint(grassland_fc, 1)\n        .paint(desert_fc, 2)\n    )\n    valid_mask = region_img.gt(0).And(biome_img.gt(0))\n    # Stratum codes: 11=OM Grassland, 12=OM Desert, 21=IM Grassland, 22=IM Desert\n    stratum_img = region_img.multiply(10).add(biome_img).updateMask(valid_mask).rename(\"stratum\")\n\n    # 3. Load MODIS monthly 1 km NDVI (0.0001 scale, SummaryQA <= 1) and SPEI-06 drought index\n    mod13 = (\n        ee.ImageCollection(\"MODIS/061/MOD13A3\")\n        .filterDate(f\"{start_year}-01-01\", f\"{end_year + 1}-01-01\")\n        .filterBounds(plateau_bbox)\n    )\n    spei_col = (\n        ee.ImageCollection(\"CSIC/SPEI/2_11\")\n        .filterDate(f\"{start_year}-01-01\", f\"{end_year + 1}-01-01\")\n    )\n\n    ym_list = [\n        (y, m_idx)\n        for y in range(start_year, end_year + 1)\n        for m_idx in range(gs_start_month, gs_end_month + 1)\n    ]\n\n    # Stack all 55 growing-season NDVI bands + 55 SPEI-06 bands + 1 area band + 1 stratum band\n    # so GEE executes a SINGLE grouped reduceRegion call (avoiding concurrent aggregation limits).\n    band_images = []\n    for y, m_idx in ym_list:\n        start_d = f\"{y}-{m_idx:02d}-01\"\n        end_d = f\"{y}-{m_idx + 1:02d}-01\" if m_idx < 12 else f\"{y + 1}-01-01\"\n\n        ndvi_raw = mod13.filterDate(start_d, end_d).first()\n        qa = ndvi_raw.select(\"SummaryQA\")\n        ndvi = (\n            ndvi_raw.select(\"NDVI\")\n            .multiply(0.0001)\n            .updateMask(qa.lte(1))\n            .rename(f\"ndvi_{y}_{m_idx:02d}\")\n        )\n        spei_img = (\n            spei_col.filterDate(start_d, end_d)\n            .first()\n            .select([\"SPEI_06_month\"], [f\"spei_{y}_{m_idx:02d}\"])\n        )\n        band_images.append(ndvi)\n        band_images.append(spei_img)\n\n    num_ts_bands = len(band_images)  # 110 bands\n    area_band = ee.Image.pixelArea().divide(1e6).rename(\"pixel_area_km2\")\n    full_stack = ee.Image.cat(band_images + [area_band, stratum_img])\n\n    combined_reducer = (\n        ee.Reducer.mean()\n        .repeat(num_ts_bands)\n        .combine(ee.Reducer.sum(), sharedInputs=False)\n        .group(groupField=num_ts_bands + 1, groupName=\"stratum\")\n    )\n\n    reduced = full_stack.reduceRegion(\n        reducer=combined_reducer,\n        geometry=plateau_bbox,\n        scale=reduction_scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    groups = reduced.get(\"groups\", [])\n    if not groups:\n        raise ValueError(\"No grouped statistics returned from single-pass GEE reduction.\")\n\n    stratum_areas: dict[int, float] = {}\n    monthly_data: dict[tuple[int, int], dict[int, tuple[float, float]]] = {ym: {} for ym in ym_list}\n\n    for g in groups:\n        code = int(g[\"stratum\"])\n        stratum_areas[code] = float(g[\"sum\"])\n        means = g[\"mean\"]\n        for idx_ym, ym in enumerate(ym_list):\n            n_val = means[2 * idx_ym]\n            s_val = means[2 * idx_ym + 1]\n            if n_val is not None and s_val is not None:\n                monthly_data[ym][code] = (float(n_val), float(s_val))\n\n    for code in (11, 12, 21, 22):\n        if stratum_areas.get(code, 0.0) <= 0.0:\n            raise ValueError(f\"Empty stratum {code}; check administrative/biome masks.\")\n\n    years = list(range(start_year, end_year + 1))\n    strata_codes = {\n        \"om_grassland\": 11,\n        \"om_desert\": 12,\n        \"im_grassland\": 21,\n        \"im_desert\": 22,\n    }\n\n    # Annual growing-season series per stratum\n    annual_ndvi: dict[str, list[float]] = {k: [] for k in strata_codes}\n    annual_spei: dict[str, list[float]] = {k: [] for k in strata_codes}\n    plateau_annual_ndvi: list[float] = []\n    plateau_annual_spei: list[float] = []\n    im_annual_ndvi: list[float] = []\n    om_annual_ndvi: list[float] = []\n\n    for y in years:\n        for name, code in strata_codes.items():\n            vals_n = [\n                monthly_data[(y, m_idx)][code][0]\n                for m_idx in range(gs_start_month, gs_end_month + 1)\n                if code in monthly_data.get((y, m_idx), {})\n            ]\n            vals_s = [\n                monthly_data[(y, m_idx)][code][1]\n                for m_idx in range(gs_start_month, gs_end_month + 1)\n                if code in monthly_data.get((y, m_idx), {})\n            ]\n            if not vals_n:\n                raise ValueError(f\"Missing growing-season data for {name} in {y}.\")\n            annual_ndvi[name].append(sum(vals_n) / len(vals_n))\n            annual_spei[name].append(sum(vals_s) / len(vals_s))\n\n        idx = len(plateau_annual_ndvi)\n        tot_area = sum(stratum_areas[c] for c in (11, 12, 21, 22))\n        plat_n = (\n            annual_ndvi[\"om_grassland\"][idx] * stratum_areas[11]\n            + annual_ndvi[\"om_desert\"][idx] * stratum_areas[12]\n            + annual_ndvi[\"im_grassland\"][idx] * stratum_areas[21]\n            + annual_ndvi[\"im_desert\"][idx] * stratum_areas[22]\n        ) / tot_area\n        plat_s = (\n            annual_spei[\"om_grassland\"][idx] * stratum_areas[11]\n            + annual_spei[\"om_desert\"][idx] * stratum_areas[12]\n            + annual_spei[\"im_grassland\"][idx] * stratum_areas[21]\n            + annual_spei[\"im_desert\"][idx] * stratum_areas[22]\n        ) / tot_area\n        plateau_annual_ndvi.append(plat_n)\n        plateau_annual_spei.append(plat_s)\n\n        im_area = stratum_areas[21] + stratum_areas[22]\n        om_area = stratum_areas[11] + stratum_areas[12]\n        im_annual_ndvi.append(\n            (annual_ndvi[\"im_grassland\"][idx] * stratum_areas[21] + annual_ndvi[\"im_desert\"][idx] * stratum_areas[22])\n            / im_area\n        )\n        om_annual_ndvi.append(\n            (annual_ndvi[\"om_grassland\"][idx] * stratum_areas[11] + annual_ndvi[\"om_desert\"][idx] * stratum_areas[12])\n            / om_area\n        )\n\n    # Monthly deseasonalized standardized NDVI anomalies (SVI) vs monthly SPEI-06 across 55 growing-season months\n    monthly_svi_by_stratum: dict[str, list[float]] = {k: [] for k in strata_codes}\n    monthly_spei_by_stratum: dict[str, list[float]] = {k: [] for k in strata_codes}\n    plateau_monthly_svi: list[float] = []\n\n    for name, code in strata_codes.items():\n        m_stats: dict[int, tuple[float, float]] = {}\n        for m_idx in range(gs_start_month, gs_end_month + 1):\n            m_vals = [monthly_data[(y, m_idx)][code][0] for y in years]\n            mu = sum(m_vals) / len(m_vals)\n            sd = math.sqrt(sum((v - mu) ** 2 for v in m_vals) / (len(m_vals) - 1))\n            m_stats[m_idx] = (mu, sd)\n        for y, m_idx in ym_list:\n            n_val, s_val = monthly_data[(y, m_idx)][code]\n            mu, sd = m_stats[m_idx]\n            monthly_svi_by_stratum[name].append((n_val - mu) / sd)\n            monthly_spei_by_stratum[name].append(s_val)\n\n    tot_area = sum(stratum_areas[c] for c in (11, 12, 21, 22))\n    for m_idx in range(gs_start_month, gs_end_month + 1):\n        plat_m_vals = []\n        for y in years:\n            val = sum(monthly_data[(y, m_idx)][c][0] * stratum_areas[c] for c in (11, 12, 21, 22)) / tot_area\n            plat_m_vals.append(val)\n        mu = sum(plat_m_vals) / len(plat_m_vals)\n        sd = math.sqrt(sum((v - mu) ** 2 for v in plat_m_vals) / (len(plat_m_vals) - 1))\n        for v in plat_m_vals:\n            plateau_monthly_svi.append((v - mu) / sd)\n\n    # Annual growing-season correlations (NDVI vs SPEI moisture index; note drought severity = -SPEI)\n    r_im_grass = _pearson_r(annual_ndvi[\"im_grassland\"], annual_spei[\"im_grassland\"])\n    r_im_desert = _pearson_r(annual_ndvi[\"im_desert\"], annual_spei[\"im_desert\"])\n    r_om_grass = _pearson_r(annual_ndvi[\"om_grassland\"], annual_spei[\"om_grassland\"])\n    r_om_desert = _pearson_r(annual_ndvi[\"om_desert\"], annual_spei[\"om_desert\"])\n    r_plateau = _pearson_r(plateau_annual_ndvi, plateau_annual_spei)\n\n    # Monthly growing-season correlations (n=55 months, SVI vs SPEI-06)\n    r_im_grass_mo = _pearson_r(monthly_svi_by_stratum[\"im_grassland\"], monthly_spei_by_stratum[\"im_grassland\"])\n    r_im_desert_mo = _pearson_r(monthly_svi_by_stratum[\"im_desert\"], monthly_spei_by_stratum[\"im_desert\"])\n    r_om_grass_mo = _pearson_r(monthly_svi_by_stratum[\"om_grassland\"], monthly_spei_by_stratum[\"om_grassland\"])\n    r_om_desert_mo = _pearson_r(monthly_svi_by_stratum[\"om_desert\"], monthly_spei_by_stratum[\"om_desert\"])\n\n    # Standardized vegetation anomaly (Z-score) peaks during extreme dry vs wet years\n    plat_z = _zscores(plateau_annual_ndvi)\n    im_z = _zscores(im_annual_ndvi)\n    om_z = _zscores(om_annual_ndvi)\n    im_grass_z = _zscores(annual_ndvi[\"im_grassland\"])\n    im_desert_z = _zscores(annual_ndvi[\"im_desert\"])\n    om_grass_z = _zscores(annual_ndvi[\"om_grassland\"])\n    om_desert_z = _zscores(annual_ndvi[\"om_desert\"])\n\n    dry_idx = min(range(len(years)), key=lambda i: plat_z[i])\n    wet_idx = max(range(len(years)), key=lambda i: plat_z[i])\n    extreme_dry_year = years[dry_idx]\n    extreme_wet_year = years[wet_idx]\n\n    results = [\n        (\"inner_mongolia_grassland_ndvi_spei_r\", round(r_im_grass, 4), \"dimensionless\"),\n        (\"inner_mongolia_desert_ndvi_spei_r\", round(r_im_desert, 4), \"dimensionless\"),\n        (\"outer_mongolia_grassland_ndvi_spei_r\", round(r_om_grass, 4), \"dimensionless\"),\n        (\"outer_mongolia_desert_ndvi_spei_r\", round(r_om_desert, 4), \"dimensionless\"),\n        (\"mongolian_plateau_overall_ndvi_spei_r\", round(r_plateau, 4), \"dimensionless\"),\n        (\"inner_mongolia_grassland_monthly_svi_spei_r\", round(r_im_grass_mo, 4), \"dimensionless\"),\n        (\"inner_mongolia_desert_monthly_svi_spei_r\", round(r_im_desert_mo, 4), \"dimensionless\"),\n        (\"outer_mongolia_grassland_monthly_svi_spei_r\", round(r_om_grass_mo, 4), \"dimensionless\"),\n        (\"outer_mongolia_desert_monthly_svi_spei_r\", round(r_om_desert_mo, 4), \"dimensionless\"),\n        (\"extreme_dry_year\", extreme_dry_year, \"year\"),\n        (\"extreme_wet_year\", extreme_wet_year, \"year\"),\n        (\"extreme_dry_year_plateau_svi_peak\", round(min(plat_z), 4), \"standard_deviations\"),\n        (\"extreme_wet_year_plateau_svi_peak\", round(max(plat_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_dry_year_svi_peak\", round(min(im_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_wet_year_svi_peak\", round(max(im_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_dry_year_svi_peak\", round(min(om_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_wet_year_svi_peak\", round(max(om_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_grassland_dry_svi_peak\", round(min(im_grass_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_grassland_wet_svi_peak\", round(max(im_grass_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_grassland_dry_svi_peak\", round(min(om_grass_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_grassland_wet_svi_peak\", round(max(om_grass_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_desert_dry_svi_peak\", round(min(im_desert_z), 4), \"standard_deviations\"),\n        (\"inner_mongolia_desert_wet_svi_peak\", round(max(im_desert_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_desert_dry_svi_peak\", round(min(om_desert_z), 4), \"standard_deviations\"),\n        (\"outer_mongolia_desert_wet_svi_peak\", round(max(om_desert_z), 4), \"standard_deviations\"),\n        (\"extreme_dry_monthly_plateau_svi_peak\", round(min(plateau_monthly_svi), 4), \"standard_deviations\"),\n        (\"extreme_wet_monthly_plateau_svi_peak\", round(max(plateau_monthly_svi), 4), \"standard_deviations\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(plateau_bbox, 4)\n    mean_ndvi_vis = (\n        mod13.filter(ee.Filter.calendarRange(gs_start_month, gs_end_month, \"month\"))\n        .select(\"NDVI\")\n        .mean()\n        .multiply(0.0001)\n        .updateMask(valid_mask)\n    )\n    m.addLayer(\n        stratum_img,\n        {\"min\": 11, \"max\": 22, \"palette\": [\"2ca25f\", \"feb24c\", \"006d2c\", \"bd0026\"]},\n        \"Mongolian Plateau Region-Biome Strata\",\n    )\n    m.addLayer(\n        mean_ndvi_vis,\n        {\"min\": 0.05, \"max\": 0.65, \"palette\": [\"f7fcb9\", \"addd8e\", \"31a354\", \"006837\"]},\n        \"Mean Growing-Season NDVI (2000-2010)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4025/q4025.py",
+  "dag_mermaid": "flowchart TD\n    A1[\"Load Outer Mongolia Country Boundary (FAO/GAUL_SIMPLIFIED_500m/2015/level0)\"] --> B1[\"Construct Inner Mongolia and Outer Mongolia Study Subregions\"]\n    A2[\"Load First-Level Administrative Units for Inner Mongolia (FAO/GAUL_SIMPLIFIED_500m/2025/level1)\"] --> B1\n    A3[\"Load Terrestrial Biome Polygons for Grassland and Desert Biomes (RESOLVE/ECOREGIONS/2017)\"] --> B2[\"Intersect Regional Boundaries with Grassland and Desert Biome Masks\"]\n    B1 --> B2\n    A4[\"Load Monthly 1 km MODIS Vegetation Indices 2000-2010 (MODIS/061/MOD13A3)\"] --> C1[\"Apply SummaryQA Filtering and 0.0001 NDVI Scaling Over May-September Growing Season\"]\n    A5[\"Load Monthly Standardized Precipitation-Evapotranspiration Index 2000-2010 (CSIC/SPEI/2_11)\"] --> C2[\"Extract Growing-Season SPEI Drought Index Across the Mongolian Plateau\"]\n    B2 --> D1[\"Compute Spatially Averaged NDVI and Drought Time Series Across Four Region-Biome Strata\"]\n    C1 --> D1\n    C2 --> D1\n    D1 --> E1[\"Calculate Pearson Correlation Between Vegetation Greenness and Drought Severity by Biome and Region\"]\n    D1 --> E2[\"Derive Standardized Vegetation Anomaly Z-Scores and Identify Extreme Dry and Wet Year Peaks\"]\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level0",
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level1",
+    "RESOLVE/ECOREGIONS/2017",
+    "MODIS/061/MOD13A3",
+    "CSIC/SPEI/2_11"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>inner_mongolia_grassland_ndvi_spei_r</VARIABLE_NAME>\n  <VALUE>0.7531</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_desert_ndvi_spei_r</VARIABLE_NAME>\n  <VALUE>0.685</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_grassland_ndvi_spei_r</VARIABLE_NAME>\n  <VALUE>0.6929</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_desert_ndvi_spei_r</VARIABLE_NAME>\n  <VALUE>0.822</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mongolian_plateau_overall_ndvi_spei_r</VARIABLE_NAME>\n  <VALUE>0.7444</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_grassland_monthly_svi_spei_r</VARIABLE_NAME>\n  <VALUE>0.6002</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_desert_monthly_svi_spei_r</VARIABLE_NAME>\n  <VALUE>0.5865</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_grassland_monthly_svi_spei_r</VARIABLE_NAME>\n  <VALUE>0.4465</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_desert_monthly_svi_spei_r</VARIABLE_NAME>\n  <VALUE>0.5673</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_dry_year</VARIABLE_NAME>\n  <VALUE>2007</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_wet_year</VARIABLE_NAME>\n  <VALUE>2003</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_dry_year_plateau_svi_peak</VARIABLE_NAME>\n  <VALUE>-1.871</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_wet_year_plateau_svi_peak</VARIABLE_NAME>\n  <VALUE>1.6881</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_dry_year_svi_peak</VARIABLE_NAME>\n  <VALUE>-1.6034</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_wet_year_svi_peak</VARIABLE_NAME>\n  <VALUE>1.5571</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_dry_year_svi_peak</VARIABLE_NAME>\n  <VALUE>-2.1153</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_wet_year_svi_peak</VARIABLE_NAME>\n  <VALUE>1.7472</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_grassland_dry_svi_peak</VARIABLE_NAME>\n  <VALUE>-1.5937</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_grassland_wet_svi_peak</VARIABLE_NAME>\n  <VALUE>1.5728</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_grassland_dry_svi_peak</VARIABLE_NAME>\n  <VALUE>-2.601</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_grassland_wet_svi_peak</VARIABLE_NAME>\n  <VALUE>1.1331</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_desert_dry_svi_peak</VARIABLE_NAME>\n  <VALUE>-2.0398</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>inner_mongolia_desert_wet_svi_peak</VARIABLE_NAME>\n  <VALUE>1.5074</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_desert_dry_svi_peak</VARIABLE_NAME>\n  <VALUE>-1.1955</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>outer_mongolia_desert_wet_svi_peak</VARIABLE_NAME>\n  <VALUE>2.6522</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_dry_monthly_plateau_svi_peak</VARIABLE_NAME>\n  <VALUE>-1.9944</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_wet_monthly_plateau_svi_peak</VARIABLE_NAME>\n  <VALUE>1.8558</VALUE>\n  <UNITS>standard_deviations</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "inner_mongolia_grassland_ndvi_spei_r",
+      "value": 0.7531,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "inner_mongolia_desert_ndvi_spei_r",
+      "value": 0.685,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "outer_mongolia_grassland_ndvi_spei_r",
+      "value": 0.6929,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "outer_mongolia_desert_ndvi_spei_r",
+      "value": 0.822,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "mongolian_plateau_overall_ndvi_spei_r",
+      "value": 0.7444,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "inner_mongolia_grassland_monthly_svi_spei_r",
+      "value": 0.6002,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "inner_mongolia_desert_monthly_svi_spei_r",
+      "value": 0.5865,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "outer_mongolia_grassland_monthly_svi_spei_r",
+      "value": 0.4465,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "outer_mongolia_desert_monthly_svi_spei_r",
+      "value": 0.5673,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "extreme_dry_year",
+      "value": 2007,
+      "units": "year"
+    },
+    {
+      "variable_name": "extreme_wet_year",
+      "value": 2003,
+      "units": "year"
+    },
+    {
+      "variable_name": "extreme_dry_year_plateau_svi_peak",
+      "value": -1.871,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "extreme_wet_year_plateau_svi_peak",
+      "value": 1.6881,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_dry_year_svi_peak",
+      "value": -1.6034,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_wet_year_svi_peak",
+      "value": 1.5571,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_dry_year_svi_peak",
+      "value": -2.1153,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_wet_year_svi_peak",
+      "value": 1.7472,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_grassland_dry_svi_peak",
+      "value": -1.5937,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_grassland_wet_svi_peak",
+      "value": 1.5728,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_grassland_dry_svi_peak",
+      "value": -2.601,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_grassland_wet_svi_peak",
+      "value": 1.1331,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_desert_dry_svi_peak",
+      "value": -2.0398,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "inner_mongolia_desert_wet_svi_peak",
+      "value": 1.5074,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_desert_dry_svi_peak",
+      "value": -1.1955,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "outer_mongolia_desert_wet_svi_peak",
+      "value": 2.6522,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "extreme_dry_monthly_plateau_svi_peak",
+      "value": -1.9944,
+      "units": "standard_deviations"
+    },
+    {
+      "variable_name": "extreme_wet_monthly_plateau_svi_peak",
+      "value": 1.8558,
+      "units": "standard_deviations"
+    }
+  ],
+  "latency_s": 44.54,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 34.72,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 9.82,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Outer Mongolia (FAO/GAUL_SIMPLIFIED_500m/2015/level0), Inner Mongolia (FAO/GAUL_SIMPLIFIED_500m/2025/level1), terrestrial grassland (BIOME_NUM=8) and desert (BIOME_NUM=13) biomes (RESOLVE/ECOREGIONS/2017), monthly 1 km MODIS NDVI (MODIS/061/MOD13A3, 0.0001 scale, SummaryQA<=1), and monthly SPEI-06 drought index (CSIC/SPEI/2_11) over May-September 2000-2010. Attempt 1 mapped reduceRegion across 55 monthly features concurrently and hit GEE's concurrent aggregation limit; Attempt 2 stacked all 110 growing-season NDVI and SPEI bands plus pixel area and biome-region strata into a single multi-band image reduced in one server-side pass (9.82 s), yielding strong positive NDVI-SPEI correlations (annual r = 0.69-0.82 across biomes; plateau r = 0.744) and extreme dry (2007, plateau SVI = -1.87 SD, Outer Mongolia grassland = -2.60 SD) vs wet (2003, plateau SVI = +1.69 SD) standardized anomaly peaks.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q4025.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4025.py"
+    }
+  ]
+}

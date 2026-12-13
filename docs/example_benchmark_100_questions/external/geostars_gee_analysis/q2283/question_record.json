@@ -1,0 +1,220 @@
+{
+  "question_id": "q2283",
+  "question": "What were the multi-decadal shift and structural breakpoints in extreme summer fire danger across Southern Europe during 1960\u20132012, in the context of observed European surface temperature increases up to the 2002\u20132011 decade?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _pettitt_test(values: list[float], years: list[int]) -> tuple[int, float, float]:\n    \"\"\"Non-parametric Pettitt single change-point test returning (break_year, K_stat, p_value).\"\"\"\n    n = len(values)\n    best_idx = 0\n    best_abs_u = -1.0\n    best_u = 0.0\n    for t in range(n - 1):\n        u_t = 0.0\n        for i in range(t + 1):\n            xi = values[i]\n            for j in range(t + 1, n):\n                xj = values[j]\n                if xi > xj:\n                    u_t += 1.0\n                elif xi < xj:\n                    u_t -= 1.0\n        if abs(u_t) > best_abs_u:\n            best_abs_u = abs(u_t)\n            best_u = u_t\n            best_idx = t\n    p_val = min(1.0, 2.0 * math.exp((-6.0 * (best_abs_u ** 2)) / (n ** 3 + n ** 2)))\n    return years[best_idx], best_u, p_val\n\n\ndef _two_breakpoints_sse(values: list[float], years: list[int], min_seg: int = 7) -> tuple[int, int]:\n    \"\"\"Find optimal 2 structural breakpoints minimizing piecewise constant residual sum of squares.\"\"\"\n    n = len(values)\n\n    def seg_sse(a: int, b: int) -> float:\n        seg = values[a:b]\n        mu = sum(seg) / len(seg)\n        return sum((v - mu) ** 2 for v in seg)\n\n    best_sse = float(\"inf\")\n    bp1, bp2 = years[min_seg], years[2 * min_seg]\n    for i in range(min_seg, n - 2 * min_seg + 1):\n        sse1 = seg_sse(0, i)\n        for j in range(i + min_seg, n - min_seg + 1):\n            total = sse1 + seg_sse(i, j) + seg_sse(j, n)\n            if total < best_sse:\n                best_sse = total\n                bp1 = years[i]\n                bp2 = years[j]\n    return bp1, bp2\n\n\ndef _ols_slope_per_decade(values: list[float], years: list[int]) -> float:\n    n = len(values)\n    mx = sum(years) / n\n    my = sum(values) / n\n    num = sum((years[i] - mx) * (values[i] - my) for i in range(n))\n    den = sum((years[i] - mx) ** 2 for i in range(n))\n    return 10.0 * (num / den)\n\n\ndef gee_main(\n    start_year: int = 1960,\n    end_year: int = 2012,\n    ffwi_extreme_threshold: float = 20.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 1960-2012 multi-decadal shift and structural breakpoints in Southern European summer fire danger and European temperature warming up to 2002-2011.\"\"\"\n    euro_box = ee.Geometry.Rectangle([-11.0, 35.0, 40.0, 71.5])\n    south_euro_box = ee.Geometry.Rectangle([-10.0, 35.5, 29.0, 45.0])\n\n    non_euro = [\n        \"Morocco\",\n        \"Algeria\",\n        \"Tunisia\",\n        \"Libya\",\n        \"Egypt\",\n        \"Syrian Arab Republic\",\n        \"Lebanon\",\n        \"Israel\",\n        \"Jordan\",\n        \"Iraq\",\n        \"Turkey\",\n    ]\n    gaul = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level0\")\n    euro_land = (\n        gaul.filterBounds(euro_box)\n        .filter(ee.Filter.inList(\"ADM0_NAME\", non_euro).Not())\n        .geometry()\n        .intersection(euro_box, 2000)\n        .simplify(5000)\n    )\n\n    south_euro_countries = [\n        \"Portugal\",\n        \"Spain\",\n        \"France\",\n        \"Italy\",\n        \"Slovenia\",\n        \"Croatia\",\n        \"Bosnia and Herzegovina\",\n        \"Montenegro\",\n        \"Albania\",\n        \"Greece\",\n        \"Bulgaria\",\n        \"Serbia\",\n        \"The former Yugoslav Republic of Macedonia\",\n    ]\n    south_euro_land = (\n        gaul.filter(ee.Filter.inList(\"ADM0_NAME\", south_euro_countries))\n        .geometry()\n        .intersection(south_euro_box, 2000)\n        .simplify(5000)\n    )\n\n    # 1. Observed European land surface temperature increases up to 2002-2011 (1 single aggregation)\n    era5_monthly = ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\").select(\"temperature_2m\")\n\n    def period_temp_band(d0: str, d1: str, jja_only: bool, name: str) -> ee.Image:\n        col = era5_monthly.filterDate(d0, d1)\n        if jja_only:\n            col = col.filter(ee.Filter.calendarRange(6, 8, \"month\"))\n        return col.mean().subtract(273.15).rename(name).toFloat()\n\n    eu_temp_stack = ee.Image.cat(\n        [\n            period_temp_band(\"1950-02-01\", \"1960-01-01\", False, \"eu_ann_1950_1959\"),\n            period_temp_band(\"1960-01-01\", \"1970-01-01\", False, \"eu_ann_1960_1969\"),\n            period_temp_band(\"1961-01-01\", \"1991-01-01\", False, \"eu_ann_1961_1990\"),\n            period_temp_band(\"2002-01-01\", \"2012-01-01\", False, \"eu_ann_2002_2011\"),\n            period_temp_band(\"1960-01-01\", \"1970-01-01\", True, \"eu_jja_1960_1969\"),\n            period_temp_band(\"1961-01-01\", \"1991-01-01\", True, \"eu_jja_1961_1990\"),\n            period_temp_band(\"2002-01-01\", \"2012-01-01\", True, \"eu_jja_2002_2011\"),\n        ]\n    )\n    eu_temp = eu_temp_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=euro_land,\n        scale=27830,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    ).getInfo()\n    if eu_temp is None or eu_temp.get(\"eu_ann_2002_2011\") is None:\n        raise ValueError(\"Failed to compute European ERA5-Land temperature context.\")\n\n    seu_temp_stack = ee.Image.cat(\n        [\n            period_temp_band(\"1960-01-01\", \"1970-01-01\", True, \"seu_jja_1960_1969\"),\n            period_temp_band(\"2002-01-01\", \"2012-01-01\", True, \"seu_jja_2002_2011\"),\n        ]\n    )\n    seu_temp = seu_temp_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=south_euro_land,\n        scale=27830,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    ).getInfo()\n    if seu_temp is None or seu_temp.get(\"seu_jja_2002_2011\") is None:\n        raise ValueError(\"Failed to compute Southern Europe summer temperature context.\")\n\n    # 2. Annual summer (JJA, 1960-2012) extreme fire danger across Southern Europe\n    def daily_fire_danger(img: ee.Image) -> ee.Image:\n        tmax_c = img.select(\"temperature_2m_max\").subtract(273.15)\n        td_c = img.select(\"dewpoint_temperature_2m\").subtract(273.15)\n\n        es = tmax_c.multiply(17.27).divide(tmax_c.add(237.3)).exp().multiply(0.6108)\n        ea = td_c.multiply(17.27).divide(td_c.add(237.3)).exp().multiply(0.6108)\n        h = ea.divide(es).multiply(100.0).clamp(1.0, 100.0)\n        vpd_max = es.subtract(ea).max(0.0)\n\n        tf = tmax_c.multiply(1.8).add(32.0)\n        emc_low = h.multiply(0.281073).add(0.03229).subtract(h.multiply(tf).multiply(0.000578))\n        emc_mid = h.multiply(0.160107).add(2.22749).subtract(tf.multiply(0.01478))\n        emc_high = (\n            h.pow(2)\n            .multiply(0.005565)\n            .add(21.0606)\n            .subtract(h.multiply(tf).multiply(0.00035))\n            .subtract(h.multiply(0.483199))\n        )\n        emc = emc_mid.where(h.lt(10.0), emc_low).where(h.gt(50.0), emc_high).max(0.0)\n        m_ratio = emc.divide(30.0)\n        eta = (\n            ee.Image.constant(1.0)\n            .subtract(m_ratio.multiply(2.0))\n            .add(m_ratio.pow(2).multiply(1.5))\n            .subtract(m_ratio.pow(3).multiply(0.5))\n            .max(0.0)\n        )\n\n        u_peak = img.select(\"u_component_of_wind_10m_min\").abs().max(\n            img.select(\"u_component_of_wind_10m_max\").abs()\n        )\n        v_peak = img.select(\"v_component_of_wind_10m_min\").abs().max(\n            img.select(\"v_component_of_wind_10m_max\").abs()\n        )\n        ws_mph = u_peak.hypot(v_peak).multiply(2.23694)\n        ffwi = eta.multiply(ws_mph.pow(2).add(1.0).sqrt()).divide(0.3002).clamp(0.0, 100.0)\n\n        ext_ffwi_day = ffwi.gte(ffwi_extreme_threshold).toFloat()\n        hot_dry_day = tmax_c.gte(30.0).And(h.lte(30.0)).toFloat()\n\n        return (\n            ffwi.rename(\"ffwi\")\n            .addBands(ext_ffwi_day.rename(\"ext_days\"))\n            .addBands(hot_dry_day.rename(\"hot_dry_days\"))\n            .addBands(vpd_max.rename(\"vpd_kpa\"))\n        )\n\n    def make_summer_bands(y: int) -> ee.Image:\n        summer_col = (\n            ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n            .filterDate(f\"{y}-06-01\", f\"{y}-09-01\")\n            .map(daily_fire_danger)\n        )\n        p90_ffwi = summer_col.select(\"ffwi\").reduce(ee.Reducer.percentile([90])).rename(f\"p90_{y}\")\n        vpd_mean = summer_col.select(\"vpd_kpa\").mean().rename(f\"vpd_{y}\")\n        sums = summer_col.select([\"ext_days\", \"hot_dry_days\"]).sum().rename([f\"ext_{y}\", f\"hd_{y}\"])\n        return p90_ffwi.toFloat().addBands(vpd_mean.toFloat()).addBands(sums.toFloat())\n\n    # Stack multi-year bands and execute ONE single reduceRegion aggregation per chunk\n    all_years = list(range(start_year, end_year + 1))\n    chunks = [all_years[0:18], all_years[18:36], all_years[36:]]\n    merged_dict = {}\n    for chunk in chunks:\n        chunk_stack = ee.Image.cat([make_summer_bands(y) for y in chunk])\n        chunk_res = chunk_stack.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=south_euro_land,\n            scale=27830,\n            maxPixels=1e9,\n            bestEffort=True,\n            tileScale=8,\n        ).getInfo()\n        if chunk_res is None:\n            raise ValueError(f\"Failed to compute summer fire danger chunk {chunk[0]}-{chunk[-1]}.\")\n        merged_dict.update(chunk_res)\n\n    years = all_years\n    p90_series = [float(merged_dict[f\"p90_{y}\"]) for y in years]\n    ext_days_series = [float(merged_dict[f\"ext_{y}\"]) for y in years]\n    hot_dry_series = [float(merged_dict[f\"hd_{y}\"]) for y in years]\n    vpd_series = [float(merged_dict[f\"vpd_{y}\"]) for y in years]\n\n    # Pettitt primary breakpoint & 2-breakpoint structural regime shifts\n    pettitt_yr_p90, _, pettitt_p_p90 = _pettitt_test(p90_series, years)\n    pettitt_yr_days, _, pettitt_p_days = _pettitt_test(ext_days_series, years)\n    bp1_p90, bp2_p90 = _two_breakpoints_sse(p90_series, years, min_seg=7)\n    bp1_days, bp2_days = _two_breakpoints_sse(ext_days_series, years, min_seg=7)\n\n    split_idx = years.index(pettitt_yr_p90) + 1\n    pre_p90 = sum(p90_series[:split_idx]) / split_idx\n    post_p90 = sum(p90_series[split_idx:]) / (len(p90_series) - split_idx)\n    pre_days = sum(ext_days_series[:split_idx]) / split_idx\n    post_days = sum(ext_days_series[split_idx:]) / (len(ext_days_series) - split_idx)\n\n    def dec_mean(series: list[float], y0: int, y1: int) -> float:\n        vals = [series[i] for i, y in enumerate(years) if y0 <= y <= y1]\n        return sum(vals) / len(vals)\n\n    p90_1960s = dec_mean(p90_series, 1960, 1969)\n    p90_2002_2011 = dec_mean(p90_series, 2002, 2011)\n    p90_2003_2012 = dec_mean(p90_series, 2003, 2012)\n\n    days_1960s = dec_mean(ext_days_series, 1960, 1969)\n    days_2002_2011 = dec_mean(ext_days_series, 2002, 2011)\n    days_2003_2012 = dec_mean(ext_days_series, 2003, 2012)\n\n    hd_1960s = dec_mean(hot_dry_series, 1960, 1969)\n    hd_2003_2012 = dec_mean(hot_dry_series, 2003, 2012)\n\n    vpd_1960s = dec_mean(vpd_series, 1960, 1969)\n    vpd_2003_2012 = dec_mean(vpd_series, 2003, 2012)\n\n    eu_warm_vs_1950s = float(eu_temp[\"eu_ann_2002_2011\"]) - float(eu_temp[\"eu_ann_1950_1959\"])\n    eu_warm_vs_1960s = float(eu_temp[\"eu_ann_2002_2011\"]) - float(eu_temp[\"eu_ann_1960_1969\"])\n    eu_warm_vs_1961_1990 = float(eu_temp[\"eu_ann_2002_2011\"]) - float(eu_temp[\"eu_ann_1961_1990\"])\n    eu_jja_warm_vs_1960s = float(eu_temp[\"eu_jja_2002_2011\"]) - float(eu_temp[\"eu_jja_1960_1969\"])\n    seu_jja_warm_vs_1960s = float(seu_temp[\"seu_jja_2002_2011\"]) - float(seu_temp[\"seu_jja_1960_1969\"])\n\n    results = [\n        (\"pettitt_primary_breakpoint_year_extreme_ffwi\", pettitt_yr_p90, \"year\"),\n        (\"pettitt_primary_breakpoint_pvalue_extreme_ffwi\", round(pettitt_p_p90, 6), \"dimensionless\"),\n        (\"pettitt_primary_breakpoint_year_extreme_days\", pettitt_yr_days, \"year\"),\n        (\"pettitt_primary_breakpoint_pvalue_extreme_days\", round(pettitt_p_days, 6), \"dimensionless\"),\n        (\"piecewise_structural_breakpoint_1_year\", bp1_p90, \"year\"),\n        (\"piecewise_structural_breakpoint_2_year\", bp2_p90, \"year\"),\n        (\"piecewise_extreme_days_breakpoint_1_year\", bp1_days, \"year\"),\n        (\"piecewise_extreme_days_breakpoint_2_year\", bp2_days, \"year\"),\n        (\"pre_breakpoint_summer_p90_ffwi\", round(pre_p90, 2), \"index\"),\n        (\"post_breakpoint_summer_p90_ffwi\", round(post_p90, 2), \"index\"),\n        (\"regime_shift_summer_p90_ffwi_increase\", round(100.0 * (post_p90 - pre_p90) / pre_p90, 2), \"percentage\"),\n        (\"pre_breakpoint_extreme_fire_danger_days\", round(pre_days, 2), \"days\"),\n        (\"post_breakpoint_extreme_fire_danger_days\", round(post_days, 2), \"days\"),\n        (\"regime_shift_extreme_fire_danger_days_increase\", round(100.0 * (post_days - pre_days) / pre_days, 2), \"percentage\"),\n        (\"summer_p90_ffwi_1960_1969\", round(p90_1960s, 2), \"index\"),\n        (\"summer_p90_ffwi_2002_2011\", round(p90_2002_2011, 2), \"index\"),\n        (\"summer_p90_ffwi_2003_2012\", round(p90_2003_2012, 2), \"index\"),\n        (\"summer_p90_ffwi_trend_1960_2012\", round(_ols_slope_per_decade(p90_series, years), 3), \"index/decade\"),\n        (\"extreme_fire_danger_days_1960_1969\", round(days_1960s, 2), \"days\"),\n        (\"extreme_fire_danger_days_2002_2011\", round(days_2002_2011, 2), \"days\"),\n        (\"extreme_fire_danger_days_2003_2012\", round(days_2003_2012, 2), \"days\"),\n        (\"extreme_fire_danger_days_trend_1960_2012\", round(_ols_slope_per_decade(ext_days_series, years), 3), \"days/decade\"),\n        (\"hot_dry_30c_30rh_days_1960_1969\", round(hd_1960s, 2), \"days\"),\n        (\"hot_dry_30c_30rh_days_2003_2012\", round(hd_2003_2012, 2), \"days\"),\n        (\"summer_peak_vpd_1960_1969\", round(vpd_1960s, 3), \"kPa\"),\n        (\"summer_peak_vpd_2003_2012\", round(vpd_2003_2012, 3), \"kPa\"),\n        (\"european_land_temp_2002_2011_annual_mean\", round(float(eu_temp[\"eu_ann_2002_2011\"]), 2), \"degC\"),\n        (\"european_land_temp_increase_2002_2011_vs_1950_1959\", round(eu_warm_vs_1950s, 2), \"degC\"),\n        (\"european_land_temp_increase_2002_2011_vs_1960_1969\", round(eu_warm_vs_1960s, 2), \"degC\"),\n        (\"european_land_temp_increase_2002_2011_vs_1961_1990\", round(eu_warm_vs_1961_1990, 2), \"degC\"),\n        (\"european_summer_temp_increase_2002_2011_vs_1960_1969\", round(eu_jja_warm_vs_1960s, 2), \"degC\"),\n        (\"southern_europe_summer_temp_increase_2002_2011_vs_1960_1969\", round(seu_jja_warm_vs_1960s, 2), \"degC\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[40.5, 12.0], zoom=4)\n    m.addLayer(euro_land, {\"color\": \"737373\"}, \"European Land\")\n    m.addLayer(south_euro_land, {\"color\": \"d7301f\"}, \"Southern Europe Fire Danger Domain\")\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2283/q2283.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load simplified administrative country boundaries for European and Southern European land (FAO/GAUL_SIMPLIFIED_500m/2015/level0)\"]\n  A2[\"Load ERA5-Land daily summer (June-August) temperature, dewpoint, and 10-m wind fields for 1960-2012 (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n  A3[\"Load ERA5-Land monthly 2-m air temperature fields for 1950-2012 across European land (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n\n  B1[\"Derive daily afternoon minimum relative humidity, peak vapor pressure deficit, peak 10-m wind speed, and Fosberg Fire Weather Index across Southern Europe\"]\n  B2[\"Aggregate 1960-2012 annual summer 90th-percentile fire danger index, extreme fire-danger days per summer, and peak vapor pressure deficit\"]\n  B3[\"Compute multi-decadal shifts (1960-1969 to 2002-2011 and 2003-2012), linear decadal trends, Pettitt regime-shift breakpoint, and two-breakpoint structural segmentation\"]\n  B4[\"Compute observed European land annual and summer 2-m surface temperature increases up to the 2002-2011 decade relative to 1950-1959, 1960-1969, and 1961-1990 baselines\"]\n\n  A1 --> B1\n  A2 --> B1\n  B1 --> B2\n  B2 --> B3\n  A1 --> B4\n  A3 --> B4\n  B4 --> B3\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level0",
+    "ECMWF/ERA5_LAND/DAILY_AGGR",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>pettitt_primary_breakpoint_year_extreme_ffwi</VARIABLE_NAME>\n  <VALUE>1992</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pettitt_primary_breakpoint_pvalue_extreme_ffwi</VARIABLE_NAME>\n  <VALUE>4.9e-05</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pettitt_primary_breakpoint_year_extreme_days</VARIABLE_NAME>\n  <VALUE>1992</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pettitt_primary_breakpoint_pvalue_extreme_days</VARIABLE_NAME>\n  <VALUE>4e-06</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>piecewise_structural_breakpoint_1_year</VARIABLE_NAME>\n  <VALUE>1993</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>piecewise_structural_breakpoint_2_year</VARIABLE_NAME>\n  <VALUE>2000</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>piecewise_extreme_days_breakpoint_1_year</VARIABLE_NAME>\n  <VALUE>1993</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>piecewise_extreme_days_breakpoint_2_year</VARIABLE_NAME>\n  <VALUE>2000</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_breakpoint_summer_p90_ffwi</VARIABLE_NAME>\n  <VALUE>18.96</VALUE>\n  <UNITS>index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_breakpoint_summer_p90_ffwi</VARIABLE_NAME>\n  <VALUE>20.32</VALUE>\n  <UNITS>index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>regime_shift_summer_p90_ffwi_increase</VARIABLE_NAME>\n  <VALUE>7.18</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_breakpoint_extreme_fire_danger_days</VARIABLE_NAME>\n  <VALUE>14.18</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_breakpoint_extreme_fire_danger_days</VARIABLE_NAME>\n  <VALUE>19.31</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>regime_shift_extreme_fire_danger_days_increase</VARIABLE_NAME>\n  <VALUE>36.14</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_p90_ffwi_1960_1969</VARIABLE_NAME>\n  <VALUE>19.18</VALUE>\n  <UNITS>index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_p90_ffwi_2002_2011</VARIABLE_NAME>\n  <VALUE>20.31</VALUE>\n  <UNITS>index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_p90_ffwi_2003_2012</VARIABLE_NAME>\n  <VALUE>20.54</VALUE>\n  <UNITS>index</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_p90_ffwi_trend_1960_2012</VARIABLE_NAME>\n  <VALUE>0.382</VALUE>\n  <UNITS>index/decade</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fire_danger_days_1960_1969</VARIABLE_NAME>\n  <VALUE>15.12</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fire_danger_days_2002_2011</VARIABLE_NAME>\n  <VALUE>19.66</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fire_danger_days_2003_2012</VARIABLE_NAME>\n  <VALUE>20.4</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fire_danger_days_trend_1960_2012</VARIABLE_NAME>\n  <VALUE>1.456</VALUE>\n  <UNITS>days/decade</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hot_dry_30c_30rh_days_1960_1969</VARIABLE_NAME>\n  <VALUE>7.86</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>hot_dry_30c_30rh_days_2003_2012</VARIABLE_NAME>\n  <VALUE>12.65</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_peak_vpd_1960_1969</VARIABLE_NAME>\n  <VALUE>1.834</VALUE>\n  <UNITS>kPa</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>summer_peak_vpd_2003_2012</VARIABLE_NAME>\n  <VALUE>2.141</VALUE>\n  <UNITS>kPa</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>european_land_temp_2002_2011_annual_mean</VARIABLE_NAME>\n  <VALUE>7.25</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>european_land_temp_increase_2002_2011_vs_1950_1959</VARIABLE_NAME>\n  <VALUE>0.88</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>european_land_temp_increase_2002_2011_vs_1960_1969</VARIABLE_NAME>\n  <VALUE>1.18</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>european_land_temp_increase_2002_2011_vs_1961_1990</VARIABLE_NAME>\n  <VALUE>1.03</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>european_summer_temp_increase_2002_2011_vs_1960_1969</VARIABLE_NAME>\n  <VALUE>1.22</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southern_europe_summer_temp_increase_2002_2011_vs_1960_1969</VARIABLE_NAME>\n  <VALUE>1.28</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "pettitt_primary_breakpoint_year_extreme_ffwi",
+      "value": 1992.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "pettitt_primary_breakpoint_pvalue_extreme_ffwi",
+      "value": 4.9e-05,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "pettitt_primary_breakpoint_year_extreme_days",
+      "value": 1992.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "pettitt_primary_breakpoint_pvalue_extreme_days",
+      "value": 4e-06,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "piecewise_structural_breakpoint_1_year",
+      "value": 1993.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "piecewise_structural_breakpoint_2_year",
+      "value": 2000.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "piecewise_extreme_days_breakpoint_1_year",
+      "value": 1993.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "piecewise_extreme_days_breakpoint_2_year",
+      "value": 2000.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "pre_breakpoint_summer_p90_ffwi",
+      "value": 18.96,
+      "units": "index"
+    },
+    {
+      "variable_name": "post_breakpoint_summer_p90_ffwi",
+      "value": 20.32,
+      "units": "index"
+    },
+    {
+      "variable_name": "regime_shift_summer_p90_ffwi_increase",
+      "value": 7.18,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "pre_breakpoint_extreme_fire_danger_days",
+      "value": 14.18,
+      "units": "days"
+    },
+    {
+      "variable_name": "post_breakpoint_extreme_fire_danger_days",
+      "value": 19.31,
+      "units": "days"
+    },
+    {
+      "variable_name": "regime_shift_extreme_fire_danger_days_increase",
+      "value": 36.14,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "summer_p90_ffwi_1960_1969",
+      "value": 19.18,
+      "units": "index"
+    },
+    {
+      "variable_name": "summer_p90_ffwi_2002_2011",
+      "value": 20.31,
+      "units": "index"
+    },
+    {
+      "variable_name": "summer_p90_ffwi_2003_2012",
+      "value": 20.54,
+      "units": "index"
+    },
+    {
+      "variable_name": "summer_p90_ffwi_trend_1960_2012",
+      "value": 0.382,
+      "units": "index/decade"
+    },
+    {
+      "variable_name": "extreme_fire_danger_days_1960_1969",
+      "value": 15.12,
+      "units": "days"
+    },
+    {
+      "variable_name": "extreme_fire_danger_days_2002_2011",
+      "value": 19.66,
+      "units": "days"
+    },
+    {
+      "variable_name": "extreme_fire_danger_days_2003_2012",
+      "value": 20.4,
+      "units": "days"
+    },
+    {
+      "variable_name": "extreme_fire_danger_days_trend_1960_2012",
+      "value": 1.456,
+      "units": "days/decade"
+    },
+    {
+      "variable_name": "hot_dry_30c_30rh_days_1960_1969",
+      "value": 7.86,
+      "units": "days"
+    },
+    {
+      "variable_name": "hot_dry_30c_30rh_days_2003_2012",
+      "value": 12.65,
+      "units": "days"
+    },
+    {
+      "variable_name": "summer_peak_vpd_1960_1969",
+      "value": 1.834,
+      "units": "kPa"
+    },
+    {
+      "variable_name": "summer_peak_vpd_2003_2012",
+      "value": 2.141,
+      "units": "kPa"
+    },
+    {
+      "variable_name": "european_land_temp_2002_2011_annual_mean",
+      "value": 7.25,
+      "units": "degC"
+    },
+    {
+      "variable_name": "european_land_temp_increase_2002_2011_vs_1950_1959",
+      "value": 0.88,
+      "units": "degC"
+    },
+    {
+      "variable_name": "european_land_temp_increase_2002_2011_vs_1960_1969",
+      "value": 1.18,
+      "units": "degC"
+    },
+    {
+      "variable_name": "european_land_temp_increase_2002_2011_vs_1961_1990",
+      "value": 1.03,
+      "units": "degC"
+    },
+    {
+      "variable_name": "european_summer_temp_increase_2002_2011_vs_1960_1969",
+      "value": 1.22,
+      "units": "degC"
+    },
+    {
+      "variable_name": "southern_europe_summer_temp_increase_2002_2011_vs_1960_1969",
+      "value": 1.28,
+      "units": "degC"
+    }
+  ],
+  "latency_s": 330.35,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 30.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 135.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 165.35,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded European and Southern European land masks via FAO/GAUL_SIMPLIFIED_500m/2015/level0 (simplified to 5 km), observed European land 2-m air temperature warming up to the 2002-2011 decade via ECMWF/ERA5_LAND/MONTHLY_AGGR (1950-2011), and daily June-August (JJA) extreme fire danger across Southern Europe for 1960-2012 (53 years) via ECMWF/ERA5_LAND/DAILY_AGGR using closed-form Fosberg Fire Weather Index (FFWI), extreme FFWI>=20 days, hot-dry (Tmax>=30C & RHmin<=30%) days, and peak VPD, followed by non-parametric Pettitt change-point and 2-breakpoint structural segmentation. Attempt 1 hit a transient 429 concurrency limit during ee.Initialize; Attempt 2 hit Restricted Mode 'Too many concurrent aggregations' from 18 per-year FeatureCollection reduceRegion calls; Attempt 3 stacked multi-year summer bands with ee.Image.cat(...) into a single reduceRegion aggregation per chunk and succeeded cleanly.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO_GAUL_SIMPLIFIED_500m_2015_level0, ECMWF_ERA5_LAND_DAILY_AGGR, ECMWF_ERA5_LAND_MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2283.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2283.py"
+    }
+  ]
+}

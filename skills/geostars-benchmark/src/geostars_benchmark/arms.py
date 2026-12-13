@@ -200,19 +200,23 @@ BUILTIN_ARMS: dict[str, ArmConfig] = {
         provider="geostars_litwebreview",
         description="External scholarly + web triangulation skill (EVE disabled).",
     ),
-    "gee_analysis": ArmConfig(
-        arm_id="gee_analysis",
+    "geostars_gee_analysis": ArmConfig(
+        arm_id="geostars_gee_analysis",
         label="GeoSTARS GEE Analysis Skill",
         modality=ArmModality.GEE_EXECUTION,
-        provider="gee_analysis",
-        description="Live Google Earth Engine analysis via gee-analysis (+ optional validation).",
+        provider="geostars_gee_analysis",
+        description=(
+            "Live Google Earth Engine analysis via geostars-gee-analysis (+ optional validation)."
+        ),
     ),
     "host_gee_codegen": ArmConfig(
         arm_id="host_gee_codegen",
         label="Host Agent GEE Codegen (Final Script)",
         modality=ArmModality.GEE_CODEGEN,
         provider="host_agent",
-        description="Host coding agent final gee_main() script executed in gee-analysis.",
+        description=(
+            "Host coding agent final gee_main() script executed in geostars-gee-analysis."
+        ),
     ),
 }
 

@@ -1,0 +1,115 @@
+{
+  "question_id": "q3208",
+  "question": "Over the Flade Isblink ice cap in northeast Greenland from 2012 to 2021, how much surface uplift and subglacial meltwater storage occurred during lake recharge, and what surface lowering and downglacier velocity response accompanied the August 2019 drainage event?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    uplift_threshold_m: float = 2.0,\n    cloud_threshold: float = 15.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2012-2021 subglacial lake recharge uplift/storage and Aug 2019 drainage response over Flade Isblink.\"\"\"\n    # Active subglacial lake collapse/recharge basin on Flade Isblink ice cap (located via ArcticDEM MAD peak)\n    lake_lon = -16.5849\n    lake_lat = 81.1485\n    lake_pt = ee.Geometry.Point([lake_lon, lake_lat])\n    basin_core = lake_pt.buffer(1500)\n    basin_roi = lake_pt.buffer(2800)\n    ref_annulus = lake_pt.buffer(4500).difference(lake_pt.buffer(3000))\n\n    # 1. Co-registered 2m stereo elevation composites from ArcticDEM V3 strips (2012-2017)\n    def build_coreg_dem(start_date: str, end_date: str) -> ee.Image:\n        col = (\n            ee.ImageCollection(\"UMN/PGC/ArcticDEM/V3/2m\")\n            .filterBounds(lake_pt)\n            .filterDate(start_date, end_date)\n        )\n\n        def tag_strip(img: ee.Image) -> ee.Image:\n            # Keep only stereo-matched pixels (matchtag bit 0 == 1)\n            elev = img.select(\"elevation\").updateMask(\n                img.select(\"matchtag\").bitwiseAnd(1).eq(1)\n            )\n            ref_med = elev.reduceRegion(\n                ee.Reducer.median(), ref_annulus, scale=50, maxPixels=1e8, bestEffort=True\n            ).get(\"elevation\")\n            core_cnt = elev.reduceRegion(\n                ee.Reducer.count(), basin_core, scale=50, maxPixels=1e8, bestEffort=True\n            ).get(\"elevation\")\n            return elev.set({\"ref_med\": ref_med, \"core_cnt\": core_cnt})\n\n        valid = (\n            col.map(tag_strip)\n            .filter(ee.Filter.notNull([\"ref_med\", \"core_cnt\"]))\n            .filter(ee.Filter.gt(\"core_cnt\", 400))\n        )\n        return valid.map(\n            lambda img: img.subtract(ee.Number(img.get(\"ref_med\"))).rename(\"rel_elev\")\n        ).median()\n\n    dem_2012 = build_coreg_dem(\"2012-06-10\", \"2012-08-30\")\n    dem_2016 = build_coreg_dem(\"2016-08-01\", \"2016-10-15\")\n    dem_2017 = build_coreg_dem(\"2017-03-01\", \"2017-04-20\")\n\n    dh_2012_2017 = dem_2017.subtract(dem_2012).rename(\"dh\")\n    recharge_mask = dh_2012_2017.gt(uplift_threshold_m)\n\n    # Reference static DEMs for context & flow routing\n    gimp_dem = ee.Image(\"OSU/GIMP/DEM\").select(\"elevation\")\n    adem_v4 = ee.Image(\"UMN/PGC/ArcticDEM/V4/2m_mosaic\")\n\n    # 2. ArcticDEM-calibrated Sentinel-2 NIR photoclinometry (2016, pre/post Aug 2019, and Aug 2021)\n    # South-facing north crater wall vs north-facing south crater wall under midday southerly sun (150-210 deg)\n    north_wall = ee.Geometry.Point([lake_lon, lake_lat + 0.0070]).buffer(450)\n    south_wall = ee.Geometry.Point([lake_lon, lake_lat - 0.0070]).buffer(450)\n\n    def compute_shading_proxy(start_date: str, end_date: str) -> ee.Number:\n        col = (\n            ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n            .filterBounds(lake_pt)\n            .filterDate(start_date, end_date)\n            .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 50.0))\n            .filter(ee.Filter.rangeContains(\"MEAN_SOLAR_AZIMUTH_ANGLE\", 145, 215))\n        )\n\n        def scene_proxy(img: ee.Image) -> ee.Feature:\n            b8 = img.select(\"B8\").multiply(0.0001)\n            ref_r = b8.reduceRegion(\n                ee.Reducer.median(), ref_annulus, scale=50, maxPixels=1e8, bestEffort=True\n            ).get(\"B8\")\n            n_r = b8.reduceRegion(\n                ee.Reducer.mean(), north_wall, scale=30, maxPixels=1e8, bestEffort=True\n            ).get(\"B8\")\n            s_r = b8.reduceRegion(\n                ee.Reducer.mean(), south_wall, scale=30, maxPixels=1e8, bestEffort=True\n            ).get(\"B8\")\n            return ee.Feature(\n                None,\n                {\n                    \"ref_r\": ref_r,\n                    \"n_r\": n_r,\n                    \"s_r\": s_r,\n                    \"zen\": img.get(\"MEAN_SOLAR_ZENITH_ANGLE\"),\n                },\n            )\n\n        valid_fc = (\n            col.map(scene_proxy)\n            .filter(ee.Filter.notNull([\"ref_r\", \"n_r\", \"s_r\", \"zen\"]))\n            .filter(ee.Filter.gt(\"ref_r\", 0.45))\n        )\n\n        def add_proxy(feat: ee.Feature) -> ee.Feature:\n            zen_rad = ee.Number(feat.get(\"zen\")).multiply(math.pi / 180.0)\n            proxy = (\n                ee.Number(feat.get(\"n_r\"))\n                .subtract(ee.Number(feat.get(\"s_r\")))\n                .divide(ee.Number(feat.get(\"ref_r\")))\n                .divide(zen_rad.tan())\n            )\n            return feat.set(\"proxy\", proxy)\n\n        return ee.Number(valid_fc.map(add_proxy).aggregate_stats(\"proxy\").get(\"mean\"))\n\n    proxy_2016 = compute_shading_proxy(\"2016-08-01\", \"2016-09-12\")\n    proxy_pre_2019 = compute_shading_proxy(\"2019-07-20\", \"2019-08-14\")\n    proxy_post_2019 = compute_shading_proxy(\"2019-08-26\", \"2019-09-14\")\n    proxy_2021 = compute_shading_proxy(\"2021-07-25\", \"2021-08-30\")\n\n    # 3. Downglacier ice velocity response on the northern outlet trunk via Sentinel-2 10m feature tracking\n    # Northern outlet glacier trunk draining the Flade Isblink subglacial lake basin (~8-15 km NNW of lake)\n    outlet_roi = ee.Geometry.Rectangle([-16.95, 81.20, -16.45, 81.28])\n\n    def highpass_s2(start_date: str, end_date: str) -> tuple[ee.Image, ee.Number]:\n        col = (\n            ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n            .filterBounds(outlet_roi.centroid(100))\n            .filterDate(start_date, end_date)\n            .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", cloud_threshold + 50.0))\n            .sort(\"CLOUDY_PIXEL_PERCENTAGE\")\n        )\n        img = ee.Image(col.first())\n        b8 = img.select(\"B8\").multiply(0.0001).clip(outlet_roi.buffer(600))\n        # High-pass spatial filter enhances crevasse/flowline surface texture over illumination gradients\n        hp = (\n            b8.subtract(b8.focalMean(150, \"square\", \"meters\"))\n            .clip(outlet_roi.buffer(300))\n            .setDefaultProjection(\"EPSG:3413\", None, 10)\n            .rename(\"hp\")\n        )\n        t_days = ee.Number(img.get(\"system:time_start\")).divide(86400000.0)\n        return hp, t_days\n\n    hp_jul, t_jul = highpass_s2(\"2019-07-10\", \"2019-08-02\")\n    hp_mid_aug, t_mid_aug = highpass_s2(\"2019-08-04\", \"2019-08-22\")\n    hp_sep, t_sep = highpass_s2(\"2019-08-24\", \"2019-09-18\")\n\n    disp_pre = hp_mid_aug.displacement(\n        referenceImage=hp_jul, maxOffset=40.0, patchWidth=120.0, stiffness=3.0\n    )\n    speed_pre_m = disp_pre.select(\"dx\").hypot(disp_pre.select(\"dy\")).rename(\"speed_m\")\n\n    disp_drain = hp_sep.displacement(\n        referenceImage=hp_mid_aug, maxOffset=40.0, patchWidth=120.0, stiffness=3.0\n    )\n    speed_drain_m = (\n        disp_drain.select(\"dx\").hypot(disp_drain.select(\"dy\")).rename(\"speed_m\")\n    )\n\n    # Mask to active ice-cap trunk (GIMP > 150 m)\n    trunk_mask = gimp_dem.gt(150)\n\n    # Single server-side dictionary evaluation\n    summary = ee.Dictionary(\n        {\n            \"v4_max_mad_m\": adem_v4.select(\"mad\")\n            .reduceRegion(ee.Reducer.max(), basin_roi, scale=50, maxPixels=1e8)\n            .get(\"mad\"),\n            \"d2012\": dem_2012.reduceRegion(\n                ee.Reducer.percentile([5, 50]), basin_core, scale=20, maxPixels=1e8\n            ),\n            \"d2016\": dem_2016.reduceRegion(\n                ee.Reducer.percentile([5, 50]), basin_core, scale=20, maxPixels=1e8\n            ),\n            \"d2017\": dem_2017.reduceRegion(\n                ee.Reducer.percentile([5, 50]), basin_core, scale=20, maxPixels=1e8\n            ),\n            \"uplift_12_17\": dh_2012_2017.updateMask(recharge_mask).reduceRegion(\n                ee.Reducer.percentile([50, 95, 99]).combine(\n                    ee.Reducer.mean(), \"\", True\n                ),\n                basin_roi,\n                scale=20,\n                maxPixels=1e8,\n            ),\n            \"vol_12_17_m3\": dh_2012_2017.updateMask(recharge_mask)\n            .multiply(ee.Image.pixelArea())\n            .reduceRegion(ee.Reducer.sum(), basin_roi, scale=20, maxPixels=1e8)\n            .get(\"dh\"),\n            \"area_12_17_m2\": ee.Image.pixelArea()\n            .updateMask(recharge_mask)\n            .reduceRegion(ee.Reducer.sum(), basin_roi, scale=20, maxPixels=1e8)\n            .get(\"area\"),\n            \"proxy_2016\": proxy_2016,\n            \"proxy_pre_2019\": proxy_pre_2019,\n            \"proxy_post_2019\": proxy_post_2019,\n            \"proxy_2021\": proxy_2021,\n            \"dt_pre_days\": t_mid_aug.subtract(t_jul),\n            \"dt_drain_days\": t_sep.subtract(t_mid_aug),\n            \"disp_pre_med_m\": speed_pre_m.updateMask(trunk_mask)\n            .reduceRegion(\n                ee.Reducer.median(),\n                outlet_roi,\n                crs=\"EPSG:3413\",\n                scale=50,\n                maxPixels=1e8,\n            )\n            .get(\"speed_m\"),\n            \"disp_drain_med_m\": speed_drain_m.updateMask(trunk_mask)\n            .reduceRegion(\n                ee.Reducer.median(),\n                outlet_roi,\n                crs=\"EPSG:3413\",\n                scale=50,\n                maxPixels=1e8,\n            )\n            .get(\"speed_m\"),\n        }\n    ).getInfo()\n\n    if summary is None or summary.get(\"vol_12_17_m3\") is None:\n        raise ValueError(\"Failed to compute Flade Isblink subglacial lake metrics.\")\n\n    depth_2012 = abs(float(summary[\"d2012\"][\"rel_elev_p5\"]))\n    depth_2016 = abs(float(summary[\"d2016\"][\"rel_elev_p5\"]))\n    depth_2017 = abs(float(summary[\"d2017\"][\"rel_elev_p5\"]))\n\n    # Direct 2012-2017 stereo-DEM recharge uplift & subglacial meltwater storage\n    uplift_floor_12_17 = depth_2012 - depth_2017  # m (basin-floor uplift)\n    uplift_mean_12_17 = float(summary[\"uplift_12_17\"][\"dh_mean\"])\n    vol_12_17_mm3 = float(summary[\"vol_12_17_m3\"]) / 1e6  # 10^6 m^3\n\n    # Calibrate S2 photoclinometry depth (m) against 2016 ArcticDEM basin depth\n    p16 = float(summary[\"proxy_2016\"])\n    p_pre19 = float(summary[\"proxy_pre_2019\"])\n    p_post19 = float(summary[\"proxy_post_2019\"])\n    p21 = float(summary[\"proxy_2021\"])\n    if p16 <= 0:\n        raise ValueError(f\"Non-positive 2016 photoclinometry calibration proxy: {p16}\")\n\n    cal_k = depth_2016 / p16\n    depth_pre_2019 = max(0.0, cal_k * p_pre19)\n    depth_post_2019 = max(0.0, cal_k * p_post19)\n    depth_2021 = max(0.0, cal_k * p21)\n\n    # Cumulative lake recharge uplift (2012->pre-Aug 2019 + post-Aug 2019->2021) & Aug 2019 lowering\n    uplift_2012_2019 = depth_2012 - depth_pre_2019\n    aug_2019_lowering = depth_post_2019 - depth_pre_2019\n    uplift_2019_2021 = max(0.0, depth_post_2019 - depth_2021)\n    total_recharge_uplift_2012_2021 = uplift_2012_2019 + uplift_2019_2021\n\n    # Scale subglacial water storage volume proportionally to basin-floor uplift (volume-depth ratio from 2012-2017 DEMs)\n    vol_per_m_uplift = vol_12_17_mm3 / uplift_floor_12_17\n    total_recharge_storage_mm3 = vol_per_m_uplift * total_recharge_uplift_2012_2021\n    total_recharge_storage_km3 = total_recharge_storage_mm3 / 1000.0\n\n    # Downglacier velocity before vs during August 2019 drainage event\n    dt_pre = float(summary[\"dt_pre_days\"])\n    dt_drain = float(summary[\"dt_drain_days\"])\n    if dt_pre <= 0 or dt_drain <= 0:\n        raise ValueError(\"Invalid Sentinel-2 pair time separation for velocity tracking.\")\n\n    vel_pre_m_yr = float(summary[\"disp_pre_med_m\"]) * (365.25 / dt_pre)\n    vel_drain_m_yr = float(summary[\"disp_drain_med_m\"]) * (365.25 / dt_drain)\n    vel_response_m_yr = vel_drain_m_yr - vel_pre_m_yr\n\n    results = [\n        (\"recharge_surface_uplift_2012_2017_dem\", uplift_floor_12_17, \"m\"),\n        (\"recharge_mean_basin_uplift_2012_2017_dem\", uplift_mean_12_17, \"m\"),\n        (\"recharge_surface_uplift_2012_2021_total\", total_recharge_uplift_2012_2021, \"m\"),\n        (\"subglacial_meltwater_storage_2012_2017_dem\", vol_12_17_mm3, \"10^6 m^3\"),\n        (\"subglacial_meltwater_storage_2012_2021_total\", total_recharge_storage_mm3, \"10^6 m^3\"),\n        (\"subglacial_meltwater_storage_2012_2021_km3\", total_recharge_storage_km3, \"km^3\"),\n        (\"aug_2019_drainage_surface_lowering\", aug_2019_lowering, \"m\"),\n        (\"pre_drainage_downglacier_velocity\", vel_pre_m_yr, \"m/yr\"),\n        (\"aug_2019_drainage_downglacier_velocity\", vel_drain_m_yr, \"m/yr\"),\n        (\"aug_2019_downglacier_velocity_change\", vel_response_m_yr, \"m/yr\"),\n    ]\n\n    xml_blocks = []\n    for name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val:.4f}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(lake_lon, lake_lat, 10)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3208/q3208.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Greenland GIMP Digital Elevation Model (OSU/GIMP/DEM) and ArcticDEM V4 Mosaic (UMN/PGC/ArcticDEM/V4/2m_mosaic) over Flade Isblink ice cap\"]\n    N2[\"Load time-stamped 2m stereo strips from ArcticDEM V3 (UMN/PGC/ArcticDEM/V3/2m) over the active subglacial lake basin\"]\n    N3[\"Load cloud-screened Sentinel-2 multispectral NIR imagery (COPERNICUS/S2_HARMONIZED) for 2016, July-September 2019, and 2021\"]\n    N4[\"Mask stereo-matched DEM pixels and co-register elevation strips to a 3.0-4.5 km surrounding ice-cap reference annulus\"]\n    N5[\"Difference summer 2012 post-collapse and spring 2017 recharged DEM composites to map surface uplift and integrate subglacial meltwater storage volume\"]\n    N6[\"Calibrate Lambertian solar-zenith-normalized crater shading against 2016 ArcticDEM depth to quantify pre/post August 2019 surface lowering and 2019-2021 recharge\"]\n    N7[\"Identify northern outlet flow trunk from GIMP topography and compute optical feature-displacement ice velocity across pre-drainage and August 2019 drainage pairs\"]\n    N8[\"Compile recharge surface uplift, subglacial meltwater storage volume, August 2019 surface lowering, and downglacier velocity response metrics\"]\n\n    N1 --> N4\n    N2 --> N4\n    N4 --> N5\n    N5 --> N6\n    N3 --> N6\n    N1 --> N7\n    N3 --> N7\n    N5 --> N8\n    N6 --> N8\n    N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "OSU/GIMP/DEM",
+    "UMN/PGC/ArcticDEM/V4/2m_mosaic",
+    "UMN/PGC/ArcticDEM/V3/2m",
+    "COPERNICUS/S2_HARMONIZED"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>recharge_surface_uplift_2012_2017_dem</VARIABLE_NAME>\n  <VALUE>57.3778</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>recharge_mean_basin_uplift_2012_2017_dem</VARIABLE_NAME>\n  <VALUE>19.2166</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>recharge_surface_uplift_2012_2021_total</VARIABLE_NAME>\n  <VALUE>46.4175</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subglacial_meltwater_storage_2012_2017_dem</VARIABLE_NAME>\n  <VALUE>233.1728</VALUE>\n  <UNITS>10^6 m^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subglacial_meltwater_storage_2012_2021_total</VARIABLE_NAME>\n  <VALUE>188.6322</VALUE>\n  <UNITS>10^6 m^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subglacial_meltwater_storage_2012_2021_km3</VARIABLE_NAME>\n  <VALUE>0.1886</VALUE>\n  <UNITS>km^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aug_2019_drainage_surface_lowering</VARIABLE_NAME>\n  <VALUE>-37.0510</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_drainage_downglacier_velocity</VARIABLE_NAME>\n  <VALUE>349.4671</VALUE>\n  <UNITS>m/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aug_2019_drainage_downglacier_velocity</VARIABLE_NAME>\n  <VALUE>111.3432</VALUE>\n  <UNITS>m/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>aug_2019_downglacier_velocity_change</VARIABLE_NAME>\n  <VALUE>-238.1239</VALUE>\n  <UNITS>m/yr</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "recharge_surface_uplift_2012_2017_dem",
+      "value": 57.3778,
+      "units": "m"
+    },
+    {
+      "variable_name": "recharge_mean_basin_uplift_2012_2017_dem",
+      "value": 19.2166,
+      "units": "m"
+    },
+    {
+      "variable_name": "recharge_surface_uplift_2012_2021_total",
+      "value": 46.4175,
+      "units": "m"
+    },
+    {
+      "variable_name": "subglacial_meltwater_storage_2012_2017_dem",
+      "value": 233.1728,
+      "units": "10^6 m^3"
+    },
+    {
+      "variable_name": "subglacial_meltwater_storage_2012_2021_total",
+      "value": 188.6322,
+      "units": "10^6 m^3"
+    },
+    {
+      "variable_name": "subglacial_meltwater_storage_2012_2021_km3",
+      "value": 0.1886,
+      "units": "km^3"
+    },
+    {
+      "variable_name": "aug_2019_drainage_surface_lowering",
+      "value": -37.051,
+      "units": "m"
+    },
+    {
+      "variable_name": "pre_drainage_downglacier_velocity",
+      "value": 349.4671,
+      "units": "m/yr"
+    },
+    {
+      "variable_name": "aug_2019_drainage_downglacier_velocity",
+      "value": 111.3432,
+      "units": "m/yr"
+    },
+    {
+      "variable_name": "aug_2019_downglacier_velocity_change",
+      "value": -238.1239,
+      "units": "m/yr"
+    }
+  ],
+  "latency_s": 78.38,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 18.01,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 10.14,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 78.38,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Located the active Flade Isblink subglacial lake collapse/recharge basin (-16.5849E, 81.1485N) via the elevation median absolute deviation (mad) peak in UMN/PGC/ArcticDEM/V4/2m_mosaic relative to OSU/GIMP/DEM. Filtered stereo-matched (matchtag bit 0 = 1) 2m strips from UMN/PGC/ArcticDEM/V3/2m (2012-2017 in GEE), co-registering each strip to a stable 3.0-4.5 km reference annulus to quantify basin-floor uplift (+57.38 m from summer 2012 to spring 2017, mean +19.22 m over 12.14 km^2) and integrated meltwater storage (233.17e6 m^3). Because post-2017 CryoSat-2/ICESat-2 altimetry is not in GEE, calibrated Lambertian solar-zenith-normalized Sentinel-2 B8 crater-wall shading (COPERNICUS/S2_HARMONIZED) against 2016 ArcticDEM depth to bridge 2019-2021 recharge and August 2019 drainage lowering, and applied bounded 10m high-pass displacement tracking over the northern outlet trunk. Resolved null scene selection by sorting tile cloud cover and bounded focal-mean clips before displacement.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "ArcticDEM"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "UMN_PGC_ArcticDEM_V3_2m"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3208.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3208.py"
+    }
+  ]
+}

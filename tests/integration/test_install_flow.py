@@ -280,8 +280,8 @@ def test_shell_install_script_runs_with_stdlib_only_host_python(
     payload = json.loads(proc.stdout)
     assert payload == {
         "skills": [
-            "gee-analysis",
             "geostars-benchmark",
+            "geostars-gee-analysis",
             "geostars-litwebreview",
             "geostars-validation",
         ],

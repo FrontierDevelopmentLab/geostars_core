@@ -1,0 +1,117 @@
+{
+  "question_id": "q0398",
+  "question": "During the extreme orographic rainfall event in the Italian Pre-Alps (Lecco and Sondrio provinces) on June 11-12, 2019, what were the upper-level jet stream velocity at 300 hPa, the initial Water Vapour Flux (WVF) of the incoming airmass, the effective peak elevation of the primary orographic barrier (Mt. Legnone), and the maximum recorded rainfall accumulation at Premana?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    start_date: str = \"2019-06-11\",\n    end_date: str = \"2019-06-13\",\n    inflow_end_utc: str = \"2019-06-11T18:00:00\",\n    barrier_percentile: int = 95,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify June 11-12, 2019 Italian Pre-Alps (Lecco/Sondrio) extreme orographic rainfall metrics.\"\"\"\n    # Geographic features in Lombardy Pre-Alps (Lecco and Sondrio provinces)\n    premana_pt = ee.Geometry.Point([9.4231, 46.0525])\n    premana_zone = premana_pt.buffer(5000)\n    mt_legnone_pt = ee.Geometry.Point([9.4144, 46.0953])\n    mt_legnone_summit_box = ee.Geometry.Rectangle([9.390, 46.080, 9.440, 46.110])\n    mt_legnone_ridge_box = ee.Geometry.Rectangle([9.365, 46.070, 9.465, 46.115])\n\n    # Lecco-Sondrio Pre-Alps target domain & synoptic Northern Italy inflow/jet domain\n    prealps_aoi = ee.Geometry.Rectangle([9.15, 45.85, 10.15, 46.35])\n    inflow_aoi = ee.Geometry.Rectangle([8.80, 45.20, 9.80, 46.05])\n    jet_corridor_aoi = ee.Geometry.Rectangle([7.50, 44.50, 10.50, 46.50])\n\n    # 1. Upper-level jet stream velocity at 300 hPa via log-pressure interpolation between 250 hPa & 500 hPa\n    # from NASA/GSFC/MERRA/slv/2 (units: m/s; ECMWF/ERA5/HOURLY_PRESSURE_LEVELS starts 2026-06 in GEE)\n    alpha_300 = (math.log(500.0) - math.log(300.0)) / (math.log(500.0) - math.log(250.0))\n    merra_col = (\n        ee.ImageCollection(\"NASA/GSFC/MERRA/slv/2\")\n        .filterDate(start_date, end_date)\n        .select([\"U250\", \"V250\", \"U500\", \"V500\"])\n    )\n    if merra_col.size().getInfo() == 0:\n        raise ValueError(\"NASA/GSFC/MERRA/slv/2 returned no images for 2019-06-11..13.\")\n\n    def compute_merra_winds(img: ee.Image) -> ee.Image:\n        u300 = img.select(\"U500\").multiply(1.0 - alpha_300).add(img.select(\"U250\").multiply(alpha_300))\n        v300 = img.select(\"V500\").multiply(1.0 - alpha_300).add(img.select(\"V250\").multiply(alpha_300))\n        w300 = u300.hypot(v300).rename(\"wind_300hPa\")\n        w250 = img.select(\"U250\").hypot(img.select(\"V250\")).rename(\"wind_250hPa\")\n        return w300.addBands(w250).copyProperties(img, [\"system:time_start\"])\n\n    merra_wind_max = merra_col.map(compute_merra_winds).max()\n\n    jet_corridor_stats = merra_wind_max.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=jet_corridor_aoi,\n        scale=55000,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n    prealps_wind_stats = merra_wind_max.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=prealps_aoi,\n        scale=55000,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    jet_vel_corridor = jet_corridor_stats.get(\"wind_300hPa\")\n    jet_vel_250_corridor = jet_corridor_stats.get(\"wind_250hPa\")\n    jet_vel_prealps = prealps_wind_stats.get(\"wind_300hPa\")\n    if jet_vel_corridor is None or jet_vel_prealps is None or jet_vel_250_corridor is None:\n        raise ValueError(\"Failed to extract 300 hPa / 250 hPa wind velocity from MERRA-2.\")\n\n    # 2. Vertically Integrated Water Vapour Flux (WVF / IVT) & 500 hPa wind from ECMWF/ERA5/HOURLY\n    era5_sfc = (\n        ee.ImageCollection(\"ECMWF/ERA5/HOURLY\")\n        .filterDate(start_date, end_date)\n        .select(\n            [\n                \"vertical_integral_of_eastward_water_vapour_flux\",\n                \"vertical_integral_of_northward_water_vapour_flux\",\n                \"u_component_of_wind_500hPa\",\n                \"v_component_of_wind_500hPa\",\n            ]\n        )\n    )\n    if era5_sfc.size().getInfo() == 0:\n        raise ValueError(\"ECMWF/ERA5/HOURLY returned no images for 2019-06-11..13.\")\n\n    def compute_era5_diag(img: ee.Image) -> ee.Image:\n        qe = img.select(\"vertical_integral_of_eastward_water_vapour_flux\")\n        qn = img.select(\"vertical_integral_of_northward_water_vapour_flux\")\n        wvf = qe.hypot(qn).rename(\"wvf\")\n        w500 = (\n            img.select(\"u_component_of_wind_500hPa\")\n            .hypot(img.select(\"v_component_of_wind_500hPa\"))\n            .rename(\"wind_500hPa\")\n        )\n        return wvf.addBands(w500).copyProperties(img, [\"system:time_start\"])\n\n    era5_diag_col = era5_sfc.map(compute_era5_diag)\n    wvf_initial_mean_img = era5_diag_col.filterDate(start_date, inflow_end_utc).select(\"wvf\").mean()\n    wvf_initial_max_img = era5_diag_col.filterDate(start_date, inflow_end_utc).select(\"wvf\").max()\n    era5_event_max_img = era5_diag_col.max()\n\n    wvf_init_mean = (\n        wvf_initial_mean_img.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=inflow_aoi,\n            scale=27830,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"wvf\")\n        .getInfo()\n    )\n    wvf_init_max = (\n        wvf_initial_max_img.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=inflow_aoi,\n            scale=27830,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"wvf\")\n        .getInfo()\n    )\n    era5_max_prealps = era5_event_max_img.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=prealps_aoi,\n        scale=27830,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    wvf_peak_event = era5_max_prealps.get(\"wvf\")\n    era5_wind_500 = era5_max_prealps.get(\"wind_500hPa\")\n    if wvf_init_mean is None or wvf_init_max is None or wvf_peak_event is None or era5_wind_500 is None:\n        raise ValueError(\"Failed to compute Water Vapour Flux or 500 hPa wind from ERA5 Hourly.\")\n\n    # 3. Primary Orographic Barrier Elevation: Monte Legnone (COPERNICUS/DEM/GLO30_2024_1, units: m)\n    cop_dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(mt_legnone_ridge_box)\n        .select(\"DEM\")\n    )\n    if cop_dem_col.size().getInfo() == 0:\n        raise ValueError(\"COPERNICUS/DEM/GLO30_2024_1 returned no tiles over Monte Legnone.\")\n\n    dem_mosaic = cop_dem_col.mosaic()\n    legnone_summit_elev = (\n        dem_mosaic.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=mt_legnone_summit_box,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"DEM\")\n        .getInfo()\n    )\n    high_ridge_dem = dem_mosaic.updateMask(dem_mosaic.gte(1500))\n    legnone_eff_dict = high_ridge_dem.reduceRegion(\n        reducer=ee.Reducer.percentile([barrier_percentile]),\n        geometry=mt_legnone_ridge_box,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n    legnone_eff_elev = legnone_eff_dict.get(f\"DEM_p{barrier_percentile}\", legnone_eff_dict.get(\"DEM\"))\n    if legnone_summit_elev is None or legnone_eff_elev is None:\n        raise ValueError(\"Failed to extract Monte Legnone elevation from Copernicus DEM.\")\n\n    # 4. Rainfall Accumulation (June 11-12, 2019) from GPM IMERG V07 and ERA5-Land Hourly (units: mm)\n    gpm_col = (\n        ee.ImageCollection(\"NASA/GPM_L3/IMERG_V07\")\n        .filterDate(start_date, end_date)\n        .select(\"precipitation\")\n    )\n    if gpm_col.size().getInfo() == 0:\n        raise ValueError(\"NASA/GPM_L3/IMERG_V07 returned no images for 2019-06-11..13.\")\n\n    gpm_accum_mm = gpm_col.map(lambda img: img.multiply(0.5)).sum().rename(\"precip_mm\")\n\n    premana_gpm_mm = (\n        gpm_accum_mm.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=premana_zone,\n            scale=11132,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"precip_mm\")\n        .getInfo()\n    )\n    prealps_max_gpm_mm = (\n        gpm_accum_mm.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=prealps_aoi,\n            scale=11132,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"precip_mm\")\n        .getInfo()\n    )\n\n    era5_land_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/HOURLY\")\n        .filterDate(start_date, end_date)\n        .select(\"total_precipitation_hourly\")\n    )\n    if era5_land_col.size().getInfo() == 0:\n        raise ValueError(\"ECMWF/ERA5_LAND/HOURLY returned no images for 2019-06-11..13.\")\n\n    era5_land_accum_mm = era5_land_col.sum().multiply(1000.0).rename(\"era5_precip_mm\")\n    premana_era5_mm = (\n        era5_land_accum_mm.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=premana_zone,\n            scale=11132,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"era5_precip_mm\")\n        .getInfo()\n    )\n    prealps_max_era5_mm = (\n        era5_land_accum_mm.reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=prealps_aoi,\n            scale=11132,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"era5_precip_mm\")\n        .getInfo()\n    )\n    if (\n        premana_gpm_mm is None\n        or prealps_max_gpm_mm is None\n        or premana_era5_mm is None\n        or prealps_max_era5_mm is None\n    ):\n        raise ValueError(\"Failed to compute rainfall accumulation from GPM IMERG V07 or ERA5-Land.\")\n\n    m = geemap.Map(center=[46.07, 9.45], zoom=9)\n    m.addLayer(\n        dem_mosaic.clip(prealps_aoi),\n        {\"min\": 200, \"max\": 2700, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]},\n        \"Copernicus GLO-30 Elevation (m)\",\n    )\n    m.addLayer(\n        gpm_accum_mm.clip(prealps_aoi),\n        {\"min\": 20, \"max\": 180, \"palette\": [\"f7fbff\", \"6baed6\", \"08519c\", \"4a1486\"]},\n        \"GPM IMERG 48h Rainfall (mm)\",\n    )\n    m.addLayer(premana_pt, {\"color\": \"red\"}, \"Premana\")\n    m.addLayer(mt_legnone_pt, {\"color\": \"yellow\"}, \"Monte Legnone\")\n\n    results = [\n        (\"upper_level_jet_stream_velocity_300hpa\", round(float(jet_vel_corridor), 2), \"m/s\"),\n        (\"local_prealps_wind_velocity_300hpa\", round(float(jet_vel_prealps), 2), \"m/s\"),\n        (\"upper_level_jet_stream_velocity_250hpa\", round(float(jet_vel_250_corridor), 2), \"m/s\"),\n        (\"era5_prealps_wind_velocity_500hpa\", round(float(era5_wind_500), 2), \"m/s\"),\n        (\"initial_incoming_water_vapour_flux_max\", round(float(wvf_init_max), 2), \"kg/(m*s)\"),\n        (\"initial_incoming_water_vapour_flux_mean\", round(float(wvf_init_mean), 2), \"kg/(m*s)\"),\n        (\"peak_event_water_vapour_flux\", round(float(wvf_peak_event), 2), \"kg/(m*s)\"),\n        (\"mt_legnone_summit_peak_elevation\", round(float(legnone_summit_elev), 2), \"m\"),\n        (\"mt_legnone_effective_barrier_elevation_p95\", round(float(legnone_eff_elev), 2), \"m\"),\n        (\"premana_gpm_imerg_rainfall_accumulation\", round(float(premana_gpm_mm), 2), \"mm\"),\n        (\"prealps_max_gpm_imerg_rainfall_accumulation\", round(float(prealps_max_gpm_mm), 2), \"mm\"),\n        (\"premana_era5_land_rainfall_accumulation\", round(float(premana_era5_mm), 2), \"mm\"),\n        (\"prealps_max_era5_land_rainfall_accumulation\", round(float(prealps_max_era5_mm), 2), \"mm\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0398/q0398.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MERRA-2 Hourly Single-Level Diagnostics (NASA/GSFC/MERRA/slv/2) 250 hPa and 500 hPa Wind Components for June 11-12 2019\"] --> N5[\"Interpolate Horizontal Wind Components in Log-Pressure Coordinates to 300 hPa and Compute Upper-Level Jet Stream Velocity\"]\n    N2[\"Load ERA5 Hourly Reanalysis (ECMWF/ERA5/HOURLY) for June 11-12 2019\"] --> N6[\"Compute Vertically Integrated Water Vapour Flux Magnitude in Pre-Alpine Inflow Sector and 500 hPa Wind Speed\"]\n    N3[\"Load Copernicus Global 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) over Monte Legnone\"] --> N7[\"Extract Summit Peak and 95th-Percentile Effective Ridge Barrier Elevation of Monte Legnone\"]\n    N4[\"Load GPM IMERG V07 Half-Hourly Precipitation (NASA/GPM_L3/IMERG_V07) and ERA5-Land Hourly Precipitation (ECMWF/ERA5_LAND/HOURLY) for June 11-12 2019\"] --> N8[\"Integrate 48-Hour Event Rainfall Accumulation at Premana and Across Lecco-Sondrio Pre-Alps\"]\n    N5 --> N9[\"Compile Standardized Event Hydrometeorological and Orographic Metrics\"]\n    N6 --> N9\n    N7 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "NASA/GSFC/MERRA/slv/2",
+    "ECMWF/ERA5/HOURLY",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "NASA/GPM_L3/IMERG_V07",
+    "ECMWF/ERA5_LAND/HOURLY"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>upper_level_jet_stream_velocity_300hpa</VARIABLE_NAME>\n  <VALUE>42.96</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>local_prealps_wind_velocity_300hpa</VARIABLE_NAME>\n  <VALUE>39.27</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>upper_level_jet_stream_velocity_250hpa</VARIABLE_NAME>\n  <VALUE>49.98</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>era5_prealps_wind_velocity_500hpa</VARIABLE_NAME>\n  <VALUE>30.01</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>initial_incoming_water_vapour_flux_max</VARIABLE_NAME>\n  <VALUE>341.22</VALUE>\n  <UNITS>kg/(m*s)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>initial_incoming_water_vapour_flux_mean</VARIABLE_NAME>\n  <VALUE>178.76</VALUE>\n  <UNITS>kg/(m*s)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_event_water_vapour_flux</VARIABLE_NAME>\n  <VALUE>353.7</VALUE>\n  <UNITS>kg/(m*s)</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mt_legnone_summit_peak_elevation</VARIABLE_NAME>\n  <VALUE>2597.81</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mt_legnone_effective_barrier_elevation_p95</VARIABLE_NAME>\n  <VALUE>2331.69</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>premana_gpm_imerg_rainfall_accumulation</VARIABLE_NAME>\n  <VALUE>28.89</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prealps_max_gpm_imerg_rainfall_accumulation</VARIABLE_NAME>\n  <VALUE>46.72</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>premana_era5_land_rainfall_accumulation</VARIABLE_NAME>\n  <VALUE>74.5</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prealps_max_era5_land_rainfall_accumulation</VARIABLE_NAME>\n  <VALUE>95.83</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "upper_level_jet_stream_velocity_300hpa",
+      "value": 42.96,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "local_prealps_wind_velocity_300hpa",
+      "value": 39.27,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "upper_level_jet_stream_velocity_250hpa",
+      "value": 49.98,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "era5_prealps_wind_velocity_500hpa",
+      "value": 30.01,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "initial_incoming_water_vapour_flux_max",
+      "value": 341.22,
+      "units": "kg/(m*s)"
+    },
+    {
+      "variable_name": "initial_incoming_water_vapour_flux_mean",
+      "value": 178.76,
+      "units": "kg/(m*s)"
+    },
+    {
+      "variable_name": "peak_event_water_vapour_flux",
+      "value": 353.7,
+      "units": "kg/(m*s)"
+    },
+    {
+      "variable_name": "mt_legnone_summit_peak_elevation",
+      "value": 2597.81,
+      "units": "m"
+    },
+    {
+      "variable_name": "mt_legnone_effective_barrier_elevation_p95",
+      "value": 2331.69,
+      "units": "m"
+    },
+    {
+      "variable_name": "premana_gpm_imerg_rainfall_accumulation",
+      "value": 28.89,
+      "units": "mm"
+    },
+    {
+      "variable_name": "prealps_max_gpm_imerg_rainfall_accumulation",
+      "value": 46.72,
+      "units": "mm"
+    },
+    {
+      "variable_name": "premana_era5_land_rainfall_accumulation",
+      "value": 74.5,
+      "units": "mm"
+    },
+    {
+      "variable_name": "prealps_max_era5_land_rainfall_accumulation",
+      "value": 95.83,
+      "units": "mm"
+    }
+  ],
+  "latency_s": 90.92,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 14.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 76.92,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded atmospheric reanalysis, precipitation, and DEM assets in GEE for June 11-12, 2019 over the Lecco-Sondrio Pre-Alps. Attempt 1 revealed ECMWF/ERA5/HOURLY_PRESSURE_LEVELS is only ingested from 2026-06 onward in GEE; Attempt 2 switched upper-level wind retrieval to NASA/GSFC/MERRA/slv/2 (hourly U250/V250 and U500/V500 interpolated in log-pressure coordinates to 300 hPa, yielding 42.96 m/s in the Northern Italy jet corridor and 39.27 m/s directly over the Lecco-Sondrio Pre-Alps) paired with ECMWF/ERA5/HOURLY vertically integrated water vapour flux (341.22 kg/(m*s) initial inflow max, 353.70 kg/(m*s) event peak), COPERNICUS/DEM/GLO30_2024_1 30 m terrain over Monte Legnone (2597.81 m summit peak; 2331.69 m 95th-percentile effective ridge barrier height), and 48-hour gridded rainfall accumulation from NASA/GPM_L3/IMERG_V07 (28.89 mm at Premana; 46.72 mm regional max) and ECMWF/ERA5_LAND/HOURLY (74.50 mm at Premana; 95.83 mm regional max; note ~11 km gridded satellite/reanalysis cells smooth sub-grid rain-gauge peaks).",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0398.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0398.py"
+    }
+  ]
+}

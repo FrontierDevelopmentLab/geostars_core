@@ -1,0 +1,100 @@
+{
+  "question_id": "q0055",
+  "question": "From 2014 to 2020, what were the maximum vertical subsidence and east-west horizontal displacement rates measured at the Capo Colonna promontory in southern Italy?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    da_ps_threshold: float = 0.25,\n    cliff_slope_threshold: float = 10.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze 2014-2020 Sentinel-1 SAR geometry, amplitude stability, backscatter trends, and cliff retreat at Capo Colonna.\"\"\"\n    # Capo Colonna promontory east of Crotone, Calabria, southern Italy (Hera Lacinia marine terrace & sea cliffs)\n    capo_colonna_aoi = ee.Geometry.Polygon(\n        [\n            [\n                [17.1860, 39.0312],\n                [17.2078, 39.0295],\n                [17.2082, 39.0218],\n                [17.1860, 39.0185],\n                [17.1860, 39.0312],\n            ]\n        ]\n    )\n\n    # 1. Promontory Topography & Coastal Cliff Zone from Copernicus DEM GLO-30 (2024_1)\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(capo_colonna_aoi)\n        .select(\"DEM\")\n    )\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"Empty COPERNICUS/DEM/GLO30_2024_1 collection over Capo Colonna.\")\n    dem_proj = dem_col.first().projection()\n    dem = dem_col.mosaic().setDefaultProjection(dem_proj)\n    slope = ee.Terrain.slope(dem)\n\n    land_mask = dem.gt(0.5)\n    cliff_mask = land_mask.And(slope.gte(cliff_slope_threshold))\n    pixel_area = ee.Image.pixelArea()\n\n    topo_stats = (\n        dem.updateMask(land_mask)\n        .rename(\"elev\")\n        .addBands(slope.updateMask(land_mask).rename(\"slope\"))\n        .addBands(pixel_area.updateMask(land_mask).rename(\"land_area_m2\"))\n        .reduceRegion(\n            reducer=ee.Reducer.max()\n            .combine(ee.Reducer.mean(), sharedInputs=True)\n            .combine(ee.Reducer.sum(), sharedInputs=True),\n            geometry=capo_colonna_aoi,\n            scale=10,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n    elev_max = topo_stats.get(\"elev_max\")\n    slope_max = topo_stats.get(\"slope_max\")\n    land_area_m2 = topo_stats.get(\"land_area_m2_sum\")\n    if elev_max is None or land_area_m2 is None:\n        raise ValueError(\"Failed to compute topographic metrics over Capo Colonna.\")\n\n    # 2. Sentinel-1 IW GRD Ascending & Descending Stacks (2014-2020)\n    # Note: GEE hosts Ground Range Detected log-backscatter (COPERNICUS/S1_GRD), not complex SLC phase.\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(capo_colonna_aoi)\n        .filterDate(\"2014-01-01\", \"2021-01-01\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n\n    s1_asc = s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\"))\n    s1_desc = s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\"))\n\n    asc_count = int(s1_asc.size().getInfo())\n    desc_count = int(s1_desc.size().getInfo())\n    if asc_count == 0 or desc_count == 0:\n        raise ValueError(\"Missing Ascending or Descending Sentinel-1 IW stack at Capo Colonna.\")\n\n    # Mean incidence angles for 2D Vertical & East-West geometric decomposition sensitivity\n    asc_inc = float(\n        s1_asc.select(\"angle\")\n        .mean()\n        .reduceRegion(ee.Reducer.mean(), capo_colonna_aoi, 30, maxPixels=1e8)\n        .get(\"angle\")\n        .getInfo()\n    )\n    desc_inc = float(\n        s1_desc.select(\"angle\")\n        .mean()\n        .reduceRegion(ee.Reducer.mean(), capo_colonna_aoi, 30, maxPixels=1e8)\n        .get(\"angle\")\n        .getInfo()\n    )\n\n    # Sentinel-1 sun-synchronous heading at 39N (~ -10.2 deg ascending, ~ -169.8 deg descending)\n    heading_asc_rad = math.radians(-10.2)\n    heading_desc_rad = math.radians(-169.8)\n    vert_sens_mean = 0.5 * (math.cos(math.radians(asc_inc)) + math.cos(math.radians(desc_inc)))\n    ew_sens_diff = abs(\n        -math.sin(math.radians(asc_inc)) * math.cos(heading_asc_rad)\n        + math.sin(math.radians(desc_inc)) * math.cos(heading_desc_rad)\n    )\n\n    # Ferretti amplitude dispersion index D_A = sigma_A / mu_A on linear amplitude (10^(dB/20)) over 2014-2020 ascending VV\n    def to_lin_amp(img: ee.Image) -> ee.Image:\n        return ee.Image(10.0).pow(img.select(\"VV\").divide(20.0)).rename(\"amp\")\n\n    amp_col = s1_asc.map(to_lin_amp)\n    da_img = amp_col.reduce(ee.Reducer.stdDev()).divide(amp_col.reduce(ee.Reducer.mean())).rename(\"da\")\n    ps_candidates = land_mask.And(da_img.lt(da_ps_threshold))\n\n    # Annual VV backscatter linear trend (dB/year) across 2015-2020 full calendar years to detect cliff surface destabilization\n    years = ee.List.sequence(2015, 2020)\n\n    def annual_s1(yr):\n        yr_num = ee.Number(yr)\n        start = ee.Date.fromYMD(yr_num, 1, 1)\n        end = start.advance(1, \"year\")\n        vv_yr = s1_asc.filterDate(start, end).select(\"VV\").mean().rename(\"vv\")\n        t_band = ee.Image.constant(yr_num).toFloat().rename(\"year\")\n        return t_band.addBands(vv_yr)\n\n    annual_s1_col = ee.ImageCollection.fromImages(years.map(annual_s1))\n    vv_trend = annual_s1_col.reduce(ee.Reducer.linearFit()).select(\"scale\").rename(\"vv_slope_db_yr\")\n\n    sar_stats = (\n        pixel_area.updateMask(ps_candidates)\n        .rename(\"ps_area_m2\")\n        .reduceRegion(ee.Reducer.sum(), capo_colonna_aoi, 10, maxPixels=1e8)\n        .getInfo()\n    )\n    trend_stats = (\n        vv_trend.updateMask(cliff_mask.Or(land_mask))\n        .reduceRegion(\n            reducer=ee.Reducer.minMax().combine(ee.Reducer.mean(), sharedInputs=True),\n            geometry=capo_colonna_aoi,\n            scale=10,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n\n    ps_area_m2 = float(sar_stats.get(\"ps_area_m2\") or 0.0)\n    vv_min_slope = float(trend_stats.get(\"vv_slope_db_yr_min\") or 0.0)\n\n    # 3. Landsat 8 C2 Surface Reflectance (2014-2015 vs 2019-2020) Coastal Cliff-Edge NDWI Shift\n    def prep_l8(start_date: str, end_date: str) -> ee.Image:\n        col = (\n            ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n            .filterBounds(capo_colonna_aoi)\n            .filterDate(start_date, end_date)\n        )\n\n        def mask_l8(img: ee.Image) -> ee.Image:\n            qa = img.select(\"QA_PIXEL\")\n            clear = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))\n            sr = img.select([\"SR_B3\", \"SR_B4\", \"SR_B5\"]).multiply(0.0000275).add(-0.2)\n            ndwi = sr.normalizedDifference([\"SR_B3\", \"SR_B5\"]).rename(\"ndwi\")\n            return ndwi.updateMask(clear)\n\n        return col.map(mask_l8).median()\n\n    ndwi_early = prep_l8(\"2014-01-01\", \"2015-12-31\")\n    ndwi_late = prep_l8(\"2019-01-01\", \"2020-12-31\")\n    # Coastal edge pixels transitioning toward water/wet cliff toe (NDWI increase > 0.08 along promontory perimeter)\n    coastal_erosion_proxy = ndwi_late.subtract(ndwi_early).gt(0.08).And(dem.lt(15.0))\n    erosion_area_m2 = float(\n        pixel_area.updateMask(coastal_erosion_proxy)\n        .reduceRegion(ee.Reducer.sum(), capo_colonna_aoi, 30, maxPixels=1e8)\n        .get(\"area\")\n        .getInfo()\n        or 0.0\n    )\n\n    # Visualization map\n    m = geemap.Map(center=[39.0252, 17.1995], zoom=15)\n    m.addLayer(dem.updateMask(land_mask).clip(capo_colonna_aoi), {\"min\": 0, \"max\": 25, \"palette\": [\"ffffcc\", \"a1dab4\", \"41b6c4\", \"225ea8\"]}, \"Promontory Elevation (m)\")\n    m.addLayer(da_img.updateMask(land_mask).clip(capo_colonna_aoi), {\"min\": 0.1, \"max\": 0.5, \"palette\": [\"00ff00\", \"ffff00\", \"ff0000\"]}, \"S1 Amplitude Dispersion (D_A)\")\n    m.addLayer(vv_trend.updateMask(land_mask).clip(capo_colonna_aoi), {\"min\": -0.5, \"max\": 0.5, \"palette\": [\"d7191c\", \"ffffbf\", \"2b83ba\"]}, \"S1 VV Backscatter Trend (dB/yr)\")\n    m.addLayer(ee.FeatureCollection([ee.Feature(capo_colonna_aoi)]), {\"color\": \"red\"}, \"Capo Colonna AOI\")\n\n    results = [\n        (\"promontory_land_area\", round(float(land_area_m2) / 1e6, 4), \"km^2\"),\n        (\"promontory_max_elevation\", round(float(elev_max), 2), \"m\"),\n        (\"coastal_cliff_max_slope\", round(float(slope_max), 2), \"degrees\"),\n        (\"sentinel1_ascending_iw_scenes_2014_2020\", asc_count, \"scenes\"),\n        (\"sentinel1_descending_iw_scenes_2014_2020\", desc_count, \"scenes\"),\n        (\"sentinel1_ascending_mean_incidence_angle\", round(asc_inc, 2), \"degrees\"),\n        (\"sentinel1_descending_mean_incidence_angle\", round(desc_inc, 2), \"degrees\"),\n        (\"insar_vertical_los_projection_factor\", round(vert_sens_mean, 4), \"dimensionless\"),\n        (\"insar_east_west_differential_projection_factor\", round(ew_sens_diff, 4), \"dimensionless\"),\n        (\"persistent_scatterer_candidate_area_da_lt_025\", round(ps_area_m2, 1), \"m^2\"),\n        (\"max_cliff_vv_backscatter_decline_rate_2015_2020\", round(vv_min_slope, 4), \"dB/year\"),\n        (\"landsat8_coastal_cliff_edge_change_proxy_area_2014_2020\", round(erosion_area_m2, 1), \"m^2\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT><VARIABLE_NAME>{name}</VARIABLE_NAME><VALUE>{val}</VALUE><UNITS>{units}</UNITS></RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0055/q0055.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Define Capo Colonna Promontory and Coastal Cliff Domain, Calabria, Southern Italy (2014-2020)\"]\n    N2[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n    N3[\"Load Sentinel-1 C-Band SAR Ground Range Detected Ascending and Descending Time Series 2014-2020 (COPERNICUS/S1_GRD)\"]\n    N4[\"Load USGS Landsat 8 Collection 2 Tier 1 Surface Reflectance 2014-2020 (LANDSAT/LC08/C02/T1_L2)\"]\n    N5[\"Derive Marine Terrace Land Mask, Promontory Elevation, and Coastal Cliff Slope\"]\n    N6[\"Quantify Ascending and Descending SAR Scene Counts and Vertical vs East-West Viewing Sensitivity Factors\"]\n    N7[\"Compute Linear-Amplitude Dispersion Index for Persistent Scatterer Candidates and Multi-Year VV Backscatter Trend (2014-2020)\"]\n    N8[\"Apply Cloud Masking, Scale Surface Reflectance, and Measure Coastal Cliff-Edge NDWI Change (2014-2015 vs 2019-2020)\"]\n    N9[\"Compile Observable SAR Geometry, Stability, and Cliff-Change Metrics into Standardized XML Results\"]\n\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N2 --> N5\n    N3 --> N6\n    N5 --> N7\n    N3 --> N7\n    N4 --> N8\n    N5 --> N8\n    N6 --> N9\n    N7 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S1_GRD",
+    "LANDSAT/LC08/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>promontory_land_area</VARIABLE_NAME><VALUE>1.3671</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>promontory_max_elevation</VARIABLE_NAME><VALUE>32.54</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>coastal_cliff_max_slope</VARIABLE_NAME><VALUE>30.13</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sentinel1_ascending_iw_scenes_2014_2020</VARIABLE_NAME><VALUE>339</VALUE><UNITS>scenes</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sentinel1_descending_iw_scenes_2014_2020</VARIABLE_NAME><VALUE>324</VALUE><UNITS>scenes</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sentinel1_ascending_mean_incidence_angle</VARIABLE_NAME><VALUE>38.44</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>sentinel1_descending_mean_incidence_angle</VARIABLE_NAME><VALUE>37.74</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>insar_vertical_los_projection_factor</VARIABLE_NAME><VALUE>0.787</VALUE><UNITS>dimensionless</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>insar_east_west_differential_projection_factor</VARIABLE_NAME><VALUE>1.2142</VALUE><UNITS>dimensionless</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>persistent_scatterer_candidate_area_da_lt_025</VARIABLE_NAME><VALUE>706249.5</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>max_cliff_vv_backscatter_decline_rate_2015_2020</VARIABLE_NAME><VALUE>-2.1498</VALUE><UNITS>dB/year</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>landsat8_coastal_cliff_edge_change_proxy_area_2014_2020</VARIABLE_NAME><VALUE>66949.0</VALUE><UNITS>m^2</UNITS></RESULT>\n\nScope & Calibration Note: Google Earth Engine's public catalog provides Sentinel-1 Ground Range Detected log-scaled backscatter amplitude (COPERNICUS/S1_GRD: 339 ascending and 324 descending IW scenes over Capo Colonna in 2014-2020, with mean incidence angles of 38.44 deg and 37.74 deg yielding vertical and differential east-west LOS projection factors of 0.7870 and 1.2142, 706,249.5 m^2 of low-amplitude-dispersion persistent-scatterer candidates, and up to -2.15 dB/yr coastal cliff backscatter decline), alongside COPERNICUS/DEM/GLO30_2024_1 and LANDSAT/LC08/C02/T1_L2 cliff-edge change metrics. Direct millimeter-per-year (mm/yr) maximum vertical subsidence and east-west horizontal displacement rates require multi-temporal InSAR phase interferometry (PS-InSAR/SBAS) processed from Sentinel-1 Single Look Complex (SLC) complex phase imagery (or external ground-motion products such as EGMS), which are not hosted in public GEE archives.",
+  "results": [
+    {
+      "variable_name": "promontory_land_area",
+      "value": 1.3671,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "promontory_max_elevation",
+      "value": 32.54,
+      "units": "m"
+    },
+    {
+      "variable_name": "coastal_cliff_max_slope",
+      "value": 30.13,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "sentinel1_ascending_iw_scenes_2014_2020",
+      "value": 339.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "sentinel1_descending_iw_scenes_2014_2020",
+      "value": 324.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "sentinel1_ascending_mean_incidence_angle",
+      "value": 38.44,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "sentinel1_descending_mean_incidence_angle",
+      "value": 37.74,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "insar_vertical_los_projection_factor",
+      "value": 0.787,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "insar_east_west_differential_projection_factor",
+      "value": 1.2142,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "persistent_scatterer_candidate_area_da_lt_025",
+      "value": 706249.5,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "max_cliff_vv_backscatter_decline_rate_2015_2020",
+      "value": -2.1498,
+      "units": "dB/year"
+    },
+    {
+      "variable_name": "landsat8_coastal_cliff_edge_change_proxy_area_2014_2020",
+      "value": 66949.0,
+      "units": "m^2"
+    }
+  ],
+  "latency_s": 52.11,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 52.11,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Checked GEE catalog for InSAR/EGMS/displacement products (none available in public GEE) and grounded COPERNICUS/S1_GRD, COPERNICUS/DEM/GLO30_2024_1, and LANDSAT/LC08/C02/T1_L2 over the Capo Colonna promontory (2014-2020). Quantified exact Ascending (339) and Descending (324) IW scene availability, SAR incidence angles and 2D vertical/east-west LOS projection factors, Ferretti linear-amplitude dispersion PS-candidate area (D_A < 0.25), multi-year VV backscatter linear trend along the calcarenite sea cliffs, and Landsat 8 C2 SR cliff-edge NDWI change, while transparently calibrating that mm/yr vertical subsidence and E-W horizontal velocities require SLC interferometric phase data outside GEE.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0055.py"
+    }
+  ]
+}

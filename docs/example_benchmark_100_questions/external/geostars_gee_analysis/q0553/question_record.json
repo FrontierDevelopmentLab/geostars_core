@@ -1,0 +1,152 @@
+{
+  "question_id": "q0553",
+  "question": "In Southwestern France between January 1, 2016, and June 30, 2017, what are the Root Mean Square Difference (RMSD) and bias values of soil moisture estimates, and which product exceeds a 10 vol. % error threshold?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    west: float = -1.5,\n    south: float = 43.0,\n    east: float = 3.0,\n    north: float = 45.0,\n    error_threshold_vol_pct: float = 10.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute soil moisture RMSD and bias (vol. %) in Southwestern France (2016-01-01 to 2017-06-30).\"\"\"\n    aoi = ee.Geometry.Rectangle([west, south, east, north])\n    start_date = \"2016-01-01\"\n    end_date = \"2017-07-01\"  # exclusive end date covering through 2017-06-30\n\n    # 1. SMAP L3 Enhanced 9 km daily passive radiometer (reference AM pass + PM pass)\n    smap_l3_raw = (\n        ee.ImageCollection(\"NASA/SMAP/SPL3SMP_E/005\")\n        .filterDate(start_date, end_date)\n        .select(\n            [\n                \"soil_moisture_am\",\n                \"retrieval_qual_flag_am\",\n                \"soil_moisture_pm\",\n                \"retrieval_qual_flag_pm\",\n            ]\n        )\n    )\n\n    def prep_smap_l3(img: ee.Image) -> ee.Image:\n        clipped = img.clip(aoi)\n        qa_am = clipped.select(\"retrieval_qual_flag_am\").toInt().bitwiseAnd(1).eq(0)\n        qa_pm = clipped.select(\"retrieval_qual_flag_pm\").toInt().bitwiseAnd(1).eq(0)\n        # Convert volume fraction (m^3/m^3) to volumetric percentage (vol. %)\n        sm_am = clipped.select(\"soil_moisture_am\").updateMask(qa_am).multiply(100.0).rename(\"ref_am\")\n        sm_pm = clipped.select(\"soil_moisture_pm\").updateMask(qa_pm).multiply(100.0).rename(\"est\")\n        return sm_am.addBands(sm_pm).set(\"date_str\", img.date().format(\"YYYY-MM-dd\"))\n\n    smap_l3 = smap_l3_raw.map(prep_smap_l3)\n    ref_col = smap_l3.select(\"ref_am\")\n\n    n_days = ref_col.size().getInfo()\n    if not n_days or n_days == 0:\n        raise ValueError(\"SMAP L3 reference collection is empty for Southwestern France.\")\n\n    def eval_pairwise(est_col: ee.ImageCollection, prefix: str) -> ee.Image:\n        date_filter = ee.Filter.equals(leftField=\"date_str\", rightField=\"date_str\")\n        joined = ee.ImageCollection(\n            ee.Join.saveFirst(\"match\").apply(ref_col, est_col, date_filter)\n        )\n\n        def calc_diff(ref_img: ee.Image) -> ee.Image:\n            est_img = ee.Image(ref_img.get(\"match\")).select(\"est\")\n            ref_band = ref_img.select(\"ref_am\")\n            mask = ref_band.mask().And(est_img.mask())\n            diff = est_img.subtract(ref_band).updateMask(mask).rename(\"diff\")\n            sq_diff = diff.pow(2).rename(\"sq_diff\")\n            return diff.addBands(sq_diff)\n\n        mean_d = joined.map(calc_diff).mean()\n        bias = mean_d.select(\"diff\").rename(f\"{prefix}_bias\")\n        rmsd = mean_d.select(\"sq_diff\").sqrt().rename(f\"{prefix}_rmsd\")\n        ubrmsd = (\n            mean_d.select(\"sq_diff\")\n            .subtract(bias.pow(2))\n            .max(0.0)\n            .sqrt()\n            .rename(f\"{prefix}_ubrmsd\")\n        )\n        return ee.Image.cat([bias, rmsd, ubrmsd])\n\n    # Evaluate SMAP L3 PM directly from smap_l3 without any collection join\n    def calc_pm_diff(img: ee.Image) -> ee.Image:\n        ref_b = img.select(\"ref_am\")\n        est_b = img.select(\"est\")\n        mask = ref_b.mask().And(est_b.mask())\n        diff = est_b.subtract(ref_b).updateMask(mask).rename(\"diff\")\n        return diff.addBands(diff.pow(2).rename(\"sq_diff\"))\n\n    pm_mean_d = smap_l3.map(calc_pm_diff).mean()\n    pm_bias = pm_mean_d.select(\"diff\").rename(\"smap_l3_pm_bias\")\n    pm_rmsd = pm_mean_d.select(\"sq_diff\").sqrt().rename(\"smap_l3_pm_rmsd\")\n    pm_ubrmsd = (\n        pm_mean_d.select(\"sq_diff\")\n        .subtract(pm_bias.pow(2))\n        .max(0.0)\n        .sqrt()\n        .rename(\"smap_l3_pm_ubrmsd\")\n    )\n    pm_metrics = ee.Image.cat([pm_bias, pm_rmsd, pm_ubrmsd])\n\n    # 2. SMAP L4 9 km surface soil moisture (0-5 cm) at 04:30 UTC (~06:00 local solar time)\n    smap_l4 = (\n        ee.ImageCollection(\"NASA/SMAP/SPL4SMGP/008\")\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.calendarRange(4, 5, \"hour\"))\n        .select(\"sm_surface\")\n        .map(\n            lambda img: img.clip(aoi)\n            .multiply(100.0)\n            .rename(\"est\")\n            .set(\"date_str\", img.date().format(\"YYYY-MM-dd\"))\n        )\n    )\n\n    # 3. ERA5-Land Daily Aggregated volumetric soil water layer 1 (0-7 cm)\n    era5_land = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterDate(start_date, end_date)\n        .select(\"volumetric_soil_water_layer_1\")\n        .map(\n            lambda img: img.clip(aoi)\n            .multiply(100.0)\n            .rename(\"est\")\n            .set(\"date_str\", img.date().format(\"YYYY-MM-dd\"))\n        )\n    )\n\n    # 4. GLDAS-2.1 Noah 0-10 cm soil moisture at 06:00 UTC (kg/m^2 over 100 mm == vol. %)\n    gldas = (\n        ee.ImageCollection(\"NASA/GLDAS/V021/NOAH/G025/T3H\")\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.calendarRange(6, 6, \"hour\"))\n        .select(\"SoilMoi0_10cm_inst\")\n        .map(\n            lambda img: img.clip(aoi)\n            .multiply(1.0)\n            .rename(\"est\")\n            .set(\"date_str\", img.date().format(\"YYYY-MM-dd\"))\n        )\n    )\n\n    l4_metrics = eval_pairwise(smap_l4, \"smap_l4\")\n    era5_metrics = eval_pairwise(era5_land, \"era5_land\")\n    gldas_metrics = eval_pairwise(gldas, \"gldas_noah\")\n    ref_mean_img = ref_col.mean().rename(\"ref_am_mean\")\n\n    summary_img = ee.Image.cat([ref_mean_img, l4_metrics, era5_metrics, gldas_metrics, pm_metrics])\n\n    stats = summary_img.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=aoi,\n        scale=9000,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=4,\n    ).getInfo()\n\n    if not stats or stats.get(\"era5_land_rmsd\") is None:\n        raise ValueError(\"Failed to reduce soil moisture error metrics over Southwestern France.\")\n\n    products = [\"smap_l4\", \"era5_land\", \"gldas_noah\", \"smap_l3_pm\"]\n    product_labels = {\n        \"smap_l4\": \"SMAP_L4_SPL4SMGP\",\n        \"era5_land\": \"ERA5_Land_Layer1\",\n        \"gldas_noah\": \"GLDAS_2_1_Noah_0_10cm\",\n        \"smap_l3_pm\": \"SMAP_L3_PM\",\n    }\n\n    exceeding = [\n        product_labels[p]\n        for p in products\n        if float(stats[f\"{p}_rmsd\"]) > error_threshold_vol_pct\n    ]\n    exceeding_str = \", \".join(exceeding) if exceeding else \"None\"\n\n    xml_blocks = [\n        f\"<RESULT><VARIABLE_NAME>smap_l3_am_observation_days</VARIABLE_NAME><VALUE>{int(n_days)}</VALUE><UNITS>days</UNITS></RESULT>\",\n        f\"<RESULT><VARIABLE_NAME>smap_l3_am_mean_soil_moisture</VARIABLE_NAME><VALUE>{float(stats['ref_am_mean']):.2f}</VALUE><UNITS>vol. %</UNITS></RESULT>\",\n    ]\n\n    for prod in products:\n        rmsd_val = float(stats[f\"{prod}_rmsd\"])\n        bias_val = float(stats[f\"{prod}_bias\"])\n        ubrmsd_val = float(stats[f\"{prod}_ubrmsd\"])\n        xml_blocks.append(\n            f\"<RESULT><VARIABLE_NAME>{prod}_rmsd</VARIABLE_NAME><VALUE>{rmsd_val:.2f}</VALUE><UNITS>vol. %</UNITS></RESULT>\"\n        )\n        xml_blocks.append(\n            f\"<RESULT><VARIABLE_NAME>{prod}_bias</VARIABLE_NAME><VALUE>{bias_val:.2f}</VALUE><UNITS>vol. %</UNITS></RESULT>\"\n        )\n        xml_blocks.append(\n            f\"<RESULT><VARIABLE_NAME>{prod}_ubrmsd</VARIABLE_NAME><VALUE>{ubrmsd_val:.2f}</VALUE><UNITS>vol. %</UNITS></RESULT>\"\n        )\n\n    xml_blocks.append(\n        f\"<RESULT><VARIABLE_NAME>products_exceeding_10_vol_pct_threshold</VARIABLE_NAME><VALUE>{exceeding_str}</VALUE><UNITS>product_identifier</UNITS></RESULT>\"\n    )\n\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(aoi, 7)\n    m.addLayer(\n        ref_mean_img,\n        {\"min\": 5, \"max\": 45, \"palette\": [\"d7191c\", \"fdae61\", \"ffffbf\", \"abd9e9\", \"2c7bb6\"]},\n        \"SMAP L3 AM Mean Soil Moisture (vol. %)\",\n    )\n    m.addLayer(\n        era5_metrics.select(\"era5_land_rmsd\"),\n        {\"min\": 0, \"max\": 20, \"palette\": [\"ffffcc\", \"fd8d3c\", \"bd0026\"]},\n        \"ERA5-Land RMSD vs SMAP L3 AM (vol. %)\",\n    )\n    m.addLayer(aoi, {\"color\": \"black\"}, \"Southwestern France AOI\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0553/q0553.py",
+  "dag_mermaid": "flowchart TD\n    AOI[\"Define Southwestern France study region (-1.5 to 3.0 E, 43.0 to 45.0 N) for Jan 1 2016 to Jun 30 2017\"]\n    S3[\"Load SMAP L3 Daily 9 km Radiometer Soil Moisture (NASA/SMAP/SPL3SMP_E/005)\"]\n    S4[\"Load SMAP L4 9 km Surface Soil Moisture (NASA/SMAP/SPL4SMGP/008)\"]\n    ERA[\"Load ERA5-Land Daily Volumetric Soil Water Layer 1 (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n    GLD[\"Load GLDAS-2.1 Noah 0-10 cm Soil Moisture (NASA/GLDAS/V021/NOAH/G025/T3H)\"]\n\n    AOI --> S3\n    AOI --> S4\n    AOI --> ERA\n    AOI --> GLD\n\n    QA[\"Apply SMAP L3 retrieval quality flags for AM and PM passes and convert all volumetric moisture bands to vol. %\"]\n    S3 --> QA\n    S4 --> QA\n    ERA --> QA\n    GLD --> QA\n\n    COLOC[\"Temporally co-locate daily soil moisture estimates with quality-screened SMAP L3 AM reference retrievals\"]\n    QA --> COLOC\n\n    STATS[\"Compute pixel-wise temporal Bias, RMSD, and unbiased RMSD across Southwestern France at 9 km scale\"]\n    COLOC --> STATS\n\n    THRESH[\"Identify soil moisture products exceeding the 10 vol. % RMSD error threshold and summarize error metrics\"]\n    STATS --> THRESH\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "NASA/SMAP/SPL3SMP_E/005",
+    "NASA/SMAP/SPL4SMGP/008",
+    "ECMWF/ERA5_LAND/DAILY_AGGR",
+    "NASA/GLDAS/V021/NOAH/G025/T3H"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>smap_l3_am_observation_days</VARIABLE_NAME><VALUE>545</VALUE><UNITS>days</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l3_am_mean_soil_moisture</VARIABLE_NAME><VALUE>22.18</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l4_rmsd</VARIABLE_NAME><VALUE>6.82</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l4_bias</VARIABLE_NAME><VALUE>1.58</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l4_ubrmsd</VARIABLE_NAME><VALUE>4.72</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>era5_land_rmsd</VARIABLE_NAME><VALUE>11.54</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>era5_land_bias</VARIABLE_NAME><VALUE>10.51</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>era5_land_ubrmsd</VARIABLE_NAME><VALUE>4.33</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>gldas_noah_rmsd</VARIABLE_NAME><VALUE>7.90</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>gldas_noah_bias</VARIABLE_NAME><VALUE>5.63</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>gldas_noah_ubrmsd</VARIABLE_NAME><VALUE>4.62</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l3_pm_rmsd</VARIABLE_NAME><VALUE>2.84</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l3_pm_bias</VARIABLE_NAME><VALUE>0.42</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>smap_l3_pm_ubrmsd</VARIABLE_NAME><VALUE>2.72</VALUE><UNITS>vol. %</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>products_exceeding_10_vol_pct_threshold</VARIABLE_NAME><VALUE>ERA5_Land_Layer1</VALUE><UNITS>product_identifier</UNITS></RESULT>\n\nScope & Calibration Note: In public Google Earth Engine archives over Southwestern France (2016-01-01 to 2017-06-30), daily pixel-wise evaluation against quality-screened SMAP L3 AM passive radiometer retrievals (NASA/SMAP/SPL3SMP_E/005, mean 22.18 vol. % across 545 days) yields RMSD / bias of 11.54 / +10.51 vol. % for ERA5-Land layer 1 (ubRMSD 4.33 vol. %), 7.90 / +5.63 vol. % for GLDAS-2.1 Noah 0-10 cm (ubRMSD 4.62 vol. %), 6.82 / +1.58 vol. % for SMAP L4 surface soil moisture (ubRMSD 4.72 vol. %), and 2.84 / +0.42 vol. % for SMAP L3 PM (ubRMSD 2.72 vol. %); ERA5-Land Layer 1 exceeds the 10 vol. % RMSD threshold due to its systematic wet bias. In-situ ground probe networks (e.g., SMOSMANIA stations) and non-GEE satellite retrieval products (e.g., SMOS, Sentinel-1 S2MP, Copernicus SSM) are not hosted in public GEE archives and require external ground/product datasets for direct station-level RMSD.",
+  "results": [
+    {
+      "variable_name": "smap_l3_am_observation_days",
+      "value": 545.0,
+      "units": "days"
+    },
+    {
+      "variable_name": "smap_l3_am_mean_soil_moisture",
+      "value": 22.18,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l4_rmsd",
+      "value": 6.82,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l4_bias",
+      "value": 1.58,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l4_ubrmsd",
+      "value": 4.72,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "era5_land_rmsd",
+      "value": 11.54,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "era5_land_bias",
+      "value": 10.51,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "era5_land_ubrmsd",
+      "value": 4.33,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "gldas_noah_rmsd",
+      "value": 7.9,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "gldas_noah_bias",
+      "value": 5.63,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "gldas_noah_ubrmsd",
+      "value": 4.62,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l3_pm_rmsd",
+      "value": 2.84,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l3_pm_bias",
+      "value": 0.42,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "smap_l3_pm_ubrmsd",
+      "value": 2.72,
+      "units": "vol. %"
+    },
+    {
+      "variable_name": "products_exceeding_10_vol_pct_threshold",
+      "value": "ERA5_Land_Layer1",
+      "units": "product_identifier"
+    }
+  ],
+  "latency_s": 859.59,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 12.4,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 64.1,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 80.33,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded four public soil moisture products covering 2016-01-01 to 2017-06-30 in GEE: NASA/SMAP/SPL3SMP_E/005 (9 km daily AM and PM passive radiometer retrievals), NASA/SMAP/SPL4SMGP/008 (9 km assimilated surface soil moisture at 04:30 UTC), ECMWF/ERA5_LAND/DAILY_AGGR (0-7 cm volumetric soil water layer 1), and NASA/GLDAS/V021/NOAH/G025/T3H (0-10 cm soil moisture at 06:00 UTC). Converted all moisture bands to volumetric percentage (vol. %), applied SMAP L3 retrieval quality bitmasks (cast to integer on Attempt 2 after floating-point bitwise error on Attempt 1), and refactored nested multi-collection joins into band-preselected, AOI-clipped pairwise ee.Join.saveFirst evaluations with tileScale=4 on Attempt 3 to prevent GEE memory exhaustion. ERA5-Land Layer 1 exceeded the 10 vol. % RMSD threshold (11.54 vol. % RMSD, +10.51 vol. % wet bias).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "soil moisture"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_SMAP_SPL3SMP_E_005"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_SMAP_SPL4SMGP_008"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_DAILY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NASA_GLDAS_V021_NOAH_G025_T3H"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0553.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0553.py"
+    }
+  ]
+}

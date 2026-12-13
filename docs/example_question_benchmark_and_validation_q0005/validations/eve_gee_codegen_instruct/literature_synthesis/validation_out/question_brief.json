@@ -1,0 +1,130 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — Arm eve_gee_codegen_instruct",
+  "kicker": "GeoSTARS Literature Synthesis & GEE Oracle Validation (q0005)",
+  "executive_summary": "Validation of eve_gee_codegen_instruct under literature_synthesis (+ GEE oracle) results in an overall FAIL. Instead of providing literature-grounded post-event measurements for the 13 March 2018 Kubarnovo brdo landslide in Hrvatska Kostajnica, Croatia, the arm emitted zero citations and an unexecuted, failing Google Earth Engine script (EEException: 'OSM/building_footprints' not found) containing a misplaced 348.43 ha dummy rectangle in Bosnia and Herzegovina, static February 2000 SRTM minus 100 m, and Sentinel-1 GRD amplitude multiplied by 0.0. Authoritative external studies (Podolszki et al., 2022; MPGI, 2019; HGI-CGS, 2018) establish ~5 ha landslide area (12.5 ha endangered zone), 61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.; ~26-30 m head scarp), ~2 cm localized Sentinel-1 C-band DInSAR displacement (with the multi-meter collapse unmeasurable above the 2.8 cm half-wavelength decorrelation limit), and ~6-12 destroyed/heavily damaged houses (7 state-rehoused households).",
+  "metadata_pills": [
+    "Event: 13 March 2018 (Kubarnovo brdo / Stari put)",
+    "Mode: literature_synthesis + GEE Oracle",
+    "Candidate Execution: FAILED (EEException)",
+    "Citations Provided: 0"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Dummy Area vs. Published",
+      "value": "348.43",
+      "unit": "ha dummy (vs. ~5 ha actual)",
+      "subtitle": "Candidate crashed before output; hardcoded box is ~70x too large and south of Una River.",
+      "sensitivity_range": "Published: ~5 ha body (12.5 ha endangered zone)",
+      "accent": "alert",
+      "explanation": "Area computed in GEE for eve_gee_codegen_instruct's hardcoded polygon ([16.52-16.54 E, 45.20-45.22 N]), compared against the ~5 ha landslide body (12.5 ha endangered zone) mapped via UAV photogrammetry and 2021 LiDAR in Podolszki et al. (2022)."
+    },
+    {
+      "label": "Published Crown-to-Toe Drop",
+      "value": "61",
+      "unit": "m (175 m to 114 m a.s.l.)",
+      "subtitle": "Head scarp vertical drop up to ~26-30 m; GEE SRTM slope relief: 82.0 m.",
+      "sensitivity_range": "Candidate formula: static 2000 SRTM mean - 100 = 71.1 m",
+      "accent": "warn",
+      "explanation": "Total vertical relief from the landslide crown (175 m a.s.l.) to toe (114 m a.s.l.) reported by Podolszki et al. (2022). Candidate subtracted an arbitrary 100 m constant from static year-2000 SRTM elevation over a misplaced polygon."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR Limit",
+      "value": "~2.0",
+      "unit": "cm localized (2.8 cm limit)",
+      "subtitle": "Sudden multi-meter slip exceeded C-band half-wavelength (2.8 cm), causing decorrelation.",
+      "sensitivity_range": "Candidate placeholder: S1_GRD VV * 0.0 = 0.0 cm",
+      "accent": "alert",
+      "explanation": "Podolszki et al. (2022) analyzed 150 Sentinel-1 scenes (2014-2020): SBAS-DInSAR detected ~2 cm localized displacement but could not capture the sudden multi-meter failure due to the 2.8 cm C-band half-wavelength phase-unwrapping limit. GEE S1_GRD lacks phase entirely."
+    },
+    {
+      "label": "Destroyed / Damaged Households",
+      "value": "6-12",
+      "unit": "houses (7 rehoused)",
+      "subtitle": "Candidate crashed querying hallucinated 'OSM/building_footprints' asset.",
+      "sensitivity_range": "MPGI official state housing program: 7 households",
+      "accent": "alert",
+      "explanation": "Post-event Croatian government records (MPGI 2019) permanently rehoused 7 households (6 houses + 1 apartment), with field and news surveys reporting 6-12 houses destroyed or heavily damaged along Stari put."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Placeholder Logic vs. Authoritative Literature & GEE Oracle",
+      "subtitle": "Comparison across area (ha), elevation relief (m), DInSAR displacement (cm), and damaged households",
+      "badge": "Multi-Metric Audit",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Relief / Drop (m)",
+        "DInSAR Captured Disp. (cm)",
+        "Damaged Households (count)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate Script Formula / Placeholder (Pre-Crash)",
+          "data": [348.43, 71.1, 0.0, 0.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Published Reference Midpoint (Podolszki et al. 2022 / MPGI 2019)",
+          "data": [5.0, 61.0, 2.0, 7.0],
+          "color": "#0369a1"
+        },
+        {
+          "label": "Independent GEE Hillslope / Optical Check",
+          "data": [0.22, 82.0, 0.0, 0.0],
+          "color": "#0d9488"
+        }
+      ],
+      "y_axis_label": "Magnitude (metric-specific units)",
+      "explanation": "Contrasts the values implied by eve_gee_codegen_instruct's hardcoded GEE script (before crashing on 'OSM/building_footprints') against peer-reviewed UAV/LiDAR/DInSAR measurements (Podolszki et al., 2022; MPGI, 2019) and what public GEE optical/DEM datasets can actually observe (0.22 ha bare head-scarp exposure at 10 m S2, 82 m Kubarnovo brdo slope relief on 30 m SRTM, and 0 cm phase capability in S1_GRD)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Public GEE Catalog Assets Cannot Directly Compute C-Band DInSAR or 2018 DEM Differencing",
+      "body": "Google Earth Engine's COPERNICUS/S1_GRD collection stores Ground Range Detected backscatter intensity (dB) with phase stripped, precluding differential interferometry (which requires Single Look Complex TOPS bursts, sub-pixel coregistration, and phase unwrapping). Likewise, USGS/SRTMGL1_003 (acquired Feb 2000) predates the March 2018 collapse by 18 years; post-event UAV photogrammetry (2018) and airborne LiDAR (2021) were required to measure scarp geometry.",
+      "explanation": "Explains the physical sensor and catalog mismatch between eve_gee_codegen_instruct's codegen strategy and the actual remote sensing requirements of q0005."
+    },
+    {
+      "title": "Independent GEE Oracle Findings over Kubarnovo Brdo (~45.225-45.235 N, 16.53-16.55 E)",
+      "body": "Executing an independent Sentinel-2 (10 m QA60-masked dNDVI + red brightening), SRTM (30 m), and Sentinel-1 IW VV check over Hrvatska Kostajnica isolated 0.22 ha of stark bare-marl head-scarp exposure (confirming that most of the ~5 ha translational slide carried vegetated turf/orchards semi-intact), measured 82.0 m hillslope relief (105-187 m a.s.l.), and recorded a +1.16 dB S1_GRD VV roughness shift.",
+      "explanation": "Summarizes how independent satellite observations in GEE corroborate the site topography while demonstrating why 10 m optical thresholding and GRD backscatter cannot substitute for UAV/LiDAR and SLC InSAR."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Hallucinated GEE Asset & Zero Executed Results",
+      "badge": "Critical Failure",
+      "badge_tone": "alert",
+      "body": "Candidate queried a non-existent Earth Engine FeatureCollection ('OSM/building_footprints'), crashing at runtime with EEException and returning zero empirical numbers and zero literature citations.",
+      "interpretation": "All four sub-questions of q0005 remain unanswered in the candidate response.",
+      "check_ids": ["CIT-01", "ENT-01", "ENT-03", "CAL-03"],
+      "explanation": "Addresses the runtime crash and fabricated GEE asset flagged across citations, entailment, and epistemic calibration steps."
+    },
+    {
+      "title": "Misplaced 348.43 ha Placeholder Polygon & Zeroed DInSAR Formula",
+      "badge": "Methodological Drift",
+      "badge_tone": "alert",
+      "body": "Candidate hardcoded a 348.43 ha rectangle ([16.52-16.54 E, 45.20-45.22 N]) south of the Una River in Bosnia and Herzegovina (~70x larger than the ~5 ha Kubarnovo brdo slide), subtracted 100 m from static 2000 SRTM, and multiplied S1_GRD VV backscatter by 0.0.",
+      "interpretation": "Even if 'OSM/building_footprints' were removed so the script executed, every output metric would be physically invalid. Note that ORC-03 reports 0.0% median error solely because the crashed candidate emitted zero unit-bearing <RESULT> values to pair against.",
+      "check_ids": ["ENT-02", "LIT-03", "LIT-06", "CAL-01", "CAL-02"],
+      "explanation": "Explains why both the geographic extent and physical formulas in eve_gee_codegen_instruct contradict external literature and why ORC-03 had no executed candidate <RESULT> outputs to match."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "oracle_map.html",
+      "description": "Interactive geemap Leaflet map over Hrvatska Kostajnica showing pre/post-March 2018 Sentinel-2 RGB, dNDVI, and bare-scar disturbance.",
+      "is_map": true,
+      "explanation": "Interactive Earth Engine map exported by the Step 6 GEE Oracle check over ~45.225-45.235 N, 16.53-16.55 E."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "litwebreview_report.md",
+      "description": "Step 5 Literature & Web Review Markdown dossier with verified DOIs, Croatian government bulletins, and comparability classifications.",
+      "explanation": "Full citation dossier generated by geostars-litwebreview comparing eve_gee_codegen_instruct against Podolszki et al. (2022), MPGI (2019), HGI-CGS (2018), and arXiv InSAR literature."
+    }
+  ]
+}

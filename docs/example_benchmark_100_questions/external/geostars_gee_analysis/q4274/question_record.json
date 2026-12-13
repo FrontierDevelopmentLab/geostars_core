@@ -1,0 +1,131 @@
+{
+  "question_id": "q4274",
+  "question": "Over the 45-year period from 1965 to 2010 in the Bod\u00e9l\u00e9 Depression of the central Sahara, Chad, how much did barchan and transverse sand dune migration rates vary, and what upper bound does this place on annual surface wind speed trends?",
+  "code": "\"\"\"Bodele Depression (Chad) 1965-2010 surface wind trends, cubic aeolian drift variability, and Landsat-5 dune metrics.\"\"\"\n\nimport math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    threshold_wind_ms: float = 6.0,\n    era5_scale_m: int = 11132,\n    landsat_scale_m: int = 120,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 1965-2010 Bodele wind trends, cubic sand-flux variability, and multi-decadal Landsat-5 dune reflectance.\"\"\"\n    # Chicha / Bodele Depression active barchan (diatomite floor) and transverse sand-sheet corridor, central Sahara, Chad\n    aoi_bodele = ee.Geometry.Rectangle([17.8, 16.5, 19.0, 17.4], \"EPSG:4326\", False)\n    aoi_barchan_zone = ee.Geometry.Rectangle([18.15, 16.75, 18.65, 17.05], \"EPSG:4326\", False)\n    aoi_transverse_zone = ee.Geometry.Rectangle([18.45, 17.05, 18.95, 17.35], \"EPSG:4326\", False)\n\n    # 1. Stream monthly ERA5-Land 10m wind over 1965-2010 (552 monthly images, 1-image-at-a-time O(1) memory reduction)\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(\"1965-01-01\", \"2011-01-01\")\n        .select([\"u_component_of_wind_10m\", \"v_component_of_wind_10m\"])\n    )\n\n    def monthly_wind_feat(img: ee.Image) -> ee.Feature:\n        wspd = img.select(\"u_component_of_wind_10m\").hypot(\n            img.select(\"v_component_of_wind_10m\")\n        ).rename(\"wspd\")\n        wpower3 = wspd.pow(3).rename(\"wpower3\")\n        stats = ee.Image.cat([wspd, wpower3]).reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi_bodele,\n            scale=era5_scale_m,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n        return ee.Feature(\n            None,\n            {\n                \"year\": img.get(\"year\"),\n                \"month\": img.get(\"month\"),\n                \"wspd\": stats.get(\"wspd\"),\n                \"wpower3\": stats.get(\"wpower3\"),\n            },\n        )\n\n    monthly_fc = ee.FeatureCollection(era5_col.map(monthly_wind_feat))\n\n    # 2. Landsat-5 TM Collection 2 Tier 1 L2 optical surface reflectance over barchan & transverse zones\n    # Pre-filter CLOUD_COVER < 10 over hyper-arid Sahara to minimize scene count & memory\n    def prep_lt05(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n        )\n        sr = (\n            img.select([\"SR_B1\", \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B7\"])\n            .multiply(0.0000275)\n            .add(-0.2)\n            .updateMask(clear)\n        )\n        albedo_proxy = (\n            sr.select(\"SR_B1\")\n            .add(sr.select(\"SR_B2\"))\n            .add(sr.select(\"SR_B3\"))\n            .add(sr.select(\"SR_B4\"))\n            .add(sr.select(\"SR_B5\"))\n            .add(sr.select(\"SR_B7\"))\n            .divide(6.0)\n            .rename(\"albedo_proxy\")\n        )\n        sand_ratio = (\n            sr.select(\"SR_B5\")\n            .subtract(sr.select(\"SR_B1\"))\n            .divide(sr.select(\"SR_B5\").add(sr.select(\"SR_B1\")))\n            .rename(\"ndsi_sand_diatomite\")\n        )\n        return ee.Image.cat([albedo_proxy, sand_ratio])\n\n    lt05_early = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(aoi_bodele)\n        .filterDate(\"1984-01-01\", \"1989-01-01\")\n        .filter(ee.Filter.lt(\"CLOUD_COVER\", 10))\n        .map(prep_lt05)\n    )\n    lt05_late = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(aoi_bodele)\n        .filterDate(\"2006-01-01\", \"2011-01-01\")\n        .filter(ee.Filter.lt(\"CLOUD_COVER\", 10))\n        .map(prep_lt05)\n    )\n\n    early_med = lt05_early.median()\n    late_med = lt05_late.median()\n    opt_diff = late_med.subtract(early_med).abs()\n    opt_stack = ee.Image.cat(\n        [\n            early_med.select(\"albedo_proxy\").rename(\"early_alb\"),\n            late_med.select(\"albedo_proxy\").rename(\"late_alb\"),\n            opt_diff.select(\"albedo_proxy\").rename(\"abs_alb_shift\"),\n            opt_diff.select(\"ndsi_sand_diatomite\").rename(\"abs_sand_idx_shift\"),\n        ]\n    )\n\n    barchan_opt = opt_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=aoi_barchan_zone,\n        scale=landsat_scale_m,\n        tileScale=4,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n    transverse_opt = opt_stack.reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=aoi_transverse_zone,\n        scale=landsat_scale_m,\n        tileScale=4,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n\n    payload = ee.Dictionary(\n        {\n            \"lt05_early_size\": lt05_early.size(),\n            \"lt05_late_size\": lt05_late.size(),\n            \"m_years\": monthly_fc.aggregate_array(\"year\"),\n            \"m_months\": monthly_fc.aggregate_array(\"month\"),\n            \"m_wspd\": monthly_fc.aggregate_array(\"wspd\"),\n            \"m_wpower3\": monthly_fc.aggregate_array(\"wpower3\"),\n            \"barchan_opt\": barchan_opt,\n            \"transverse_opt\": transverse_opt,\n        }\n    ).getInfo()\n\n    if len(payload[\"m_years\"]) == 0:\n        raise ValueError(\"Empty ERA5-Land monthly records for 1965-2010 over Bodele Depression\")\n    if payload[\"lt05_early_size\"] == 0 or payload[\"lt05_late_size\"] == 0:\n        raise ValueError(\"Empty Landsat-5 early or late collection over Bodele Depression\")\n\n    # Group 552 monthly observations into 46 annual & winter-Harmattan (Nov-Mar) records (1965..2010)\n    by_year_u: dict[int, list[float]] = {}\n    by_year_u3: dict[int, list[float]] = {}\n    by_year_hu: dict[int, list[float]] = {}\n    by_year_hu3: dict[int, list[float]] = {}\n\n    for y_raw, m_raw, u_raw, u3_raw in zip(\n        payload[\"m_years\"], payload[\"m_months\"], payload[\"m_wspd\"], payload[\"m_wpower3\"]\n    ):\n        yr = int(y_raw)\n        mo = int(m_raw)\n        u_val = float(u_raw)\n        u3_val = float(u3_raw)\n        by_year_u.setdefault(yr, []).append(u_val)\n        by_year_u3.setdefault(yr, []).append(u3_val)\n        if mo in (1, 2, 3, 11, 12):\n            by_year_hu.setdefault(yr, []).append(u_val)\n            by_year_hu3.setdefault(yr, []).append(u3_val)\n\n    sorted_years = sorted(by_year_u.keys())\n    if len(sorted_years) != 46:\n        raise ValueError(f\"Expected 46 annual records (1965..2010), got {len(sorted_years)}\")\n\n    yrs = [float(y) for y in sorted_years]\n    wspd = [sum(by_year_u[y]) / len(by_year_u[y]) for y in sorted_years]\n    wp3 = [sum(by_year_u3[y]) / len(by_year_u3[y]) for y in sorted_years]\n    hwspd = [sum(by_year_hu[y]) / len(by_year_hu[y]) for y in sorted_years]\n    hwp3 = [sum(by_year_hu3[y]) / len(by_year_hu3[y]) for y in sorted_years]\n\n    def ols_trend(xs: list[float], ys: list[float]) -> tuple[float, float, float, float]:\n        mx = sum(xs) / len(xs)\n        my = sum(ys) / len(ys)\n        sxx = sum((x - mx) ** 2 for x in xs)\n        sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))\n        slope = sxy / sxx\n        resid_ss = sum((y - (my + slope * (x - mx))) ** 2 for x, y in zip(xs, ys))\n        se_slope = math.sqrt((resid_ss / (len(xs) - 2)) / sxx)\n        std_y = math.sqrt(sum((y - my) ** 2 for y in ys) / (len(ys) - 1))\n        return my, std_y, slope, se_slope\n\n    mean_u, std_u, slope_u, se_u = ols_trend(yrs, wspd)\n    mean_u3, std_u3, slope_u3, _ = ols_trend(yrs, wp3)\n    mean_hu, std_hu, slope_hu, se_hu = ols_trend(yrs, hwspd)\n    mean_hu3, std_hu3, _, _ = ols_trend(yrs, hwp3)\n\n    cv_u_pct = (std_u / mean_u) * 100.0\n    cv_u3_pct = (std_u3 / mean_u3) * 100.0\n    cv_hu3_pct = (std_hu3 / mean_hu3) * 100.0\n\n    p1_u3 = sum(wp3[i] for i, y in enumerate(yrs) if 1965 <= y <= 1984) / 20.0\n    p2_u3 = sum(wp3[i] for i, y in enumerate(yrs) if 1985 <= y <= 1999) / 15.0\n    p3_u3 = sum(wp3[i] for i, y in enumerate(yrs) if 2000 <= y <= 2010) / 11.0\n    subperiod_u3_range_pct = ((max(p1_u3, p2_u3, p3_u3) - min(p1_u3, p2_u3, p3_u3)) / mean_u3) * 100.0\n\n    abs_trend_upper_95_ms_yr = abs(slope_u) + 1.96 * se_u\n    abs_trend_upper_95_pct_yr = (abs_trend_upper_95_ms_yr / mean_u) * 100.0\n    slope_u_pct_yr = (slope_u / mean_u) * 100.0\n    slope_u3_pct_yr = (slope_u3 / mean_u3) * 100.0\n    bagnold_implied_wind_trend_pct_yr = abs(slope_u3_pct_yr) / 3.0\n\n    b_opt = payload[\"barchan_opt\"]\n    t_opt = payload[\"transverse_opt\"]\n    if b_opt.get(\"early_alb\") is None or t_opt.get(\"early_alb\") is None:\n        raise ValueError(f\"Missing Landsat-5 optical stats over Bodele zones: {b_opt} / {t_opt}\")\n\n    outputs = [\n        (\"bodele_mean_10m_wind_speed_1965_2010\", round(mean_u, 4), \"m/s\"),\n        (\"bodele_harmattan_mean_10m_wind_speed_1965_2010\", round(mean_hu, 4), \"m/s\"),\n        (\"bodele_annual_wind_speed_interannual_cv_1965_2010\", round(cv_u_pct, 2), \"percentage\"),\n        (\"bodele_cubic_wind_drift_power_interannual_cv_1965_2010\", round(cv_u3_pct, 2), \"percentage\"),\n        (\"bodele_harmattan_cubic_drift_power_interannual_cv_1965_2010\", round(cv_hu3_pct, 2), \"percentage\"),\n        (\"bodele_multidecadal_subperiod_drift_power_variation\", round(subperiod_u3_range_pct, 2), \"percentage\"),\n        (\"bodele_ols_wind_speed_trend_1965_2010\", round(slope_u, 5), \"m/s/yr\"),\n        (\"bodele_ols_wind_speed_trend_pct_1965_2010\", round(slope_u_pct_yr, 4), \"percentage/yr\"),\n        (\"bodele_wind_speed_trend_95pct_upper_bound_abs\", round(abs_trend_upper_95_ms_yr, 5), \"m/s/yr\"),\n        (\"bodele_wind_speed_trend_95pct_upper_bound_pct_yr\", round(abs_trend_upper_95_pct_yr, 4), \"percentage/yr\"),\n        (\"bodele_cubic_drift_power_trend_pct_1965_2010\", round(slope_u3_pct_yr, 4), \"percentage/yr\"),\n        (\"bagnold_cubic_implied_wind_trend_bound_pct_yr\", round(bagnold_implied_wind_trend_pct_yr, 4), \"percentage/yr\"),\n        (\"landsat5_barchan_zone_mean_albedo_1984_1988\", round(b_opt[\"early_alb\"], 4), \"dimensionless\"),\n        (\"landsat5_barchan_zone_abs_albedo_shift_to_2006_2010\", round(b_opt[\"abs_alb_shift\"], 4), \"dimensionless\"),\n        (\"landsat5_transverse_zone_mean_albedo_1984_1988\", round(t_opt[\"early_alb\"], 4), \"dimensionless\"),\n        (\"landsat5_transverse_zone_abs_albedo_shift_to_2006_2010\", round(t_opt[\"abs_alb_shift\"], 4), \"dimensionless\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in outputs:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(18.4, 16.95, 9)\n    m.addLayer(\n        late_med.select(\"albedo_proxy\").clip(aoi_bodele),\n        {\"min\": 0.20, \"max\": 0.60, \"palette\": [\"2b2b2b\", \"8c6d46\", \"d9b382\", \"f7f4eb\"]},\n        \"Landsat-5 Broadband Reflectance (2006-2010)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4274/q4274.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load ERA5-Land Monthly Reanalysis 10m Wind Components 1965-2010 (ECMWF/ERA5_LAND/MONTHLY_AGGR) Over Bodele Depression, Chad\"]\n    N2[\"Load Landsat 5 TM Collection 2 Surface Reflectance Imagery 1984-2010 (LANDSAT/LT05/C02/T1_L2) Over Chicha Barchan and Transverse Dune Field\"]\n    N3[\"Apply Landsat QA_PIXEL Cloud-Shadow Masking and Collection 2 Optical Scale-Offset Calibration (0.0000275 and -0.2)\"]\n    N4[\"Compute 45-Year (1965-2010) Annual Mean and Harmattan Wind Speeds, Cubic Wind Drift Power Variability, and OLS Annual Wind Trend Bounds\"]\n    N5[\"Quantify Multi-Decadal Optical Dune-Playa Reflectance Shifts and Bagnold Cubic Scaling Upper Bound on Surface Wind Speed Trends\"]\n\n    N1 --> N4\n    N2 --> N3\n    N3 --> N5\n    N4 --> N5\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "LANDSAT/LT05/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>bodele_mean_10m_wind_speed_1965_2010</VARIABLE_NAME>\n  <VALUE>4.6125</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_harmattan_mean_10m_wind_speed_1965_2010</VARIABLE_NAME>\n  <VALUE>6.2807</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_annual_wind_speed_interannual_cv_1965_2010</VARIABLE_NAME>\n  <VALUE>6.5</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_cubic_wind_drift_power_interannual_cv_1965_2010</VARIABLE_NAME>\n  <VALUE>17.9</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_harmattan_cubic_drift_power_interannual_cv_1965_2010</VARIABLE_NAME>\n  <VALUE>20.63</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_multidecadal_subperiod_drift_power_variation</VARIABLE_NAME>\n  <VALUE>15.71</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_ols_wind_speed_trend_1965_2010</VARIABLE_NAME>\n  <VALUE>0.00399</VALUE>\n  <UNITS>m/s/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_ols_wind_speed_trend_pct_1965_2010</VARIABLE_NAME>\n  <VALUE>0.0864</VALUE>\n  <UNITS>percentage/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_wind_speed_trend_95pct_upper_bound_abs</VARIABLE_NAME>\n  <VALUE>0.01048</VALUE>\n  <UNITS>m/s/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_wind_speed_trend_95pct_upper_bound_pct_yr</VARIABLE_NAME>\n  <VALUE>0.2273</VALUE>\n  <UNITS>percentage/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bodele_cubic_drift_power_trend_pct_1965_2010</VARIABLE_NAME>\n  <VALUE>0.4897</VALUE>\n  <UNITS>percentage/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bagnold_cubic_implied_wind_trend_bound_pct_yr</VARIABLE_NAME>\n  <VALUE>0.1632</VALUE>\n  <UNITS>percentage/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat5_barchan_zone_mean_albedo_1984_1988</VARIABLE_NAME>\n  <VALUE>0.4811</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat5_barchan_zone_abs_albedo_shift_to_2006_2010</VARIABLE_NAME>\n  <VALUE>0.0406</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat5_transverse_zone_mean_albedo_1984_1988</VARIABLE_NAME>\n  <VALUE>0.4661</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat5_transverse_zone_abs_albedo_shift_to_2006_2010</VARIABLE_NAME>\n  <VALUE>0.1033</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE Satellite/Reanalysis Observables vs. 1965 CORONA Sub-Pixel Dune Tracking): The <RESULT> metrics above are computed directly in Google Earth Engine over the Chicha/Bod\u00e9l\u00e9 Depression active barchan and transverse dune corridor in Chad (17.8\u00b0\u201319.0\u00b0E, 16.5\u00b0\u201317.4\u00b0N) using ECMWF/ERA5_LAND/MONTHLY_AGGR across the full 45-year span (1965\u20132010; 46 annual records) and cloud-masked LANDSAT/LT05/C02/T1_L2 surface reflectance (1984\u20131988 vs. 2006\u20132010). Over 1965\u20132010, mean 10 m wind speed is 4.6125 m/s annually and 6.2807 m/s during peak Harmattan months (Nov\u2013Mar). Interannual wind speed variability is 6.50% (CV), whereas cubic wind drift power (U^3, proportional to Bagnold potential sand flux and dune celerity) exhibits 17.90% interannual CV (20.63% in Harmattan) and 15.71% multi-decadal sub-period variation (1965\u20131984 vs. 1985\u20131999 vs. 2000\u20132010). The 1965\u20132010 OLS linear surface wind speed trend is +0.00399 m/s/yr (+0.0864 %/yr), with a 95% confidence upper bound on |dU/dt| of 0.01048 m/s/yr (0.2273 %/yr) and a Bagnold cubic-scaling implied wind-trend bound (|dU/dt|/U <= (1/3)|d(U^3)/dt|/U^3) of 0.1632 %/yr. Because 1965 predates civilian satellite imagery in GEE (Landsat-1 launched 1972; Landsat-5 TM begins 1984), individual barchan and transverse dune crest migration speeds (m/yr) from 1965 to 2010 and exact COSI-Corr optical feature-tracking wind-trend bounds reported in archival CORONA/Landsat/ASTER studies require non-GEE declassified 1965 KH-4A CORONA photography and sub-pixel cross-correlation data.",
+  "results": [
+    {
+      "variable_name": "bodele_mean_10m_wind_speed_1965_2010",
+      "value": 4.6125,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "bodele_harmattan_mean_10m_wind_speed_1965_2010",
+      "value": 6.2807,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "bodele_annual_wind_speed_interannual_cv_1965_2010",
+      "value": 6.5,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bodele_cubic_wind_drift_power_interannual_cv_1965_2010",
+      "value": 17.9,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bodele_harmattan_cubic_drift_power_interannual_cv_1965_2010",
+      "value": 20.63,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bodele_multidecadal_subperiod_drift_power_variation",
+      "value": 15.71,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bodele_ols_wind_speed_trend_1965_2010",
+      "value": 0.00399,
+      "units": "m/s/yr"
+    },
+    {
+      "variable_name": "bodele_ols_wind_speed_trend_pct_1965_2010",
+      "value": 0.0864,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "bodele_wind_speed_trend_95pct_upper_bound_abs",
+      "value": 0.01048,
+      "units": "m/s/yr"
+    },
+    {
+      "variable_name": "bodele_wind_speed_trend_95pct_upper_bound_pct_yr",
+      "value": 0.2273,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "bodele_cubic_drift_power_trend_pct_1965_2010",
+      "value": 0.4897,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "bagnold_cubic_implied_wind_trend_bound_pct_yr",
+      "value": 0.1632,
+      "units": "percentage/yr"
+    },
+    {
+      "variable_name": "landsat5_barchan_zone_mean_albedo_1984_1988",
+      "value": 0.4811,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "landsat5_barchan_zone_abs_albedo_shift_to_2006_2010",
+      "value": 0.0406,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "landsat5_transverse_zone_mean_albedo_1984_1988",
+      "value": 0.4661,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "landsat5_transverse_zone_abs_albedo_shift_to_2006_2010",
+      "value": 0.1033,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 224.71,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 43.66,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 12.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 18.91,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded ECMWF/ERA5_LAND/MONTHLY_AGGR (10m wind components 1965-2010 across all 46 calendar years) and LANDSAT/LT05/C02/T1_L2 (Collection 2 Tier 1 surface reflectance 1984-2010 with 0.0000275/-0.2 scaling and QA_PIXEL cloud/shadow masking) over the Chicha/Bodele Depression active barchan and transverse dune zones in Chad. Refactored ERA5-Land reduction to stream 552 monthly images one at a time (O(1) memory) with tileScale=4 on Landsat-5 to resolve GEE memory limits cleanly. Quantified 1965-2010 wind speed, cubic drift power (U^3) variability, OLS annual wind trend, 95% upper bound, and Bagnold cubic scaling bound, with a transparent calibration note regarding pre-Landsat 1965 CORONA sub-pixel dune tracking.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4274.py"
+    }
+  ]
+}

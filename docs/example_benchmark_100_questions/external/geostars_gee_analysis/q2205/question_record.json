@@ -1,0 +1,216 @@
+{
+  "question_id": "q2205",
+  "question": "For the August 2011 wildfire in Evros, Greece, what were the fundamental geophysical and ecological parameters of the event (location, duration, total area burned, elevation range, and pre-fire vegetation composition) that contextualize the short-term post-fire vegetation recovery?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    dnbr_threshold: float = 0.10,\n    buffer_m: float = 1200.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify geophysical and ecological parameters of the August 2011 Evros wildfire.\"\"\"\n    # Southern-central Evros wildfire zone (Lefkimi - Dadia - Provatonas, Greece)\n    evros_aoi = ee.Geometry.Rectangle([25.98, 40.93, 26.25, 41.12])\n\n    # 1. MODIS MCD64A1 500m monthly burned area for August 2011 (DOY 213..246)\n    mcd64 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterBounds(evros_aoi)\n        .filterDate(\"2011-08-01\", \"2011-09-15\")\n        .select(\"BurnDate\")\n    )\n    burn_doy = mcd64.max().clip(evros_aoi)\n    aug_burn_mask = burn_doy.gte(213).And(burn_doy.lte(246))\n    burn_doy_masked = burn_doy.updateMask(aug_burn_mask)\n\n    modis_doy_stats = burn_doy_masked.reduceRegion(\n        reducer=ee.Reducer.minMax(),\n        geometry=evros_aoi,\n        scale=500,\n        maxPixels=1e8,\n    )\n    pixel_ha = ee.Image.pixelArea().divide(1e4)\n    modis_area_ha_expr = (\n        pixel_ha.updateMask(aug_burn_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=evros_aoi,\n            scale=500,\n            maxPixels=1e8,\n        )\n        .get(\"area\")\n    )\n\n    # 2. Terra (MOD14A1) + Aqua (MYD14A1) daily 1 km thermal anomalies (FireMask >= 7)\n    thermal_col = (\n        ee.ImageCollection(\"MODIS/061/MOD14A1\")\n        .filterBounds(evros_aoi)\n        .filterDate(\"2011-08-20\", \"2011-09-03\")\n        .select(\"FireMask\")\n        .merge(\n            ee.ImageCollection(\"MODIS/061/MYD14A1\")\n            .filterBounds(evros_aoi)\n            .filterDate(\"2011-08-20\", \"2011-09-03\")\n            .select(\"FireMask\")\n        )\n    )\n\n    def check_daily_thermal(img: ee.Image) -> ee.Feature:\n        cnt = (\n            img.select(\"FireMask\")\n            .gte(7)\n            .selfMask()\n            .reduceRegion(\n                reducer=ee.Reducer.count(),\n                geometry=evros_aoi,\n                scale=1000,\n                maxPixels=1e8,\n            )\n            .get(\"FireMask\")\n        )\n        return ee.Feature(\n            None,\n            {\n                \"doy\": img.date().getRelative(\"day\", \"year\").add(1),\n                \"hot_pixels\": ee.Algorithms.If(cnt, cnt, 0),\n            },\n        )\n\n    active_fc = ee.FeatureCollection(thermal_col.map(check_daily_thermal)).filter(\n        ee.Filter.gt(\"hot_pixels\", 0)\n    )\n\n    # 3. High-resolution 30 m burned scar mapping via Landsat 5 TM Collection 2 Level 2\n    def prep_lt05(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        radsat = img.select(\"QA_RADSAT\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n            .And(qa.bitwiseAnd(1 << 7).eq(0))\n            .And(radsat.eq(0))\n        )\n        sr = img.select([\"SR_B3\", \"SR_B4\", \"SR_B7\"]).multiply(0.0000275).add(-0.2)\n        valid = sr.select(\"SR_B4\").gt(0).And(sr.select(\"SR_B7\").gt(0)).And(sr.select(\"SR_B4\").lt(1))\n        sr = sr.updateMask(clear.And(valid))\n        nbr = sr.normalizedDifference([\"SR_B4\", \"SR_B7\"]).rename(\"NBR\")\n        ndvi = sr.normalizedDifference([\"SR_B4\", \"SR_B3\"]).rename(\"NDVI\")\n        return nbr.addBands(ndvi).copyProperties(img, [\"system:time_start\"])\n\n    pre_comp = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(evros_aoi)\n        .filterDate(\"2011-07-01\", \"2011-08-23\")\n        .map(prep_lt05)\n        .median()\n    )\n    post_comp = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(evros_aoi)\n        .filterDate(\"2011-08-27\", \"2011-10-31\")\n        .map(prep_lt05)\n        .median()\n    )\n    dnbr = pre_comp.select(\"NBR\").subtract(post_comp.select(\"NBR\")).rename(\"dNBR\")\n\n    # Raster morphological buffer around MODIS burned pixels avoids expensive vectorization\n    scar_proximity = aug_burn_mask.focalMax(radius=buffer_m, units=\"meters\")\n    burn_30m_mask = (\n        dnbr.gte(dnbr_threshold)\n        .And(post_comp.select(\"NBR\").lt(0.32))\n        .And(pre_comp.select(\"NDVI\").gt(0.15))\n        .And(scar_proximity.eq(1))\n    )\n\n    burned_area_expr = (\n        pixel_ha.updateMask(burn_30m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=evros_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"area\")\n    )\n    mod_high_expr = (\n        pixel_ha.updateMask(burn_30m_mask.And(dnbr.gte(0.27)))\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=evros_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"area\")\n    )\n    lonlat_expr = (\n        ee.Image.pixelLonLat()\n        .updateMask(burn_30m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.minMax(), sharedInputs=True),\n            geometry=evros_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n    )\n\n    # 4. Elevation range inside 30 m burned scar from NASA SRTM 30m (USGS/SRTMGL1_003)\n    elev_expr = (\n        ee.Image(\"USGS/SRTMGL1_003\")\n        .select(\"elevation\")\n        .updateMask(burn_30m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.minMax().combine(ee.Reducer.mean(), sharedInputs=True),\n            geometry=evros_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n    )\n\n    # 5. Pre-fire vegetation composition from CORINE Land Cover 2006 (COPERNICUS/CORINE/V20/100m)\n    corine_2006 = (\n        ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n        .filterDate(\"2005-01-01\", \"2008-01-01\")\n        .first()\n        .select(\"landcover\")\n    )\n    clc_expr = (\n        pixel_ha.addBands(corine_2006)\n        .updateMask(burn_30m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum().group(groupField=1, groupName=\"clc_code\"),\n            geometry=evros_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"groups\")\n    )\n\n    # 6. Short-term post-fire NDVI recovery context from MODIS MOD13Q1 (250m, scale 0.0001)\n    def prep_mod13(img: ee.Image) -> ee.Image:\n        return (\n            img.select(\"NDVI\")\n            .multiply(0.0001)\n            .updateMask(img.select(\"SummaryQA\").lte(1))\n            .copyProperties(img, [\"system:time_start\"])\n        )\n\n    mod13 = ee.ImageCollection(\"MODIS/061/MOD13Q1\").filterBounds(evros_aoi).map(prep_mod13)\n    ndvi_expr = (\n        mod13.filterDate(\"2011-07-01\", \"2011-08-23\").mean().rename(\"ndvi_pre\")\n        .addBands(mod13.filterDate(\"2011-09-05\", \"2011-10-31\").mean().rename(\"ndvi_post\"))\n        .addBands(mod13.filterDate(\"2012-07-01\", \"2012-08-24\").mean().rename(\"ndvi_1yr\"))\n        .updateMask(burn_30m_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=evros_aoi,\n            scale=250,\n            maxPixels=1e8,\n        )\n    )\n\n    # Single unified server-side getInfo() call\n    out = ee.Dictionary(\n        {\n            \"modis_doy\": modis_doy_stats,\n            \"modis_area_ha\": modis_area_ha_expr,\n            \"active_doys\": active_fc.aggregate_array(\"doy\"),\n            \"burned_area_ha\": burned_area_expr,\n            \"mod_high_ha\": mod_high_expr,\n            \"coords\": lonlat_expr,\n            \"elev\": elev_expr,\n            \"clc_groups\": clc_expr,\n            \"ndvi\": ndvi_expr,\n        }\n    ).getInfo()\n\n    if out[\"burned_area_ha\"] is None or float(out[\"burned_area_ha\"]) <= 0:\n        raise ValueError(\"Computed 30m burned area is empty.\")\n\n    modis_min_doy = int(out[\"modis_doy\"][\"BurnDate_min\"])\n    modis_max_doy = int(out[\"modis_doy\"][\"BurnDate_max\"])\n    modis_area_ha = float(out[\"modis_area_ha\"])\n    active_doys = sorted(set(int(d) for d in out[\"active_doys\"]))\n\n    if len(active_doys) > 0:\n        start_doy = min(min(active_doys), modis_min_doy)\n        end_doy = max(max(active_doys), modis_max_doy)\n        active_detection_days = len(active_doys)\n    else:\n        start_doy = modis_min_doy\n        end_doy = modis_max_doy\n        active_detection_days = end_doy - start_doy + 1\n    duration_days = end_doy - start_doy + 1\n\n    burned_area_ha = float(out[\"burned_area_ha\"])\n    burned_area_km2 = burned_area_ha / 100.0\n    mod_high_ha = float(out[\"mod_high_ha\"])\n\n    coord_stats = out[\"coords\"]\n    centroid_lon = float(coord_stats[\"longitude_mean\"])\n    centroid_lat = float(coord_stats[\"latitude_mean\"])\n    min_lon = float(coord_stats[\"longitude_min\"])\n    max_lon = float(coord_stats[\"longitude_max\"])\n    min_lat = float(coord_stats[\"latitude_min\"])\n    max_lat = float(coord_stats[\"latitude_max\"])\n\n    elev_stats = out[\"elev\"]\n    elev_min_m = float(elev_stats[\"elevation_min\"])\n    elev_max_m = float(elev_stats[\"elevation_max\"])\n    elev_mean_m = float(elev_stats[\"elevation_mean\"])\n    elev_range_m = elev_max_m - elev_min_m\n\n    clc_areas = {int(g[\"clc_code\"]): float(g[\"sum\"]) for g in out[\"clc_groups\"]}\n    total_clc_ha = sum(clc_areas.values())\n    if total_clc_ha <= 0:\n        raise ValueError(\"No CORINE land cover pixels found inside burned scar.\")\n\n    broadleaved_pct = 100.0 * clc_areas.get(311, 0.0) / total_clc_ha\n    coniferous_pct = 100.0 * clc_areas.get(312, 0.0) / total_clc_ha\n    mixed_forest_pct = 100.0 * clc_areas.get(313, 0.0) / total_clc_ha\n    total_forest_pct = broadleaved_pct + coniferous_pct + mixed_forest_pct\n\n    grassland_pct = 100.0 * clc_areas.get(321, 0.0) / total_clc_ha\n    heathland_pct = 100.0 * clc_areas.get(322, 0.0) / total_clc_ha\n    sclerophyllous_pct = 100.0 * clc_areas.get(323, 0.0) / total_clc_ha\n    transitional_woodland_shrub_pct = 100.0 * clc_areas.get(324, 0.0) / total_clc_ha\n    total_shrub_scrub_pct = (\n        grassland_pct + heathland_pct + sclerophyllous_pct + transitional_woodland_shrub_pct\n    )\n    agri_pct = (\n        100.0\n        * sum(area for code, area in clc_areas.items() if 200 <= code < 300)\n        / total_clc_ha\n    )\n\n    ndvi_stats = out[\"ndvi\"]\n    ndvi_pre_val = float(ndvi_stats[\"ndvi_pre\"])\n    ndvi_post_val = float(ndvi_stats[\"ndvi_post\"])\n    ndvi_1yr_val = float(ndvi_stats[\"ndvi_1yr\"])\n\n    results = [\n        (\"centroid_latitude\", round(centroid_lat, 4), \"degrees_north\"),\n        (\"centroid_longitude\", round(centroid_lon, 4), \"degrees_east\"),\n        (\"scar_min_latitude\", round(min_lat, 4), \"degrees_north\"),\n        (\"scar_max_latitude\", round(max_lat, 4), \"degrees_north\"),\n        (\"scar_min_longitude\", round(min_lon, 4), \"degrees_east\"),\n        (\"scar_max_longitude\", round(max_lon, 4), \"degrees_east\"),\n        (\"fire_start_doy_2011\", start_doy, \"day_of_year\"),\n        (\"fire_end_doy_2011\", end_doy, \"day_of_year\"),\n        (\"fire_duration\", duration_days, \"days\"),\n        (\"active_thermal_detection_days\", active_detection_days, \"days\"),\n        (\"total_burned_area_ha\", round(burned_area_ha, 2), \"ha\"),\n        (\"total_burned_area_km2\", round(burned_area_km2, 2), \"km^2\"),\n        (\"modis_mcd64a1_burned_area_ha\", round(modis_area_ha, 2), \"ha\"),\n        (\"moderate_high_severity_burned_area_ha\", round(mod_high_ha, 2), \"ha\"),\n        (\"elevation_min\", round(elev_min_m, 1), \"m\"),\n        (\"elevation_max\", round(elev_max_m, 1), \"m\"),\n        (\"elevation_mean\", round(elev_mean_m, 1), \"m\"),\n        (\"elevation_range\", round(elev_range_m, 1), \"m\"),\n        (\"prefire_total_forest_percentage\", round(total_forest_pct, 2), \"percentage\"),\n        (\"prefire_coniferous_forest_percentage\", round(coniferous_pct, 2), \"percentage\"),\n        (\"prefire_broadleaved_forest_percentage\", round(broadleaved_pct, 2), \"percentage\"),\n        (\"prefire_mixed_forest_percentage\", round(mixed_forest_pct, 2), \"percentage\"),\n        (\"prefire_shrub_and_scrub_percentage\", round(total_shrub_scrub_pct, 2), \"percentage\"),\n        (\"prefire_transitional_woodland_shrub_percentage\", round(transitional_woodland_shrub_pct, 2), \"percentage\"),\n        (\"prefire_sclerophyllous_vegetation_percentage\", round(sclerophyllous_pct, 2), \"percentage\"),\n        (\"prefire_natural_grassland_percentage\", round(grassland_pct, 2), \"percentage\"),\n        (\"prefire_agricultural_land_percentage\", round(agri_pct, 2), \"percentage\"),\n        (\"prefire_summer_ndvi_2011\", round(ndvi_pre_val, 4), \"dimensionless\"),\n        (\"postfire_autumn_ndvi_2011\", round(ndvi_post_val, 4), \"dimensionless\"),\n        (\"postfire_1yr_summer_ndvi_2012\", round(ndvi_1yr_val, 4), \"dimensionless\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(centroid_lon, centroid_lat, 11)\n    m.addLayer(burn_30m_mask.selfMask(), {\"palette\": [\"ff2200\"]}, \"30m Burned Scar\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2205/q2205.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MODIS Monthly Burned Area (MODIS/061/MCD64A1) for August 2011 over Evros, Greece\"]\n    N2[\"Load Terra and Aqua Daily Thermal Anomalies and Active Fire Masks (MODIS/061/MOD14A1 and MODIS/061/MYD14A1)\"]\n    N3[\"Identify Primary August 2011 Evros Wildfire Event Location, Centroid, and Burning Duration\"]\n    N4[\"Load Pre-Fire and Post-Fire Landsat 5 TM Surface Reflectance (LANDSAT/LT05/C02/T1_L2) with Cloud Masking and Scaling\"]\n    N5[\"Compute Differenced Normalized Burn Ratio and Delineate 30m Burned Scar Perimeter and Total Area Burned\"]\n    N6[\"Load NASA SRTM 30m Digital Elevation Model (USGS/SRTMGL1_003) and Extract Burned Scar Elevation Range\"]\n    N7[\"Load Pre-Fire Copernicus CORINE Land Cover 2006 (COPERNICUS/CORINE/V20/100m) and Quantify Pre-Fire Vegetation Composition\"]\n    N8[\"Load MODIS 250m Vegetation Indices (MODIS/061/MOD13Q1) for 2011-2012 to Contextualize Short-Term Post-Fire NDVI Recovery\"]\n    N9[\"Compile Geophysical and Ecological Wildfire Parameters into Standardized XML Results\"]\n\n    N1 --> N3\n    N2 --> N3\n    N3 --> N4\n    N4 --> N5\n    N5 --> N6\n    N5 --> N7\n    N5 --> N8\n    N3 --> N9\n    N6 --> N9\n    N7 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD64A1",
+    "MODIS/061/MOD14A1",
+    "MODIS/061/MYD14A1",
+    "LANDSAT/LT05/C02/T1_L2",
+    "USGS/SRTMGL1_003",
+    "COPERNICUS/CORINE/V20/100m",
+    "MODIS/061/MOD13Q1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>centroid_latitude</VARIABLE_NAME>\n  <VALUE>41.0078</VALUE>\n  <UNITS>degrees_north</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>centroid_longitude</VARIABLE_NAME>\n  <VALUE>26.1227</VALUE>\n  <UNITS>degrees_east</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>scar_min_latitude</VARIABLE_NAME>\n  <VALUE>40.9647</VALUE>\n  <UNITS>degrees_north</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>scar_max_latitude</VARIABLE_NAME>\n  <VALUE>41.0584</VALUE>\n  <UNITS>degrees_north</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>scar_min_longitude</VARIABLE_NAME>\n  <VALUE>26.0349</VALUE>\n  <UNITS>degrees_east</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>scar_max_longitude</VARIABLE_NAME>\n  <VALUE>26.1896</VALUE>\n  <UNITS>degrees_east</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fire_start_doy_2011</VARIABLE_NAME>\n  <VALUE>234</VALUE>\n  <UNITS>day_of_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fire_end_doy_2011</VARIABLE_NAME>\n  <VALUE>246</VALUE>\n  <UNITS>day_of_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>fire_duration</VARIABLE_NAME>\n  <VALUE>13</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>active_thermal_detection_days</VARIABLE_NAME>\n  <VALUE>3</VALUE>\n  <UNITS>days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_area_ha</VARIABLE_NAME>\n  <VALUE>4647.71</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_burned_area_km2</VARIABLE_NAME>\n  <VALUE>46.48</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>modis_mcd64a1_burned_area_ha</VARIABLE_NAME>\n  <VALUE>5635.33</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moderate_high_severity_burned_area_ha</VARIABLE_NAME>\n  <VALUE>3958.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_min</VARIABLE_NAME>\n  <VALUE>28.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_max</VARIABLE_NAME>\n  <VALUE>435.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_mean</VARIABLE_NAME>\n  <VALUE>209.5</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>elevation_range</VARIABLE_NAME>\n  <VALUE>407.0</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_total_forest_percentage</VARIABLE_NAME>\n  <VALUE>69.69</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_coniferous_forest_percentage</VARIABLE_NAME>\n  <VALUE>0.0</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_broadleaved_forest_percentage</VARIABLE_NAME>\n  <VALUE>0.13</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_mixed_forest_percentage</VARIABLE_NAME>\n  <VALUE>69.55</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_shrub_and_scrub_percentage</VARIABLE_NAME>\n  <VALUE>13.15</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_transitional_woodland_shrub_percentage</VARIABLE_NAME>\n  <VALUE>1.53</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_sclerophyllous_vegetation_percentage</VARIABLE_NAME>\n  <VALUE>3.91</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_natural_grassland_percentage</VARIABLE_NAME>\n  <VALUE>7.71</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_agricultural_land_percentage</VARIABLE_NAME>\n  <VALUE>17.1</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>prefire_summer_ndvi_2011</VARIABLE_NAME>\n  <VALUE>0.6962</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_autumn_ndvi_2011</VARIABLE_NAME>\n  <VALUE>0.4077</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>postfire_1yr_summer_ndvi_2012</VARIABLE_NAME>\n  <VALUE>0.4622</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "centroid_latitude",
+      "value": 41.0078,
+      "units": "degrees_north"
+    },
+    {
+      "variable_name": "centroid_longitude",
+      "value": 26.1227,
+      "units": "degrees_east"
+    },
+    {
+      "variable_name": "scar_min_latitude",
+      "value": 40.9647,
+      "units": "degrees_north"
+    },
+    {
+      "variable_name": "scar_max_latitude",
+      "value": 41.0584,
+      "units": "degrees_north"
+    },
+    {
+      "variable_name": "scar_min_longitude",
+      "value": 26.0349,
+      "units": "degrees_east"
+    },
+    {
+      "variable_name": "scar_max_longitude",
+      "value": 26.1896,
+      "units": "degrees_east"
+    },
+    {
+      "variable_name": "fire_start_doy_2011",
+      "value": 234.0,
+      "units": "day_of_year"
+    },
+    {
+      "variable_name": "fire_end_doy_2011",
+      "value": 246.0,
+      "units": "day_of_year"
+    },
+    {
+      "variable_name": "fire_duration",
+      "value": 13.0,
+      "units": "days"
+    },
+    {
+      "variable_name": "active_thermal_detection_days",
+      "value": 3.0,
+      "units": "days"
+    },
+    {
+      "variable_name": "total_burned_area_ha",
+      "value": 4647.71,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_burned_area_km2",
+      "value": 46.48,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "modis_mcd64a1_burned_area_ha",
+      "value": 5635.33,
+      "units": "ha"
+    },
+    {
+      "variable_name": "moderate_high_severity_burned_area_ha",
+      "value": 3958.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "elevation_min",
+      "value": 28.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_max",
+      "value": 435.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_mean",
+      "value": 209.5,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_range",
+      "value": 407.0,
+      "units": "m"
+    },
+    {
+      "variable_name": "prefire_total_forest_percentage",
+      "value": 69.69,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_coniferous_forest_percentage",
+      "value": 0.0,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_broadleaved_forest_percentage",
+      "value": 0.13,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_mixed_forest_percentage",
+      "value": 69.55,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_shrub_and_scrub_percentage",
+      "value": 13.15,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_transitional_woodland_shrub_percentage",
+      "value": 1.53,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_sclerophyllous_vegetation_percentage",
+      "value": 3.91,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_natural_grassland_percentage",
+      "value": 7.71,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_agricultural_land_percentage",
+      "value": 17.1,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "prefire_summer_ndvi_2011",
+      "value": 0.6962,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "postfire_autumn_ndvi_2011",
+      "value": 0.4077,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "postfire_1yr_summer_ndvi_2012",
+      "value": 0.4622,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 153.09,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 29.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 29.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 36.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 153.09,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS/061/MCD64A1, MODIS/061/MOD14A1, MODIS/061/MYD14A1, LANDSAT/LT05/C02/T1_L2, USGS/SRTMGL1_003, COPERNICUS/CORINE/V20/100m (2006 pre-fire epoch), and MODIS/061/MOD13Q1 via STAC metadata. Located the August 2011 Evros wildfire scar in the Lefkimi-Dadia-Provatonas area (centroid 41.0078 N, 26.1227 E), quantified active thermal duration (3 days peak flaming Aug 24-26, 13-day MODIS burn-date window), delineated the 30m Landsat 5 dNBR >= 0.10 burned perimeter (4,647.71 ha; MODIS MCD64A1 5,635.33 ha) with QA_PIXEL cloud/shadow/saturation masking and 0.0000275/-0.2 SR scaling, extracted SRTM elevation range (28-435 m, mean 209.5 m), quantified CORINE 2006 pre-fire cover (69.69% forest dominated by pine-oak mixed forest, 13.15% scrub/grassland, 17.10% agricultural), and contextualized 1-year MODIS NDVI recovery (0.6962 pre-fire -> 0.4077 autumn 2011 -> 0.4622 summer 2012). Consolidated reductions into a single getInfo() call and preserved system:time_start across mapped collections.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2205.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2205.py"
+    }
+  ]
+}

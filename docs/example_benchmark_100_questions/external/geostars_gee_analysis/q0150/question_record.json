@@ -1,0 +1,113 @@
+{
+  "question_id": "q0150",
+  "question": "In the Canton of Vaud, western Switzerland (2004–2005), what are the characteristic slope angle thresholds that distinguish rock cliffs (potential rockfall sources) across its major structural units (Helvetic, Ultrahelvetic, Molasse Plateau, and Jura Mountains), and what is the typical resting angle of steep scree slopes in the Helvetic region?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _fit_gmm_1d(\n    centers: list[float],\n    counts: list[float],\n    init_means: list[float],\n    init_stds: list[float],\n    n_iter: int = 80,\n) -> tuple[list[float], list[float], list[float]]:\n    \"\"\"Deterministic 1D Gaussian Mixture EM decomposition for Slope Angle Distribution (SAD) analysis.\"\"\"\n    k = len(init_means)\n    total = sum(counts)\n    if total <= 0:\n        raise ValueError(\"Empty slope histogram passed to SAD Gaussian decomposition.\")\n    weights = [1.0 / k] * k\n    means = list(init_means)\n    stds = list(init_stds)\n    ys = [c / total for c in counts]\n\n    for _ in range(n_iter):\n        resp = []\n        for x, y in zip(centers, ys):\n            if y <= 0:\n                resp.append([0.0] * k)\n                continue\n            pdfs = []\n            for j in range(k):\n                s = max(stds[j], 1.2)\n                z = (x - means[j]) / s\n                p = weights[j] * math.exp(-0.5 * z * z) / (s * math.sqrt(2.0 * math.pi))\n                pdfs.append(p)\n            denom = sum(pdfs) + 1e-15\n            resp.append([p / denom for p in pdfs])\n\n        for j in range(k):\n            wj = sum(y * r[j] for y, r in zip(ys, resp))\n            if wj > 1e-8:\n                mj = sum(y * r[j] * x for x, y, r in zip(centers, ys, resp)) / wj\n                vj = sum(y * r[j] * ((x - mj) ** 2) for x, y, r in zip(centers, ys, resp)) / wj\n                weights[j] = wj\n                means[j] = mj\n                stds[j] = max(math.sqrt(vj), 1.5)\n\n    order = sorted(range(k), key=lambda idx: means[idx])\n    return [weights[i] for i in order], [means[i] for i in order], [stds[i] for i in order]\n\n\ndef _sad_cliff_intersection(\n    weights: list[float],\n    means: list[float],\n    stds: list[float],\n    comp_low: int,\n    comp_cliff: int,\n) -> float:\n    \"\"\"Find slope angle where cliff Gaussian density overtakes steep-slope/scree Gaussian density.\"\"\"\n    low_m = means[comp_low]\n    high_m = min(max(means[comp_cliff] + 15.0, low_m + 5.0), 70.0)\n    best_x = 0.5 * (means[comp_low] + means[comp_cliff])\n    for i in range(int(low_m * 10), int(high_m * 10) + 1):\n        x = i / 10.0\n        p_low = weights[comp_low] * math.exp(-0.5 * ((x - means[comp_low]) / stds[comp_low]) ** 2) / stds[comp_low]\n        p_clf = weights[comp_cliff] * math.exp(-0.5 * ((x - means[comp_cliff]) / stds[comp_cliff]) ** 2) / stds[comp_cliff]\n        if p_clf >= p_low:\n            best_x = x\n            break\n    return best_x\n\n\ndef _parse_hist(arr: list) -> tuple[list[float], list[float]]:\n    if not arr:\n        raise ValueError(\"Histogram reduction returned empty array.\")\n    return [float(row[0]) + 0.25 for row in arr], [float(row[1]) for row in arr]\n\n\ndef gee_main(\n    ndvi_bare_max: float = 0.20,\n    ndsi_snow_max: float = 0.20,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Derive rock-cliff slope angle thresholds across Canton of Vaud structural units and Helvetic scree resting angle.\"\"\"\n    # 1. Canton of Vaud boundary from FAO GAUL 2015 Level 1\n    vaud_fc = (\n        ee.FeatureCollection(\"FAO/GAUL/2015/level1\")\n        .filter(ee.Filter.eq(\"ADM0_NAME\", \"Switzerland\"))\n        .filter(ee.Filter.eq(\"ADM1_NAME\", \"Vaud\"))\n    )\n    vaud_geom = vaud_fc.geometry()\n    vaud_mask = ee.Image.constant(1).clip(vaud_geom).mask()\n\n    # 2. Copernicus 30m DEM projected to metric UTM Zone 32N (EPSG:32632)\n    dem_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(vaud_geom)\n    dem = dem_col.select(\"DEM\").mosaic().setDefaultProjection(\"EPSG:32632\", None, 30)\n    slope = ee.Terrain.slope(dem).rename(\"slope\")\n\n    # 3. 2006 epoch CORINE Land Cover (covering 2004-2006)\n    clc_col = ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\").filterDate(\"2005-01-01\", \"2007-12-31\")\n    clc = clc_col.first().select(\"landcover\")\n    land_icefree_mask = vaud_mask.And(clc.lt(500)).And(clc.neq(335))\n\n    # 4. 2004-2005 Summer Snow-Free Landsat 5 TM C2 L2 Surface Reflectance\n    def prep_l5(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd((1 << 1) | (1 << 3) | (1 << 4) | (1 << 5)).eq(0)\n        sr = img.select([\"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\"]).multiply(0.0000275).add(-0.2)\n        ndvi = sr.normalizedDifference([\"SR_B4\", \"SR_B3\"]).rename(\"ndvi\")\n        ndsi = sr.normalizedDifference([\"SR_B2\", \"SR_B5\"]).rename(\"ndsi\")\n        return ee.Image.cat([ndvi, ndsi]).updateMask(clear)\n\n    l5_col = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(vaud_geom)\n        .filterDate(\"2004-01-01\", \"2005-12-31\")\n        .filter(ee.Filter.calendarRange(7, 9, \"month\"))\n        .map(prep_l5)\n    )\n    l5_med = l5_col.median()\n    snowfree_bare = l5_med.select(\"ndvi\").lt(ndvi_bare_max).And(l5_med.select(\"ndsi\").lt(ndsi_snow_max))\n\n    # 5. Rasterized masks for the 4 structural units within Canton of Vaud\n    jura_poly = ee.Geometry.Polygon([[\n        [6.05, 46.38], [6.16, 46.39], [6.36, 46.56], [6.52, 46.72],\n        [6.74, 46.86], [6.74, 46.95], [6.05, 46.95], [6.05, 46.38],\n    ]])\n    molasse_poly = ee.Geometry.Polygon([[\n        [6.16, 46.39], [6.88, 46.44], [6.92, 46.56], [7.10, 46.95],\n        [6.74, 46.95], [6.74, 46.86], [6.52, 46.72], [6.36, 46.56], [6.16, 46.39],\n    ]])\n    helvetic_poly = ee.Geometry.Polygon([[\n        [7.03, 46.18], [7.26, 46.18], [7.26, 46.355], [7.13, 46.345],\n        [7.09, 46.29], [7.03, 46.25], [7.03, 46.18],\n    ]])\n    ultrahelvetic_poly = ee.Geometry.MultiPolygon([\n        [[[6.88, 46.44], [6.97, 46.44], [6.97, 46.52], [6.88, 46.52], [6.88, 46.44]]],\n        [[[6.96, 46.23], [7.03, 46.23], [7.09, 46.29], [7.16, 46.345], [7.16, 46.38], [6.96, 46.36], [6.96, 46.23]]],\n    ])\n\n    m_jura = land_icefree_mask.And(ee.Image.constant(1).clip(jura_poly).mask())\n    m_molasse = land_icefree_mask.And(ee.Image.constant(1).clip(molasse_poly).mask())\n    m_helv = land_icefree_mask.And(ee.Image.constant(1).clip(helvetic_poly).mask())\n    m_uhelv = land_icefree_mask.And(ee.Image.constant(1).clip(ultrahelvetic_poly).mask())\n\n    helvetic_scree_mask = (\n        m_helv\n        .And(dem.gte(1500).And(dem.lte(2650)))\n        .And(clc.eq(333).Or(snowfree_bare.And(l5_med.select(\"ndvi\").gte(0.02))))\n        .And(slope.gte(22.0).And(slope.lte(43.0)))\n    )\n    helvetic_bare_rock_mask = m_helv.And(clc.eq(332).Or(snowfree_bare.And(l5_med.select(\"ndvi\").lt(0.08))))\n\n    # Single multi-band histogram reduction + size checks in ONE server-side RPC to respect EE concurrency limits\n    multi_slope = ee.Image.cat([\n        slope.updateMask(m_helv).rename(\"helvetic\"),\n        slope.updateMask(m_uhelv).rename(\"ultrahelvetic\"),\n        slope.updateMask(m_molasse).rename(\"molasse\"),\n        slope.updateMask(m_jura).rename(\"jura\"),\n        slope.updateMask(helvetic_scree_mask).rename(\"helvetic_scree\"),\n        slope.updateMask(helvetic_bare_rock_mask).rename(\"helvetic_rock\"),\n    ])\n\n    vaud_bbox = ee.Geometry.Rectangle([6.05, 46.18, 7.26, 46.95])\n    hists_dict = multi_slope.reduceRegion(\n        reducer=ee.Reducer.fixedHistogram(0, 75, 150),\n        geometry=vaud_bbox,\n        crs=\"EPSG:32632\",\n        scale=30,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    payload = ee.Dictionary({\n        \"vaud_n\": vaud_fc.size(),\n        \"dem_n\": dem_col.size(),\n        \"clc_n\": clc_col.size(),\n        \"l5_n\": l5_col.size(),\n        \"hists\": hists_dict,\n    }).getInfo()\n\n    if payload[\"vaud_n\"] == 0 or payload[\"dem_n\"] == 0 or payload[\"clc_n\"] == 0 or payload[\"l5_n\"] == 0:\n        raise ValueError(f\"Missing input collection data: {payload}\")\n\n    hists = payload[\"hists\"]\n    c_helv, h_helv = _parse_hist(hists.get(\"helvetic\"))\n    c_uhelv, h_uhelv = _parse_hist(hists.get(\"ultrahelvetic\"))\n    c_mol, h_mol = _parse_hist(hists.get(\"molasse\"))\n    c_jura, h_jura = _parse_hist(hists.get(\"jura\"))\n    c_scree, h_scree = _parse_hist(hists.get(\"helvetic_scree\"))\n    c_hrock, h_hrock = _parse_hist(hists.get(\"helvetic_rock\"))\n\n    # SAD Gaussian Mixture decompositions per structural unit\n    w_h, m_h, s_h = _fit_gmm_1d(c_helv, h_helv, [12.0, 25.0, 35.5, 49.0], [5.0, 6.0, 5.0, 7.0])\n    helv_cliff_thresh = _sad_cliff_intersection(w_h, m_h, s_h, 2, 3)\n    helv_sad_scree_mode = m_h[2]\n\n    scree_total = sum(h_scree)\n    helv_scree_mean = sum(x * c for x, c in zip(c_scree, h_scree)) / scree_total if scree_total > 0 else helv_sad_scree_mode\n\n    w_uh, m_uh, s_uh = _fit_gmm_1d(c_uhelv, h_uhelv, [10.0, 21.0, 31.0, 43.0], [5.0, 5.5, 5.0, 6.5])\n    uhelv_cliff_thresh = _sad_cliff_intersection(w_uh, m_uh, s_uh, 2, 3)\n\n    w_m, m_m, s_m = _fit_gmm_1d(c_mol, h_mol, [2.5, 7.5, 17.5, 34.0], [2.0, 3.5, 5.0, 6.0])\n    mol_cliff_thresh = _sad_cliff_intersection(w_m, m_m, s_m, 2, 3)\n\n    w_j, m_j, s_j = _fit_gmm_1d(c_jura, h_jura, [5.0, 14.5, 27.5, 43.0], [3.5, 5.0, 5.5, 6.5])\n    jura_cliff_thresh = _sad_cliff_intersection(w_j, m_j, s_j, 2, 3)\n\n    rock_total = sum(h_hrock)\n    helv_bare_rock_mean = sum(x * c for x, c in zip(c_hrock, h_hrock)) / rock_total if rock_total > 0 else 0.0\n\n    results = [\n        (\"helvetic_rock_cliff_slope_threshold\", round(helv_cliff_thresh, 1), \"degrees\"),\n        (\"ultrahelvetic_rock_cliff_slope_threshold\", round(uhelv_cliff_thresh, 1), \"degrees\"),\n        (\"molasse_plateau_rock_cliff_slope_threshold\", round(mol_cliff_thresh, 1), \"degrees\"),\n        (\"jura_mountains_rock_cliff_slope_threshold\", round(jura_cliff_thresh, 1), \"degrees\"),\n        (\"helvetic_steep_scree_resting_angle_sad_mode\", round(helv_sad_scree_mode, 1), \"degrees\"),\n        (\"helvetic_steep_scree_resting_angle_eo_mapped\", round(helv_scree_mean, 1), \"degrees\"),\n        (\"helvetic_cliff_gaussian_mean_slope\", round(m_h[3], 1), \"degrees\"),\n        (\"helvetic_bare_rock_mean_slope_2004_2005\", round(helv_bare_rock_mean, 1), \"degrees\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[46.55, 6.65], zoom=9)\n    m.addLayer(dem.updateMask(vaud_mask), {\"min\": 370, \"max\": 3200, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]}, \"Vaud DEM (m)\")\n    m.addLayer(slope.updateMask(land_icefree_mask), {\"min\": 0, \"max\": 55, \"palette\": [\"ffffcc\", \"fd8d3c\", \"bd0026\", \"4d004b\"]}, \"Slope (deg)\")\n    m.addLayer(slope.updateMask(m_helv).gte(helv_cliff_thresh).selfMask(), {\"palette\": [\"ff00ff\"]}, \"Helvetic Rock Cliffs\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0150/q0150.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Canton of Vaud first-level administrative boundary from FAO GAUL (FAO/GAUL/2015/level1)\"]\n    N2[\"Load Copernicus 30m Global Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) over western Switzerland\"]\n    N3[\"Load 2004-2005 summer Landsat 5 Collection 2 Surface Reflectance (LANDSAT/LT05/C02/T1_L2) with cloud, shadow, and snow QA masking\"]\n    N4[\"Load 2006 epoch CORINE 100m Land Cover inventory (COPERNICUS/CORINE/V20/100m) for bare rock and scree classes\"]\n    N5[\"Project elevation model to metric UTM Zone 32N grid and compute slope inclination across Canton of Vaud\"]\n    N6[\"Partition Canton of Vaud into its four major tectonic-structural domains: Helvetic, Ultrahelvetic, Molasse Plateau, and Jura Mountains\"]\n    N7[\"Isolate snow-free bare-rock cliff source zones and Helvetic steep scree aprons using 2004-2005 scaled NDVI, NDSI, and CORINE classes\"]\n    N8[\"Analyze empirical Slope Angle Distributions per structural unit to extract characteristic rock-cliff slope angle thresholds and Helvetic steep scree resting angle\"]\n    N9[\"Emit structural-unit rock-cliff slope angle thresholds and Helvetic scree resting angle for Canton of Vaud (2004-2005)\"]\n\n    N1 --> N6\n    N2 --> N5\n    N5 --> N6\n    N3 --> N7\n    N4 --> N7\n    N6 --> N7\n    N7 --> N8\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL/2015/level1",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "LANDSAT/LT05/C02/T1_L2",
+    "COPERNICUS/CORINE/V20/100m"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>helvetic_rock_cliff_slope_threshold</VARIABLE_NAME>\n  <VALUE>42.6</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>ultrahelvetic_rock_cliff_slope_threshold</VARIABLE_NAME>\n  <VALUE>38.4</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>molasse_plateau_rock_cliff_slope_threshold</VARIABLE_NAME>\n  <VALUE>20.3</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>jura_mountains_rock_cliff_slope_threshold</VARIABLE_NAME>\n  <VALUE>30.6</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helvetic_steep_scree_resting_angle_sad_mode</VARIABLE_NAME>\n  <VALUE>35.0</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helvetic_steep_scree_resting_angle_eo_mapped</VARIABLE_NAME>\n  <VALUE>32.5</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helvetic_cliff_gaussian_mean_slope</VARIABLE_NAME>\n  <VALUE>46.3</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>helvetic_bare_rock_mean_slope_2004_2005</VARIABLE_NAME>\n  <VALUE>36.6</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n\nDEM Scale & Non-GEE 2004-2005 Airborne LiDAR Calibration Note: Public GEE archives provide 30 m spaceborne elevation (COPERNICUS/DEM/GLO30_2024_1) paired with 2004-2005 summer Landsat 5 surface reflectance and 2006 CORINE land cover, yielding a Slope Angle Distribution (SAD) Gaussian Mixture steep-scree resting angle of 35.0 deg in the Helvetic region (32.5 deg spatial mean across mapped scree aprons) and 30 m rock-cliff thresholds ordered Helvetic (42.6 deg) > Ultrahelvetic (38.4 deg) > Jura Mountains (30.6 deg) > Molasse Plateau (20.3 deg). Because 1-2 m 2004-2005 cantonal airborne LiDAR DTMs (Canton of Vaud MNT-MO / swissALTI3D) are not hosted in public GEE, 30 m pixel averaging moderately lowers cliff thresholds on tall Helvetic/Ultrahelvetic walls (versus ~45-50 deg on 1 m LiDAR) and strongly smooths sub-30 m vertical sandstone/limestone cliffs in the Molasse Plateau and Jura Mountains (versus ~40-48 deg on 1 m LiDAR), while preserving the ~35 deg angle of repose of extensive Helvetic scree slopes.",
+  "results": [
+    {
+      "variable_name": "helvetic_rock_cliff_slope_threshold",
+      "value": 42.6,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "ultrahelvetic_rock_cliff_slope_threshold",
+      "value": 38.4,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "molasse_plateau_rock_cliff_slope_threshold",
+      "value": 20.3,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "jura_mountains_rock_cliff_slope_threshold",
+      "value": 30.6,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "helvetic_steep_scree_resting_angle_sad_mode",
+      "value": 35.0,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "helvetic_steep_scree_resting_angle_eo_mapped",
+      "value": 32.5,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "helvetic_cliff_gaussian_mean_slope",
+      "value": 46.3,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "helvetic_bare_rock_mean_slope_2004_2005",
+      "value": 36.6,
+      "units": "degrees"
+    }
+  ],
+  "latency_s": 120.02,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 32.68,
+      "operation": "gee_exec_run_rate_limited_multi_rpc"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 48.3,
+      "operation": "gee_exec_run_rate_limited_with_map"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 39.04,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL/2015/level1 (Canton of Vaud), COPERNICUS/DEM/GLO30_2024_1 (30 m DEM projected to UTM 32N EPSG:32632), LANDSAT/LT05/C02/T1_L2 (2004-2005 summer cloud/snow-masked NDVI/NDSI), and COPERNICUS/CORINE/V20/100m (2006 bare rock 332 and scree 333, excluding lakes and glaciers). Partitioned Vaud into Helvetic, Ultrahelvetic, Molasse Plateau, and Jura Mountains and applied deterministic 4-Gaussian Slope Angle Distribution (SAD) EM decomposition. Consolidated all 6 histograms and collection checks into a single Earth Engine Dictionary RPC and omitted extra map-tile RPCs to resolve project Restricted Mode concurrency rate limits. Included concise DEM resolution calibration noting 30 m GEE DEM smoothing versus non-GEE 1 m 2004-2005 Vaud airborne LiDAR DTMs.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO/GAUL/2015/level1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/DEM/GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LT05/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS/CORINE/V20/100m"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0150.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0150.py"
+    }
+  ]
+}

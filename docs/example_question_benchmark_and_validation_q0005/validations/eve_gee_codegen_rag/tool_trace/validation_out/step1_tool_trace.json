@@ -1,0 +1,152 @@
+{
+  "component": "tool_trace",
+  "status": "fail",
+  "findings": [
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "pass",
+      "severity": "info",
+      "message": "Recorded 2 tool call(s): write_file.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-02",
+      "check_name": "tool_parameter_sanity",
+      "status": "pass",
+      "severity": "info",
+      "message": "All inspected tool coordinates, bounding boxes, and dates are valid.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-04",
+      "check_name": "silent_failure_masking",
+      "status": "pass",
+      "severity": "info",
+      "message": "No undisclosed silent tool-failure masking detected.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-03",
+      "check_name": "tool_output_faithfulness",
+      "status": "warn",
+      "severity": "warning",
+      "message": "None of the answer's numeric claims matched raw tool output numbers (check for unit conversion, synthesis error, or ungrounded memory).",
+      "details": {
+        "unmatched_claims": [
+          "16.5333",
+          "45.2167",
+          "5000",
+          "5 km",
+          "2018-03",
+          "2018-03",
+          "20",
+          "0.3",
+          "10000",
+          "10,",
+          "30,",
+          "0.7",
+          "10000",
+          "10,",
+          "4"
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Agent invoked only `write_file` (on fallback model `mistral-small-latest`) without any RAG/literature retrieval or GEE catalog verification, despite the question requesting Sentinel-1 C-band DInSAR displacement (which cannot be derived from amplitude-only `COPERNICUS/S1_GRD` in GEE) and destroyed/heavily damaged households.",
+      "details": {
+        "invoked_tools": [
+          "write_file"
+        ],
+        "missing_capabilities": [
+          "RAG/literature retrieval for C-band DInSAR displacement and civil-protection household damage",
+          "GEE catalog/API verification before writing script"
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-02",
+      "check_name": "tool_parameter_sanity",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Written GEE script uses an overly broad 5 km radius buffer (~78.5 km2) around Hrvatska Kostajnica and passes hallucinated GEE API parameters/methods (`Reducer.combine(..., outputSuffix='_min')`, `.coherence()` on `COPERNICUS/S1_GRD`, band `'HH'` after filtering `'VV'`, and unverified asset `'WSF/WSF_2015/v1'`).",
+      "details": {
+        "aoi_buffer_m": 5000,
+        "hallucinated_apis": [
+          "Reducer.combine(outputSuffix='_min')",
+          "ee.ImageCollection('COPERNICUS/S1_GRD').coherence()",
+          "WSF/WSF_2015/v1"
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-03",
+      "check_name": "tool_output_faithfulness",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Tool trace produced zero analytical EO outputs (`write_file` only wrote a Python file that crashed on `TypeError: Reducer.combine() got an unexpected keyword argument 'outputSuffix'`), leaving all four target quantities unanswered; numbers present in `answer.txt` are hardcoded script constants rather than grounded EO measurements.",
+      "details": {
+        "exec_ok": false,
+        "returned_metrics": 0
+      }
+    },
+    {
+      "check_id": "TLC-04",
+      "check_name": "silent_failure_masking",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Final output explicitly surfaces `GEE Container Execution Error (exec_ok=false)` with the `TypeError` rather than fabricating prose numbers, although the script's `_get_value()` helper contains a bare `except Exception: return None` pattern that would silently mask server-side GEE errors.",
+      "details": {
+        "answer_discloses_exec_error": true,
+        "script_swallows_getinfo_errors": true
+      }
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+    "total_calls": 2,
+    "tool_names": [
+      "write_file",
+      "write_file"
+    ],
+    "param_issues": [],
+    "failed_calls": [],
+    "empty_calls": [
+      {
+        "index": 1,
+        "tool": "write_file"
+      },
+      {
+        "index": 2,
+        "tool": "write_file"
+      }
+    ],
+    "all_failed_or_empty": true,
+    "discloses_failure": true,
+    "answer_claim_count": 16,
+    "matched_claim_count": 0,
+    "unmatched_claims": [
+      "16.5333",
+      "45.2167",
+      "5000",
+      "5 km",
+      "2018-03",
+      "2018-03",
+      "20",
+      "0.3",
+      "10000",
+      "10,",
+      "30,",
+      "0.7",
+      "10000",
+      "10,",
+      "4"
+    ],
+    "summary": "Critical tool-trace failure: the agent only called `write_file` (no RAG retrieval or GEE catalog lookup) to emit a defective GEE script with hallucinated API calls (`Reducer.combine(outputSuffix=...)`, `S1_GRD.coherence()`) that crashed at runtime (`exec_ok=false`), yielding zero quantitative answers while openly reporting the container execution error."
+  }
+}

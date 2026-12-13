@@ -144,8 +144,12 @@ def run_docker_command(cmd: Sequence[str], *, dry_run: bool = False) -> None:
         )
 
     print(f"[docker] {rendered}", file=sys.stderr)
+    proc_env: dict[str, str] | None = None
+    if len(cmd) >= 2 and cmd[0] == "docker" and cmd[1] == "build":
+        proc_env = dict(os.environ)
+        proc_env.setdefault("DOCKER_BUILDKIT", "1")
     try:
-        subprocess.run(list(cmd), check=True)
+        subprocess.run(list(cmd), check=True, env=proc_env)
     except subprocess.CalledProcessError as exc:
         raise ContainerError(
             f"Docker command failed with exit code {exc.returncode}: {rendered}"

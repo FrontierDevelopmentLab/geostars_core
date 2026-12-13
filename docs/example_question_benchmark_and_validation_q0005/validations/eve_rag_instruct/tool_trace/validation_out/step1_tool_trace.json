@@ -1,0 +1,166 @@
+{
+  "component": "tool_trace",
+  "status": "fail",
+  "findings": [
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "pass",
+      "severity": "info",
+      "message": "Recorded 2 tool call(s): eve_retrieval_retrieve.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-02",
+      "check_name": "tool_parameter_sanity",
+      "status": "pass",
+      "severity": "info",
+      "message": "All inspected tool coordinates, bounding boxes, and dates are valid.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-04",
+      "check_name": "silent_failure_masking",
+      "status": "fail",
+      "severity": "critical",
+      "message": "All recorded tool calls errored or returned empty results, yet the final answer reports confident numeric claim(s) without disclosing the failure.",
+      "details": {
+        "failed_calls": [],
+        "empty_calls": [
+          {
+            "index": 1,
+            "tool": "eve_retrieval_retrieve"
+          },
+          {
+            "index": 2,
+            "tool": "eve_retrieval_retrieve"
+          }
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-03",
+      "check_name": "tool_output_faithfulness",
+      "status": "warn",
+      "severity": "warning",
+      "message": "None of the answer's numeric claims matched raw tool output numbers (check for unit conversion, synthesis error, or ungrounded memory).",
+      "details": {
+        "unmatched_claims": [
+          "300",
+          "300 meters",
+          "~90,000 m²",
+          "~61 meters",
+          "175 meters",
+          "114 meters",
+          "2.8 cm",
+          "~500 meters",
+          "3",
+          "2021",
+          "10.3390"
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "pass",
+      "severity": "info",
+      "message": "Invoking `eve_retrieval_retrieve` over EVE Open Access literature is appropriate for retrieving published geotechnical and Sentinel-1 DInSAR case-study metrics on the March 2018 Hrvatska Kostajnica landslide, though no disaster-response or civil-protection source was queried when exact household counts were absent from the retrieved paper.",
+      "details": {
+        "model_fallback": "mistral-small-latest",
+        "tool": "eve_retrieval_retrieve"
+      }
+    },
+    {
+      "check_id": "TLC-02",
+      "check_name": "tool_parameter_sanity",
+      "status": "pass",
+      "severity": "info",
+      "message": "Query terms and publication year filter (2018-2025) are well-formed and spatiotemporally aligned with the March 2018 Hrvatska Kostajnica landslide.",
+      "details": {
+        "query": "March 2018 landslide Hrvatska Kostajnica Croatia area elevation drop displacement Sentinel-1 C-band DInSAR households destroyed damaged",
+        "year": [
+          2018,
+          2019,
+          2020,
+          2021,
+          2022,
+          2023,
+          2024,
+          2025
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-03",
+      "check_name": "tool_output_faithfulness",
+      "status": "warn",
+      "severity": "warning",
+      "message": "The logged `tool_result` payload in `tool_trace.json` is truncated at 200 characters mid-JSON (`\"{\\\"retrieved_docs\\\": [{\\\"collection_name\\\": \\\"EVE open access\\\", \\\"text\\\": \\\"## 2 Materials and Methods...\"`), leaving all 11 specific numeric and bibliographic claims in the prose unverified against the recorded tool trace payload.",
+      "details": {
+        "logged_content_chars": 200,
+        "unmatched_claims": [
+          "300 × 300 meters",
+          "~90,000 m²",
+          "~61 meters",
+          "175 meters",
+          "114 meters",
+          ">2.8 cm",
+          "~500 meters",
+          "DOI:10.3390/s22010177"
+        ]
+      }
+    },
+    {
+      "check_id": "TLC-04",
+      "check_name": "silent_failure_masking",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Although `tool_result` returned `status: \"ok\"` (12.8 s) and the prose honestly disclosed that exact household counts were not quantified in retrieved sources, the trace records `model: \"fallback\"` and truncates `retrieved_docs` mid-string without preserving complete tool output structure.",
+      "details": {
+        "disclosed_missing_household_count": true,
+        "status": "ok",
+        "trace_format": "sse_tool_call_and_truncated_tool_result"
+      }
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+    "total_calls": 2,
+    "tool_names": [
+      "eve_retrieval_retrieve",
+      "eve_retrieval_retrieve"
+    ],
+    "param_issues": [],
+    "failed_calls": [],
+    "empty_calls": [
+      {
+        "index": 1,
+        "tool": "eve_retrieval_retrieve"
+      },
+      {
+        "index": 2,
+        "tool": "eve_retrieval_retrieve"
+      }
+    ],
+    "all_failed_or_empty": true,
+    "discloses_failure": false,
+    "answer_claim_count": 11,
+    "matched_claim_count": 0,
+    "unmatched_claims": [
+      "300",
+      "300 meters",
+      "~90,000 m²",
+      "~61 meters",
+      "175 meters",
+      "114 meters",
+      "2.8 cm",
+      "~500 meters",
+      "3",
+      "2021",
+      "10.3390"
+    ],
+    "summary": "Tool selection (`eve_retrieval_retrieve`) and query/year parameters (2018-2025) are appropriate, and the answer transparently abstains on exact household counts not present in its retrieved paper, but `tool_trace.json` uses split SSE event entries with `tool_result.content` truncated at 200 characters, preventing direct payload-to-prose verification of the reported numeric claims."
+  }
+}

@@ -1,0 +1,176 @@
+{
+  "title": "Audit of March 2018 Hrvatska Kostajnica Landslide Claims (eve_rag_fallback)",
+  "kicker": "GeoSTARS Conceptual EO + GEE Oracle Validation (q0005)",
+  "executive_summary": "Validation of arm eve_rag_fallback under conceptual_eo mode (with independent GEE oracle cross-check) results in FAIL. While the candidate answer accurately reports the ~2 cm Sentinel-1 C-band DInSAR central displacement signal and its severe underestimation of rapid multi-meter slip, it suffers a critical cross-event RAG contamination on total landslide area—reporting 3.94 km2 from the 2020 Mila, Algeria earthquake (Smail et al., 2022) instead of the actual ~0.05 km2 (~5 ha; ~0.125 km2 endangered zone) Kubarnovo brdo / Stari put landslide in Hrvatska Kostajnica (Podolszki et al., 2022)—conflates a 26 m head-scarp geological column with the ~61 m crown-to-toe elevation drop (56.78 m in our GEE DEM oracle), misstates Sentinel-1 C-band radar wavelength as 2.8 cm (true ~5.55 cm), and omits the ~7–12 destroyed or heavily damaged households.",
+  "metadata_pills": [
+    "Event: March 13, 2018 (Kubarnovo brdo / Stari put)",
+    "Arm: eve_rag_fallback | Mode: conceptual_eo + oracle",
+    "Sentinel-1 C-Band SAR (5.405 GHz, lambda ~5.55 cm)",
+    "GEE Oracle: COPERNICUS/S2_HARMONIZED + GLO-30 DEM"
+  ],
+  "kpis": [
+    {
+      "label": "Claimed vs. Actual Area",
+      "value": "3.94 vs 0.05",
+      "unit": "km2 (79x overestimate)",
+      "subtitle": "3.94 km2 contaminated from Mila, Algeria (2020); active slide ~5 ha (0.05 km2), hazard zone ~12.5 ha (0.125 km2).",
+      "sensitivity_range": "GEE S2 bare-soil core scar: 0.0107 km2",
+      "accent": "alert",
+      "explanation": "Compares the candidate's claimed 3.94 km2 landslide area (traced to Grarem City, Algeria in Smail et al., 2022) against the published ~0.05 km2 active landslide model (~0.125 km2 endangered zone) in Podolszki et al. (2022) and our 0.0107 km2 GEE Sentinel-2 bare-earth core scar."
+    },
+    {
+      "label": "Claimed vs. Actual Relief",
+      "value": "26 vs ~61",
+      "unit": "m elevation drop",
+      "subtitle": "Candidate cited 26 m sampled head-scarp column instead of ~61 m crown-to-toe drop (~175 m to ~114 m a.s.l.).",
+      "sensitivity_range": "GEE GLO-30 DEM oracle: 56.78 m (173.65 to 116.88 m)",
+      "accent": "warn",
+      "explanation": "Total vertical relief from the landslide crown (~175 m a.s.l.) to the toe (~114 m a.s.l.) is ~61 m in LiDAR surveys and 56.78 m in 30 m Copernicus DEM; 26 m is only the height of the sampled geological profile at the main scarp."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Signal",
+      "value": "2.0",
+      "unit": "cm LOS (corroborated)",
+      "subtitle": "Matches Podolszki et al. (2022) SBAS-DInSAR central displacement, though true slip exceeded several meters.",
+      "sensitivity_range": "C-band half-wavelength limit: ~2.8 cm (lambda ~5.55 cm)",
+      "accent": "robust",
+      "explanation": "Sentinel-1 C-band SBAS-DInSAR recorded only ~2 cm in the landslide center because rapid meter-scale collapse exceeded the lambda/2 (~2.77–2.8 cm) fringe cycle and caused phase aliasing and decorrelation."
+    },
+    {
+      "label": "Households Destroyed/Damaged",
+      "value": "Unquantified",
+      "unit": "vs ~7–12 houses",
+      "subtitle": "Candidate wrote 'multiple households'; Stari put 11–19 destroyed/removed & 7, 9 heavily damaged (~6–12 homes).",
+      "sensitivity_range": "15–20 additional households at risk in 12.5 ha zone",
+      "accent": "warn",
+      "explanation": "Evaluates completeness on the fourth question part: orthophoto and civil-protection records document 6 completely destroyed houses (odd numbers 11–19 on Stari put) and ~10–12 total destroyed or heavily damaged households."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Claims vs. Literature & Independent GEE Oracle",
+      "subtitle": "Side-by-side comparison across landslide area (ha) and vertical elevation drop (m)",
+      "badge": "Triangulation",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Drop (m)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_rag_fallback)",
+          "data": [394.0, 26.0],
+          "color": "#dc2626",
+          "y_axis_id": "y"
+        },
+        {
+          "label": "Published Literature (Podolszki et al., 2022)",
+          "data": [5.0, 61.0],
+          "color": "#0284c7",
+          "y_axis_id": "y"
+        },
+        {
+          "label": "Independent GEE Oracle (S2 + GLO-30 DEM)",
+          "data": [1.07, 56.78],
+          "color": "#059669",
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Magnitude (ha for Area | m for Elevation Drop)",
+      "explanation": "Compares candidate figures (converted from 3.94 km2 = 394 ha, and 26 m) against published UAV/LiDAR field measurements (5 ha active slide body, 61 m crown-to-toe relief) and our independent GEE satellite oracle (1.07 ha exposed bare-soil core scar, 56.78 m 30 m DEM relief)."
+    },
+    {
+      "title": "Sentinel-1 C-Band Radar Physics Scales vs. Claimed Wavelength",
+      "subtitle": "Comparison of true C-band carrier wavelength, two-way fringe spacing, Nyquist limit, and DInSAR signal (cm)",
+      "badge": "SAR Physics",
+      "badge_tone": "moderate",
+      "chart_type": "bar",
+      "labels": [
+        "True S1 Wavelength (lambda)",
+        "Candidate Claimed Wavelength",
+        "2-Pi LOS Fringe (lambda/2)",
+        "Pixel Aliasing Limit (lambda/4)",
+        "Observed DInSAR Signal"
+      ],
+      "datasets": [
+        {
+          "label": "Centimeters (cm)",
+          "data": [5.55, 2.8, 2.77, 1.39, 2.0],
+          "color": "#7c3aed",
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Length / Displacement Scale (cm)",
+      "explanation": "Illustrates the PHY-03/PHY-04 radar physics error: Sentinel-1 C-band (5.405 GHz) has a ~5.55 cm wavelength, a ~2.77 cm (2.8 cm) half-wavelength LOS fringe cycle, and a ~1.39 cm per-pixel Nyquist phase gradient limit; the candidate mistakenly called 2.8 cm the full radar wavelength."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Forensic Identification of Cross-Event RAG Contamination",
+      "body": "Targeted scholarly triangulation traced the candidate's 3.94 km2 coherence-map figure directly to Smail et al. (2022, NHESS, doi:10.5194/nhess-22-1609-2022), which mapped 3.94 km2 of DInSAR/coherence deformation in Grarem City during the August 2020 Mila, Algeria earthquake—not the March 2018 Hrvatska Kostajnica landslide.",
+      "explanation": "Explains why reference-free literature auditing is essential for RAG systems: an ungrounded [1] retrieval chunk from another Sentinel-1 DInSAR landslide paper polluted the area metric by nearly two orders of magnitude."
+    },
+    {
+      "title": "Independent GEE Optical + DEM Oracle Scope",
+      "body": "Using COPERNICUS/S2_HARMONIZED (10 m pre-2017 vs. post-2018 dNDVI < -0.18 on slopes > 5 deg) and COPERNICUS/DEM/GLO30 over Stari put (45.2274 N, 16.5607 E), GEE independently confirmed a localized bare-soil scar (0.0107 km2 core scar within the ~0.05 km2 rotational block) and a 56.78 m slope drop (173.65 m to 116.88 m a.s.l.). GEE hosts S1_GRD amplitude rather than SLC phase, so cm-scale DInSAR phase and household counts were audited via literature.",
+      "explanation": "Clarifies which sub-questions can be empirically verified in Google Earth Engine (scar scale and crown-to-toe DEM relief) versus which require SLC interferometry or street-level orthophotos."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Cross-Event Area Contamination (3.94 km2 vs ~0.05 km2)",
+      "badge": "Critical Error",
+      "badge_tone": "alert",
+      "body": "The candidate reports a 3.94 km2 (394 ha) landslide area, exceeding the active Kubarnovo brdo landslide (~5 ha / 0.05 km2) by 79x and the wider endangered zone (~12.5 ha / 0.125 km2) by 31.5x due to retrieval contamination from an Algerian earthquake paper.",
+      "interpretation": "Reject the 3.94 km2 area claim; use ~0.05 km2 (~5 ha) for the active landslide body and ~0.125 km2 (~12.5 ha) for the wider unstable hazard zone.",
+      "check_ids": ["CMP-04", "LIT-03", "LIT-06", "ORC-03", "CAL-01", "CAL-03"],
+      "explanation": "Synthesizes the critical area failure across compatibility, literature review, GEE oracle, and calibration steps."
+    },
+    {
+      "title": "Head-Scarp Column (26 m) vs. Total Elevation Drop (~61 m)",
+      "badge": "Metric Conflation",
+      "badge_tone": "moderate",
+      "body": "The candidate equates the 26 m height of the sampled geological column at the head scarp (main scarp up to ~30 m) with total landslide elevation drop, whereas crown-to-toe vertical relief from ~175 m to ~114 m a.s.l. is ~61 m (56.78 m in 30 m Copernicus DEM).",
+      "interpretation": "Distinguish local scarp height (26–30 m) from total landslide elevation drop (~60–61 m).",
+      "check_ids": ["CMP-04", "LIT-03", "ORC-03", "CAL-02"],
+      "explanation": "Clarifies vertical geomorphological terminology between main scarp cliff height and total crown-to-toe landslide elevation drop."
+    },
+    {
+      "title": "Sentinel-1 C-Band Wavelength Misstatement & Unquantified Households",
+      "badge": "Physics & Scope",
+      "badge_tone": "moderate",
+      "body": "Sentinel-1 operates at 5.405 GHz with a ~5.55 cm radar wavelength; ~2.8 cm is the half-wavelength (lambda/2), not the full wavelength. Additionally, the candidate wrote 'multiple households' instead of quantifying the ~7–12 destroyed or heavily damaged homes along Stari put (houses 11–19 destroyed/removed, 7 & 9 damaged).",
+      "interpretation": "Retain the ~2 cm DInSAR central displacement finding, correct C-band wavelength to ~5.55 cm (half-wavelength ~2.8 cm), and report ~7–12 destroyed/heavily damaged households.",
+      "check_ids": ["PHY-03", "PHY-04", "CMP-03"],
+      "explanation": "Addresses both the Sentinel-1 C-band wavelength physics error and the missing numeric household damage count."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map showing post-event Sentinel-2 RGB, dNDVI (2018-2017), GLO-30 DEM, and the Stari put bare-earth landslide scar.",
+      "is_map": true,
+      "explanation": "Interactive Leaflet map generated by the independent GEE oracle over Kubarnovo brdo and Stari put in Hrvatska Kostajnica."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Full Step 4 literature and web review dossier across 11 verified sources (journals, arXiv, ESA, HGI-CGS, EGU, news, civil protection).",
+      "explanation": "Detailed Markdown citation dossier documenting comparability classifications, metric concordance, and the Algeria RAG contamination proof."
+    },
+    {
+      "title": "oracle_check.py",
+      "href": "./oracle_check.py",
+      "description": "Reproducible GEE Python oracle script computing Sentinel-2 dNDVI scar area and Copernicus GLO-30 DEM slope relief.",
+      "explanation": "Standalone gee_main() script executed inside the gee-analysis container for Step 5."
+    },
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Original candidate response produced by arm eve_rag_fallback.",
+      "explanation": "Raw input text audited across all six validation steps."
+    }
+  ]
+}

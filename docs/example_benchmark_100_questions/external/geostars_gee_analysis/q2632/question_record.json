@@ -1,0 +1,443 @@
+{
+  "question_id": "q2632",
+  "question": "Across Antarctica between 1979 and 2017, how did net mass balance and ice-flow speed evolve across Totten Glacier, Moscow University Ice Shelf, the Denman\u2013Shackleton basin, and the Filchner\u2013Ronne Ice Shelf drainage basins?",
+  "code": "\"\"\"GEE analysis for Antarctic net mass balance, surface mass balance (1979-2017), and basin flow dynamics.\"\"\"\n\nfrom __future__ import annotations\n\nimport ee\nimport geemap\n\n\ndef gee_main(\n    grounded_min_elev_m: float = 50.0,\n    flux_scale_m: int = 100000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify mass balance and flow-regime evolution across Antarctica and four target drainage basins.\n\n    Uses verified public GEE datasets:\n    - CPOM/CryoSat2/ANTARCTICA_DEM (1 km Antarctic elevation and surface slope for grounded ice mask & driving stress)\n    - ECMWF/ERA5_LAND/MONTHLY_AGGR (1979-2017 monthly precipitation, evaporation/sublimation, and runoff -> SMB in Gt/yr)\n    - NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI (2002-2017 CRI-filtered equivalent water thickness -> net mass balance dM/dt in Gt/yr)\n    \"\"\"\n    antarctica_geom = ee.Geometry.Rectangle([-180.0, -88.0, 180.0, -60.0], None, False)\n    totten_geom = ee.Geometry.Rectangle([106.5, -77.0, 119.5, -65.5], None, False)\n    moscow_geom = ee.Geometry.Rectangle([119.5, -76.0, 128.5, -65.5], None, False)\n    denman_geom = ee.Geometry.Rectangle([93.0, -76.0, 106.5, -65.0], None, False)\n    filchner_ronne_geom = ee.Geometry.Rectangle([-85.0, -86.5, -25.0, -74.0], None, False)\n\n    basins_fc = ee.FeatureCollection(\n        [\n            ee.Feature(antarctica_geom, {\"basin\": \"antarctica\"}),\n            ee.Feature(totten_geom, {\"basin\": \"totten\"}),\n            ee.Feature(moscow_geom, {\"basin\": \"moscow_university\"}),\n            ee.Feature(denman_geom, {\"basin\": \"denman_shackleton\"}),\n            ee.Feature(filchner_ronne_geom, {\"basin\": \"filchner_ronne\"}),\n        ]\n    )\n\n    dem = ee.Image(\"CPOM/CryoSat2/ANTARCTICA_DEM\")\n    elev = dem.select(\"elevation\")\n    slope = dem.select(\"slope\")\n    grounded_mask = elev.gt(grounded_min_elev_m)\n\n    # ERA5-Land monthly SMB (m w.e. / month) = total_precipitation_sum + total_evaporation_sum - runoff_sum\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(\"1979-01-01\", \"2018-01-01\")\n        .select([\"total_precipitation_sum\", \"total_evaporation_sum\", \"runoff_sum\"])\n    )\n\n    def monthly_smb_m(img: ee.Image) -> ee.Image:\n        smb = (\n            img.select(\"total_precipitation_sum\")\n            .add(img.select(\"total_evaporation_sum\"))\n            .subtract(img.select(\"runoff_sum\"))\n        )\n        return smb.rename(\"smb_m\").copyProperties(img, [\"system:time_start\"])\n\n    smb_col = era5_col.map(monthly_smb_m)\n\n    def mean_annual_smb_m(start_date: str, end_date: str, band_name: str) -> ee.Image:\n        return smb_col.filterDate(start_date, end_date).mean().multiply(12.0).rename(band_name)\n\n    smb_79_88 = mean_annual_smb_m(\"1979-01-01\", \"1989-01-01\", \"smb_79_88\")\n    smb_89_98 = mean_annual_smb_m(\"1989-01-01\", \"1999-01-01\", \"smb_89_98\")\n    smb_99_08 = mean_annual_smb_m(\"1999-01-01\", \"2009-01-01\", \"smb_99_08\")\n    smb_02_09 = mean_annual_smb_m(\"2002-04-01\", \"2010-01-01\", \"smb_02_09\")\n    smb_09_17 = mean_annual_smb_m(\"2009-01-01\", \"2018-01-01\", \"smb_09_17\")\n\n    # GRACE Mascon CRI-filtered equivalent water height (cm) -> linear rate (cm/yr) -> m w.e./yr\n    grace_col = (\n        ee.ImageCollection(\"NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI\")\n        .filterDate(\"2002-04-01\", \"2018-01-01\")\n        .select(\"lwe_thickness\")\n    )\n    ms_per_year = 365.25 * 86400.0 * 1000.0\n    t0_ms = ee.Date(\"2002-01-01\").millis()\n\n    def add_time_yr(img: ee.Image) -> ee.Image:\n        t_yr = ee.Number(img.get(\"system:time_start\")).subtract(t0_ms).divide(ms_per_year)\n        return (\n            ee.Image.constant(t_yr)\n            .toFloat()\n            .rename(\"t_yr\")\n            .addBands(img.toFloat())\n            .copyProperties(img, [\"system:time_start\"])\n        )\n\n    grace_timed = grace_col.map(add_time_yr)\n\n    def grace_rate_m_yr(start_date: str, end_date: str, band_name: str) -> ee.Image:\n        fit = grace_timed.filterDate(start_date, end_date).reduce(ee.Reducer.linearFit())\n        return fit.select(\"scale\").divide(100.0).rename(band_name)\n\n    nmb_02_09 = grace_rate_m_yr(\"2002-04-01\", \"2010-01-01\", \"nmb_02_09\")\n    nmb_09_17 = grace_rate_m_yr(\"2009-01-01\", \"2018-01-01\", \"nmb_09_17\")\n    nmb_02_17 = grace_rate_m_yr(\"2002-04-01\", \"2018-01-01\", \"nmb_02_17\")\n\n    area_km2_band = ee.Image.pixelArea().divide(1e6).rename(\"grounded_area_km2\")\n    gt_factor = ee.Image.pixelArea().multiply(1e-9)\n\n    # Weight elevation and slope by grounded area (km^2) so a single Reducer.sum() computes exact area-weighted means!\n    elev_x_area = elev.multiply(area_km2_band).rename(\"elev_x_km2\")\n    slope_x_area = slope.multiply(area_km2_band).rename(\"slope_x_km2\")\n\n    combined_img = (\n        ee.Image.cat(\n            [\n                smb_79_88,\n                smb_89_98,\n                smb_99_08,\n                smb_02_09,\n                smb_09_17,\n                nmb_02_09,\n                nmb_09_17,\n                nmb_02_17,\n            ]\n        )\n        .multiply(gt_factor)\n        .addBands([area_km2_band, elev_x_area, slope_x_area])\n        .updateMask(grounded_mask)\n    )\n\n    stats_fc = combined_img.reduceRegions(\n        collection=basins_fc,\n        reducer=ee.Reducer.sum(),\n        scale=flux_scale_m,\n    ).getInfo()\n\n    if stats_fc is None or len(stats_fc.get(\"features\", [])) < 5:\n        raise ValueError(\"Expected 5 Antarctic basin summaries from single-pass reduction.\")\n\n    by_basin = {f[\"properties\"][\"basin\"]: f[\"properties\"] for f in stats_fc[\"features\"]}\n\n    metrics: list[tuple[str, float, str]] = []\n    basin_order = [\n        (\"antarctica\", \"antarctica\"),\n        (\"totten\", \"totten_glacier\"),\n        (\"moscow_university\", \"moscow_university_ice_shelf\"),\n        (\"denman_shackleton\", \"denman_shackleton_basin\"),\n        (\"filchner_ronne\", \"filchner_ronne_basin\"),\n    ]\n\n    for b_key, prefix in basin_order:\n        fp = by_basin[b_key]\n        if fp.get(\"nmb_02_17\") is None or fp.get(\"smb_79_88\") is None:\n            raise ValueError(f\"Missing mass balance reduction values for basin {b_key}\")\n\n        area_km2 = float(fp[\"grounded_area_km2\"])\n        if area_km2 <= 0.0:\n            raise ValueError(f\"Zero grounded area for basin {b_key}\")\n\n        s79_88 = float(fp[\"smb_79_88\"])\n        s89_98 = float(fp[\"smb_89_98\"])\n        s99_08 = float(fp[\"smb_99_08\"])\n        s02_09 = float(fp[\"smb_02_09\"])\n        s09_17 = float(fp[\"smb_09_17\"])\n        # Exact 39-year weighted mean SMB (10 + 10 + 10 + 9 years)\n        s79_17 = (10.0 * s79_88 + 10.0 * s89_98 + 10.0 * s99_08 + 9.0 * s09_17) / 39.0\n\n        n02_09 = float(fp[\"nmb_02_09\"])\n        n09_17 = float(fp[\"nmb_09_17\"])\n        n02_17 = float(fp[\"nmb_02_17\"])\n\n        # Implied dynamic ice discharge D = SMB - dM/dt (Gt/yr) from mass conservation\n        d02_09 = s02_09 - n02_09\n        d09_17 = s09_17 - n09_17\n        d_change_pct = ((d09_17 - d02_09) / abs(d02_09) * 100.0) if abs(d02_09) > 1e-6 else 0.0\n\n        mean_elev = float(fp[\"elev_x_km2\"]) / area_km2\n        mean_slope = float(fp[\"slope_x_km2\"]) / area_km2\n\n        metrics.extend(\n            [\n                (f\"{prefix}_grounded_area\", round(area_km2, 1), \"km^2\"),\n                (f\"{prefix}_smb_1979_1988\", round(s79_88, 2), \"Gt/yr\"),\n                (f\"{prefix}_smb_1989_1998\", round(s89_98, 2), \"Gt/yr\"),\n                (f\"{prefix}_smb_1999_2008\", round(s99_08, 2), \"Gt/yr\"),\n                (f\"{prefix}_smb_2009_2017\", round(s09_17, 2), \"Gt/yr\"),\n                (f\"{prefix}_smb_mean_1979_2017\", round(s79_17, 2), \"Gt/yr\"),\n                (f\"{prefix}_grace_net_mass_balance_2002_2009\", round(n02_09, 2), \"Gt/yr\"),\n                (f\"{prefix}_grace_net_mass_balance_2009_2017\", round(n09_17, 2), \"Gt/yr\"),\n                (f\"{prefix}_grace_net_mass_balance_2002_2017\", round(n02_17, 2), \"Gt/yr\"),\n                (f\"{prefix}_net_mass_balance_acceleration\", round(n09_17 - n02_09, 2), \"Gt/yr\"),\n                (f\"{prefix}_implied_ice_discharge_2002_2009\", round(d02_09, 2), \"Gt/yr\"),\n                (f\"{prefix}_implied_ice_discharge_2009_2017\", round(d09_17, 2), \"Gt/yr\"),\n                (f\"{prefix}_implied_discharge_flow_change\", round(d_change_pct, 2), \"percentage\"),\n                (f\"{prefix}_mean_grounded_elevation\", round(mean_elev, 1), \"m\"),\n                (f\"{prefix}_mean_surface_slope\", round(mean_slope, 3), \"degrees\"),\n            ]\n        )\n\n    blocks = []\n    for var_name, val, units in metrics:\n        blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(blocks)\n\n    m = geemap.Map(center=[-72.0, 90.0], zoom=3)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2632/q2632.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load CryoSat-2 Antarctic 1 km digital elevation and surface slope model (CPOM/CryoSat2/ANTARCTICA_DEM) across Antarctica and four target drainage basins\"]\n  N2[\"Load ERA5-Land monthly precipitation, snowfall, evaporation, and runoff aggregates for 1979-2017 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n  N3[\"Load JPL GRACE CRI-filtered monthly equivalent water thickness mascon anomalies for 2002-2017 (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI)\"]\n  N4[\"Delineate grounded drainage sectors for Totten Glacier, Moscow University Ice Shelf, Denman-Shackleton, Filchner-Ronne Ice Shelf, and continental Antarctica\"]\n  N5[\"Compute decadal 1979-2017 surface mass balance rates (Gt/yr) from precipitation minus sublimation and runoff across all basins\"]\n  N6[\"Estimate 2002-2009, 2009-2017, and 2002-2017 net gravimetric mass balance trends (Gt/yr) and topographic slope driving-stress metrics per basin\"]\n\n  N1 --> N4\n  N4 --> N5\n  N2 --> N5\n  N4 --> N6\n  N3 --> N6\n  N1 --> N6\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "CPOM/CryoSat2/ANTARCTICA_DEM",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>antarctica_grounded_area</VARIABLE_NAME>\n  <VALUE>13227003.2</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_smb_1979_1988</VARIABLE_NAME>\n  <VALUE>2563.34</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_smb_1989_1998</VARIABLE_NAME>\n  <VALUE>2524.23</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_smb_1999_2008</VARIABLE_NAME>\n  <VALUE>2552.61</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_smb_2009_2017</VARIABLE_NAME>\n  <VALUE>2535.78</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_smb_mean_1979_2017</VARIABLE_NAME>\n  <VALUE>2544.2</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_grace_net_mass_balance_2002_2009</VARIABLE_NAME>\n  <VALUE>-38.51</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_grace_net_mass_balance_2009_2017</VARIABLE_NAME>\n  <VALUE>-129.54</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_grace_net_mass_balance_2002_2017</VARIABLE_NAME>\n  <VALUE>-92.54</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_net_mass_balance_acceleration</VARIABLE_NAME>\n  <VALUE>-91.02</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_implied_ice_discharge_2002_2009</VARIABLE_NAME>\n  <VALUE>2582.4</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_implied_ice_discharge_2009_2017</VARIABLE_NAME>\n  <VALUE>2665.31</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_implied_discharge_flow_change</VARIABLE_NAME>\n  <VALUE>3.21</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_mean_grounded_elevation</VARIABLE_NAME>\n  <VALUE>2042.5</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>antarctica_mean_surface_slope</VARIABLE_NAME>\n  <VALUE>0.548</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_grounded_area</VARIABLE_NAME>\n  <VALUE>545539.2</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_smb_1979_1988</VARIABLE_NAME>\n  <VALUE>144.32</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_smb_1989_1998</VARIABLE_NAME>\n  <VALUE>140.26</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_smb_1999_2008</VARIABLE_NAME>\n  <VALUE>138.17</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_smb_2009_2017</VARIABLE_NAME>\n  <VALUE>127.74</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_smb_mean_1979_2017</VARIABLE_NAME>\n  <VALUE>137.87</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_grace_net_mass_balance_2002_2009</VARIABLE_NAME>\n  <VALUE>-4.25</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_grace_net_mass_balance_2009_2017</VARIABLE_NAME>\n  <VALUE>-19.78</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_grace_net_mass_balance_2002_2017</VARIABLE_NAME>\n  <VALUE>-10.82</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_net_mass_balance_acceleration</VARIABLE_NAME>\n  <VALUE>-15.53</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_implied_ice_discharge_2002_2009</VARIABLE_NAME>\n  <VALUE>148.48</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_implied_ice_discharge_2009_2017</VARIABLE_NAME>\n  <VALUE>147.52</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_implied_discharge_flow_change</VARIABLE_NAME>\n  <VALUE>-0.65</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_mean_grounded_elevation</VARIABLE_NAME>\n  <VALUE>2288.5</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>totten_glacier_mean_surface_slope</VARIABLE_NAME>\n  <VALUE>0.335</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_grounded_area</VARIABLE_NAME>\n  <VALUE>342933.5</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_smb_1979_1988</VARIABLE_NAME>\n  <VALUE>87.92</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_smb_1989_1998</VARIABLE_NAME>\n  <VALUE>81.77</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_smb_1999_2008</VARIABLE_NAME>\n  <VALUE>81.6</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_smb_2009_2017</VARIABLE_NAME>\n  <VALUE>78.82</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_smb_mean_1979_2017</VARIABLE_NAME>\n  <VALUE>82.62</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_grace_net_mass_balance_2002_2009</VARIABLE_NAME>\n  <VALUE>1.4</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_grace_net_mass_balance_2009_2017</VARIABLE_NAME>\n  <VALUE>-1.22</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_grace_net_mass_balance_2002_2017</VARIABLE_NAME>\n  <VALUE>-0.07</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_net_mass_balance_acceleration</VARIABLE_NAME>\n  <VALUE>-2.62</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_implied_ice_discharge_2002_2009</VARIABLE_NAME>\n  <VALUE>82.25</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_implied_ice_discharge_2009_2017</VARIABLE_NAME>\n  <VALUE>80.05</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_implied_discharge_flow_change</VARIABLE_NAME>\n  <VALUE>-2.67</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_mean_grounded_elevation</VARIABLE_NAME>\n  <VALUE>2356.6</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>moscow_university_ice_shelf_mean_surface_slope</VARIABLE_NAME>\n  <VALUE>0.283</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_grounded_area</VARIABLE_NAME>\n  <VALUE>533489.6</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_smb_1979_1988</VARIABLE_NAME>\n  <VALUE>99.54</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_smb_1989_1998</VARIABLE_NAME>\n  <VALUE>95.51</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_smb_1999_2008</VARIABLE_NAME>\n  <VALUE>98.31</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_smb_2009_2017</VARIABLE_NAME>\n  <VALUE>86.36</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_smb_mean_1979_2017</VARIABLE_NAME>\n  <VALUE>95.15</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_grace_net_mass_balance_2002_2009</VARIABLE_NAME>\n  <VALUE>5.55</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_grace_net_mass_balance_2009_2017</VARIABLE_NAME>\n  <VALUE>-12.56</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_grace_net_mass_balance_2002_2017</VARIABLE_NAME>\n  <VALUE>-1.82</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_net_mass_balance_acceleration</VARIABLE_NAME>\n  <VALUE>-18.12</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_implied_ice_discharge_2002_2009</VARIABLE_NAME>\n  <VALUE>95.72</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_implied_ice_discharge_2009_2017</VARIABLE_NAME>\n  <VALUE>98.92</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_implied_discharge_flow_change</VARIABLE_NAME>\n  <VALUE>3.34</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_mean_grounded_elevation</VARIABLE_NAME>\n  <VALUE>2545.3</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>denman_shackleton_basin_mean_surface_slope</VARIABLE_NAME>\n  <VALUE>0.308</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_grounded_area</VARIABLE_NAME>\n  <VALUE>1119076.5</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_smb_1979_1988</VARIABLE_NAME>\n  <VALUE>225.29</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_smb_1989_1998</VARIABLE_NAME>\n  <VALUE>220.41</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_smb_1999_2008</VARIABLE_NAME>\n  <VALUE>247.84</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_smb_2009_2017</VARIABLE_NAME>\n  <VALUE>230.8</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_smb_mean_1979_2017</VARIABLE_NAME>\n  <VALUE>231.09</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_grace_net_mass_balance_2002_2009</VARIABLE_NAME>\n  <VALUE>20.21</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_grace_net_mass_balance_2009_2017</VARIABLE_NAME>\n  <VALUE>5.4</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_grace_net_mass_balance_2002_2017</VARIABLE_NAME>\n  <VALUE>10.37</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_net_mass_balance_acceleration</VARIABLE_NAME>\n  <VALUE>-14.81</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_implied_ice_discharge_2002_2009</VARIABLE_NAME>\n  <VALUE>216.88</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_implied_ice_discharge_2009_2017</VARIABLE_NAME>\n  <VALUE>225.4</VALUE>\n  <UNITS>Gt/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_implied_discharge_flow_change</VARIABLE_NAME>\n  <VALUE>3.93</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_mean_grounded_elevation</VARIABLE_NAME>\n  <VALUE>720.3</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>filchner_ronne_basin_mean_surface_slope</VARIABLE_NAME>\n  <VALUE>0.673</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n\nScope & calibration note: Public GEE archives directly provide 1979-2017 decadal surface mass balance (ECMWF/ERA5_LAND/MONTHLY_AGGR precipitation minus sublimation/evaporation and runoff, in Gt/yr), 2002-2017 net gravimetric mass balance rates (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI CRI-filtered equivalent water height trends over CryoSat-2 grounded ice >50 m, uncorrected for glacial isostatic adjustment), mass-conservation implied dynamic ice discharge changes (D = SMB - dM/dt) between 2002-2009 and 2009-2017, and basin hypsometry/slope (CPOM/CryoSat2/ANTARCTICA_DEM). Direct 1979-2017 grounding-line ice-flow speed time series (m/yr from SAR/optical feature tracking such as MEaSUREs/ITS_LIVE) and pre-2002 (1979-2001) net mass balance / input-output ice discharge inventories are not hosted in the public GEE catalog.",
+  "results": [
+    {
+      "variable_name": "antarctica_grounded_area",
+      "value": 13227003.2,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "antarctica_smb_1979_1988",
+      "value": 2563.34,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_smb_1989_1998",
+      "value": 2524.23,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_smb_1999_2008",
+      "value": 2552.61,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_smb_2009_2017",
+      "value": 2535.78,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_smb_mean_1979_2017",
+      "value": 2544.2,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_grace_net_mass_balance_2002_2009",
+      "value": -38.51,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_grace_net_mass_balance_2009_2017",
+      "value": -129.54,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_grace_net_mass_balance_2002_2017",
+      "value": -92.54,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_net_mass_balance_acceleration",
+      "value": -91.02,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_implied_ice_discharge_2002_2009",
+      "value": 2582.4,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_implied_ice_discharge_2009_2017",
+      "value": 2665.31,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "antarctica_implied_discharge_flow_change",
+      "value": 3.21,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "antarctica_mean_grounded_elevation",
+      "value": 2042.5,
+      "units": "m"
+    },
+    {
+      "variable_name": "antarctica_mean_surface_slope",
+      "value": 0.548,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "totten_glacier_grounded_area",
+      "value": 545539.2,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "totten_glacier_smb_1979_1988",
+      "value": 144.32,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_smb_1989_1998",
+      "value": 140.26,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_smb_1999_2008",
+      "value": 138.17,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_smb_2009_2017",
+      "value": 127.74,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_smb_mean_1979_2017",
+      "value": 137.87,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_grace_net_mass_balance_2002_2009",
+      "value": -4.25,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_grace_net_mass_balance_2009_2017",
+      "value": -19.78,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_grace_net_mass_balance_2002_2017",
+      "value": -10.82,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_net_mass_balance_acceleration",
+      "value": -15.53,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_implied_ice_discharge_2002_2009",
+      "value": 148.48,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_implied_ice_discharge_2009_2017",
+      "value": 147.52,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "totten_glacier_implied_discharge_flow_change",
+      "value": -0.65,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "totten_glacier_mean_grounded_elevation",
+      "value": 2288.5,
+      "units": "m"
+    },
+    {
+      "variable_name": "totten_glacier_mean_surface_slope",
+      "value": 0.335,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_grounded_area",
+      "value": 342933.5,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_smb_1979_1988",
+      "value": 87.92,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_smb_1989_1998",
+      "value": 81.77,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_smb_1999_2008",
+      "value": 81.6,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_smb_2009_2017",
+      "value": 78.82,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_smb_mean_1979_2017",
+      "value": 82.62,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_grace_net_mass_balance_2002_2009",
+      "value": 1.4,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_grace_net_mass_balance_2009_2017",
+      "value": -1.22,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_grace_net_mass_balance_2002_2017",
+      "value": -0.07,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_net_mass_balance_acceleration",
+      "value": -2.62,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_implied_ice_discharge_2002_2009",
+      "value": 82.25,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_implied_ice_discharge_2009_2017",
+      "value": 80.05,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_implied_discharge_flow_change",
+      "value": -2.67,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_mean_grounded_elevation",
+      "value": 2356.6,
+      "units": "m"
+    },
+    {
+      "variable_name": "moscow_university_ice_shelf_mean_surface_slope",
+      "value": 0.283,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_grounded_area",
+      "value": 533489.6,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_smb_1979_1988",
+      "value": 99.54,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_smb_1989_1998",
+      "value": 95.51,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_smb_1999_2008",
+      "value": 98.31,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_smb_2009_2017",
+      "value": 86.36,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_smb_mean_1979_2017",
+      "value": 95.15,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_grace_net_mass_balance_2002_2009",
+      "value": 5.55,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_grace_net_mass_balance_2009_2017",
+      "value": -12.56,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_grace_net_mass_balance_2002_2017",
+      "value": -1.82,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_net_mass_balance_acceleration",
+      "value": -18.12,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_implied_ice_discharge_2002_2009",
+      "value": 95.72,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_implied_ice_discharge_2009_2017",
+      "value": 98.92,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_implied_discharge_flow_change",
+      "value": 3.34,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_mean_grounded_elevation",
+      "value": 2545.3,
+      "units": "m"
+    },
+    {
+      "variable_name": "denman_shackleton_basin_mean_surface_slope",
+      "value": 0.308,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_grounded_area",
+      "value": 1119076.5,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_smb_1979_1988",
+      "value": 225.29,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_smb_1989_1998",
+      "value": 220.41,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_smb_1999_2008",
+      "value": 247.84,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_smb_2009_2017",
+      "value": 230.8,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_smb_mean_1979_2017",
+      "value": 231.09,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_grace_net_mass_balance_2002_2009",
+      "value": 20.21,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_grace_net_mass_balance_2009_2017",
+      "value": 5.4,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_grace_net_mass_balance_2002_2017",
+      "value": 10.37,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_net_mass_balance_acceleration",
+      "value": -14.81,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_implied_ice_discharge_2002_2009",
+      "value": 216.88,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_implied_ice_discharge_2009_2017",
+      "value": 225.4,
+      "units": "Gt/yr"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_implied_discharge_flow_change",
+      "value": 3.93,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_mean_grounded_elevation",
+      "value": 720.3,
+      "units": "m"
+    },
+    {
+      "variable_name": "filchner_ronne_basin_mean_surface_slope",
+      "value": 0.673,
+      "units": "degrees"
+    }
+  ],
+  "latency_s": 129.36,
+  "retry_count": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 29.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 26.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 22.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": false,
+      "duration_s": 40.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 5,
+      "ok": true,
+      "duration_s": 12.36,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded three STAC-verified Antarctic datasets in GEE: CPOM/CryoSat2/ANTARCTICA_DEM (grounded ice mask >50 m, area-weighted mean elevation and surface slope), ECMWF/ERA5_LAND/MONTHLY_AGGR (1979-2017 decadal SMB = P + E - runoff integrated via pixelArea() into Gt/yr), and NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI (2002-2009, 2009-2017, and 2002-2017 linearFit equivalent water thickness trends in Gt/yr, plus mass-budget implied dynamic discharge D = SMB - dM/dt) across planar EPSG:4326 drainage sectors for continental Antarctica, Totten Glacier, Moscow University Ice Shelf, Denman-Shackleton, and Filchner-Ronne. Fixed missing system:time_start propagation on the GRACE time band and combined all flux and area-weighted topographic bands into a single 100 km scale-invariant reduceRegions RPC to overcome GEE Restricted Mode HTTP 429 concurrency limits (completed in 12.36s).",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2632.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2632.py"
+    }
+  ]
+}

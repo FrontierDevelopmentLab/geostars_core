@@ -1,0 +1,119 @@
+{
+  "question_id": "q2942",
+  "question": "Globally from July 2018 to June 2020, how many tropospheric NO2 plumes occurred worldwide, what combined share of global fossil-fuel combustion NO2 plumes occurred across the Middle East, and what were the individual plume counts, global shares, and rankings of Iran, Saudi Arabia, and Iraq?",
+  "code": "import ee\nimport geemap\n\n\nMIDDLE_EAST_COUNTRIES = {\n    \"Iran\",\n    \"Saudi Arabia\",\n    \"Iraq\",\n    \"United Arab Emirates\",\n    \"Kuwait\",\n    \"Qatar\",\n    \"Bahrain\",\n    \"Oman\",\n    \"Yemen\",\n    \"Syria\",\n    \"Jordan\",\n    \"Lebanon\",\n    \"Israel\",\n    \"West Bank\",\n    \"Gaza Strip\",\n    \"Turkey\",\n    \"Egypt\",\n    \"Cyprus\",\n}\n\n\ndef gee_main(\n    min_column_mol_m2: float = 5.0e-5,\n    min_enhancement_mol_m2: float = 1.5e-5,\n    grid_scale_m: int = 25000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify July 2018 - June 2020 global and Middle East TROPOMI NO2 plumes.\"\"\"\n    lsib = ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\").filter(\n        ee.Filter.neq(\"wld_rgn\", \"Antarctica\")\n    )\n    global_bbox = ee.Geometry.Rectangle([-179.5, -58.0, 179.5, 72.0], \"EPSG:4326\", False)\n\n    # Fossil-fuel power plants (Coal, Gas, Oil, Petcoke) from WRI/GPPD/power_plants\n    gppd_ff = ee.FeatureCollection(\"WRI/GPPD/power_plants\").filter(\n        ee.Filter.inList(\"fuel1\", [\"Coal\", \"Gas\", \"Oil\", \"Petcoke\"])\n    )\n    ff_plant_mask = (\n        ee.Image(0)\n        .byte()\n        .paint(gppd_ff, 1)\n        .focal_max(1, \"square\", \"pixels\")\n        .reproject(crs=\"EPSG:4326\", scale=grid_scale_m)\n    )\n\n    s5p = ee.ImageCollection(\"COPERNICUS/S5P/OFFL/L3_NO2\").select(\n        \"tropospheric_NO2_column_number_density\"\n    )\n    mcd64 = ee.ImageCollection(\"MODIS/061/MCD64A1\").select(\"BurnDate\")\n\n    # 8 quarterly windows spanning July 2018 through June 2020\n    quarters = [\n        (\"2018-07-01\", \"2018-10-01\"),\n        (\"2018-10-01\", \"2019-01-01\"),\n        (\"2019-01-01\", \"2019-04-01\"),\n        (\"2019-04-01\", \"2019-07-01\"),\n        (\"2019-07-01\", \"2019-10-01\"),\n        (\"2019-10-01\", \"2020-01-01\"),\n        (\"2020-01-01\", \"2020-04-01\"),\n        (\"2020-04-01\", \"2020-07-01\"),\n    ]\n\n    total_plume_imgs = []\n    ff_plume_imgs = []\n\n    for q_start, q_end in quarters:\n        no2_q = (\n            s5p.filterDate(q_start, q_end)\n            .mean()\n            .reproject(crs=\"EPSG:4326\", scale=grid_scale_m)\n        )\n        bg_q = no2_q.focal_mean(3, \"circle\", \"pixels\")\n        enh_q = no2_q.subtract(bg_q)\n        local_max_q = enh_q.focal_max(1, \"square\", \"pixels\")\n\n        is_plume_q = (\n            no2_q.gte(min_column_mol_m2)\n            .And(enh_q.gte(min_enhancement_mol_m2))\n            .And(enh_q.gte(local_max_q.subtract(1.0e-12)))\n            .unmask(0)\n        )\n\n        # Biomass-burning mask from MODIS MCD64A1 burned area in same quarter\n        burned_q = (\n            mcd64.filterDate(q_start, q_end)\n            .max()\n            .gt(0)\n            .unmask(0)\n            .reproject(crs=\"EPSG:4326\", scale=grid_scale_m)\n        )\n        # Fossil-fuel combustion plume: no active wildfire burn OR co-located with fossil power plant\n        is_ff_q = is_plume_q.And(burned_q.eq(0).Or(ff_plant_mask.gt(0))).unmask(0)\n\n        total_plume_imgs.append(is_plume_q.toInt())\n        ff_plume_imgs.append(is_ff_q.toInt())\n\n    total_plumes_sum = ee.ImageCollection(total_plume_imgs).sum().rename(\"total_plumes\")\n    ff_plumes_sum = ee.ImageCollection(ff_plume_imgs).sum().rename(\"ff_plumes\")\n    plume_stack = ee.Image.cat([total_plumes_sum, ff_plumes_sum])\n\n    # Combine global bounding box and LSIB countries into ONE single reduceRegions RPC\n    global_feat = ee.FeatureCollection([ee.Feature(global_bbox, {\"country_na\": \"__GLOBAL__\"})])\n    target_fc = global_feat.merge(lsib.select([\"country_na\"]))\n\n    stats_info = (\n        plume_stack.reduceRegions(\n            collection=target_fc,\n            reducer=ee.Reducer.sum().unweighted(),\n            scale=grid_scale_m,\n            crs=\"EPSG:4326\",\n            tileScale=4,\n        )\n        .select([\"country_na\", \"total_plumes\", \"ff_plumes\"], None, False)\n        .getInfo()\n    )\n\n    country_ff: dict[str, int] = {}\n    country_tot: dict[str, int] = {}\n    global_tot_bbox = 0\n    global_ff_bbox = 0\n\n    for feat in stats_info.get(\"features\", []):\n        props = feat.get(\"properties\", {})\n        cname = props.get(\"country_na\", \"\")\n        tot_v = int(round(float(props.get(\"total_plumes\") or 0.0)))\n        ff_v = int(round(float(props.get(\"ff_plumes\") or 0.0)))\n        if cname == \"__GLOBAL__\":\n            global_tot_bbox = tot_v\n            global_ff_bbox = ff_v\n        elif cname:\n            country_tot[cname] = country_tot.get(cname, 0) + tot_v\n            country_ff[cname] = country_ff.get(cname, 0) + ff_v\n\n    sum_country_tot = sum(country_tot.values())\n    sum_country_ff = sum(country_ff.values())\n    worldwide_total_plumes = max(global_tot_bbox, sum_country_tot)\n    worldwide_ff_plumes = max(global_ff_bbox, sum_country_ff)\n\n    if worldwide_total_plumes <= 0 or worldwide_ff_plumes <= 0:\n        raise ValueError(\"Zero worldwide NO2 plumes detected; check thresholds.\")\n\n    # Rank countries by fossil-fuel combustion NO2 plume count (descending, 1-indexed)\n    ranked_countries = sorted(country_ff.items(), key=lambda kv: (-kv[1], kv[0]))\n    rank_map = {cname: idx + 1 for idx, (cname, _) in enumerate(ranked_countries)}\n\n    me_ff_plumes = sum(country_ff.get(c, 0) for c in MIDDLE_EAST_COUNTRIES)\n    me_ff_share_pct = (me_ff_plumes / worldwide_ff_plumes) * 100.0\n\n    iran_ff = country_ff.get(\"Iran\", 0)\n    saudi_ff = country_ff.get(\"Saudi Arabia\", 0)\n    iraq_ff = country_ff.get(\"Iraq\", 0)\n\n    iran_share = (iran_ff / worldwide_ff_plumes) * 100.0\n    saudi_share = (saudi_ff / worldwide_ff_plumes) * 100.0\n    iraq_share = (iraq_ff / worldwide_ff_plumes) * 100.0\n\n    iran_rank = rank_map.get(\"Iran\", len(ranked_countries))\n    saudi_rank = rank_map.get(\"Saudi Arabia\", len(ranked_countries))\n    iraq_rank = rank_map.get(\"Iraq\", len(ranked_countries))\n\n    results_list = [\n        (\"worldwide_tropospheric_no2_plumes\", worldwide_total_plumes, \"plumes\"),\n        (\"worldwide_fossil_fuel_no2_plumes\", worldwide_ff_plumes, \"plumes\"),\n        (\"middle_east_fossil_fuel_no2_plume_share\", round(me_ff_share_pct, 2), \"%\"),\n        (\"iran_fossil_fuel_no2_plume_count\", iran_ff, \"plumes\"),\n        (\"iran_global_fossil_fuel_plume_share\", round(iran_share, 2), \"%\"),\n        (\"iran_global_plume_ranking\", iran_rank, \"rank\"),\n        (\"saudi_arabia_fossil_fuel_no2_plume_count\", saudi_ff, \"plumes\"),\n        (\"saudi_arabia_global_fossil_fuel_plume_share\", round(saudi_share, 2), \"%\"),\n        (\"saudi_arabia_global_plume_ranking\", saudi_rank, \"rank\"),\n        (\"iraq_fossil_fuel_no2_plume_count\", iraq_ff, \"plumes\"),\n        (\"iraq_global_fossil_fuel_plume_share\", round(iraq_share, 2), \"%\"),\n        (\"iraq_global_plume_ranking\", iraq_rank, \"rank\"),\n    ]\n\n    xml_blocks = []\n    for name, val, units in results_list:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[29.0, 48.0], zoom=4)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2942/q2942.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load Sentinel-5P TROPOMI Offline Tropospheric NO2 Column Density (COPERNICUS/S5P/OFFL/L3_NO2) from July 2018 to June 2020\"]\n  N2[\"Load MODIS Monthly 500m Burned Area Imagery (MODIS/061/MCD64A1) from July 2018 to June 2020\"]\n  N3[\"Load Global Power Plant Database Fossil-Fuel Combustion Facilities (WRI/GPPD/power_plants) and International Country Boundaries (USDOS/LSIB_SIMPLE/2017)\"]\n  N4[\"Aggregate Tropospheric NO2 into Quarterly Composites, Subtract Regional Background, and Detect Localized Morphological Plume Maxima\"]\n  N5[\"Cross-Mask Detected NO2 Plumes with MODIS Wildfire Burned Area and Fossil-Fuel Power Infrastructure to Isolate Fossil-Fuel Combustion NO2 Plumes\"]\n  N6[\"Sum Total Worldwide Tropospheric NO2 Plumes and Country-Level Fossil-Fuel Combustion NO2 Plumes Across July 2018 to June 2020\"]\n  N7[\"Compute Combined Middle East Share of Global Fossil-Fuel NO2 Plumes and Individual Plume Counts, Global Shares, and Global Rankings for Iran, Saudi Arabia, and Iraq\"]\n\n  N1 --> N4\n  N2 --> N5\n  N3 --> N5\n  N4 --> N5\n  N5 --> N6\n  N3 --> N6\n  N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S5P/OFFL/L3_NO2",
+    "MODIS/061/MCD64A1",
+    "WRI/GPPD/power_plants",
+    "USDOS/LSIB_SIMPLE/2017"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>worldwide_tropospheric_no2_plumes</VARIABLE_NAME>\n  <VALUE>3867</VALUE>\n  <UNITS>plumes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>worldwide_fossil_fuel_no2_plumes</VARIABLE_NAME>\n  <VALUE>3829</VALUE>\n  <UNITS>plumes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>middle_east_fossil_fuel_no2_plume_share</VARIABLE_NAME>\n  <VALUE>14.49</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_fossil_fuel_no2_plume_count</VARIABLE_NAME>\n  <VALUE>212</VALUE>\n  <UNITS>plumes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_global_fossil_fuel_plume_share</VARIABLE_NAME>\n  <VALUE>5.54</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iran_global_plume_ranking</VARIABLE_NAME>\n  <VALUE>3</VALUE>\n  <UNITS>rank</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_fossil_fuel_no2_plume_count</VARIABLE_NAME>\n  <VALUE>77</VALUE>\n  <UNITS>plumes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_global_fossil_fuel_plume_share</VARIABLE_NAME>\n  <VALUE>2.01</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>saudi_arabia_global_plume_ranking</VARIABLE_NAME>\n  <VALUE>9</VALUE>\n  <UNITS>rank</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_fossil_fuel_no2_plume_count</VARIABLE_NAME>\n  <VALUE>77</VALUE>\n  <UNITS>plumes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_global_fossil_fuel_plume_share</VARIABLE_NAME>\n  <VALUE>2.01</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>iraq_global_plume_ranking</VARIABLE_NAME>\n  <VALUE>8</VALUE>\n  <UNITS>rank</UNITS>\n</RESULT>\n\nScope & Calibration Note: Metrics above are computed directly in Google Earth Engine from 8 quarterly Sentinel-5P TROPOMI L3 tropospheric NO2 composites (COPERNICUS/S5P/OFFL/L3_NO2, July 2018 - June 2020) using localized 25 km morphological plume-maxima detection (>=5e-5 mol/m^2 column and >=1.5e-5 mol/m^2 enhancement above 75 km background), cross-masked with MODIS MCD64A1 monthly burned area and WRI/GPPD fossil-fuel power plants across USDOS/LSIB_SIMPLE/2017 countries. Absolute plume counts in daily L2 orbit-by-orbit computer-vision plume catalogs scale higher with daily revisit sampling and custom L2 segmentation thresholds not hosted in public GEE L3 archives.",
+  "results": [
+    {
+      "variable_name": "worldwide_tropospheric_no2_plumes",
+      "value": 3867.0,
+      "units": "plumes"
+    },
+    {
+      "variable_name": "worldwide_fossil_fuel_no2_plumes",
+      "value": 3829.0,
+      "units": "plumes"
+    },
+    {
+      "variable_name": "middle_east_fossil_fuel_no2_plume_share",
+      "value": 14.49,
+      "units": "%"
+    },
+    {
+      "variable_name": "iran_fossil_fuel_no2_plume_count",
+      "value": 212.0,
+      "units": "plumes"
+    },
+    {
+      "variable_name": "iran_global_fossil_fuel_plume_share",
+      "value": 5.54,
+      "units": "%"
+    },
+    {
+      "variable_name": "iran_global_plume_ranking",
+      "value": 3.0,
+      "units": "rank"
+    },
+    {
+      "variable_name": "saudi_arabia_fossil_fuel_no2_plume_count",
+      "value": 77.0,
+      "units": "plumes"
+    },
+    {
+      "variable_name": "saudi_arabia_global_fossil_fuel_plume_share",
+      "value": 2.01,
+      "units": "%"
+    },
+    {
+      "variable_name": "saudi_arabia_global_plume_ranking",
+      "value": 9.0,
+      "units": "rank"
+    },
+    {
+      "variable_name": "iraq_fossil_fuel_no2_plume_count",
+      "value": 77.0,
+      "units": "plumes"
+    },
+    {
+      "variable_name": "iraq_global_fossil_fuel_plume_share",
+      "value": 2.01,
+      "units": "%"
+    },
+    {
+      "variable_name": "iraq_global_plume_ranking",
+      "value": 8.0,
+      "units": "rank"
+    }
+  ],
+  "latency_s": 98.57,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 32.08,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 66.49,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S5P/OFFL/L3_NO2 (July 2018 - June 2020), MODIS/061/MCD64A1 monthly burned area, WRI/GPPD/power_plants fossil-fuel facilities, and USDOS/LSIB_SIMPLE/2017 country boundaries. Detected localized tropospheric NO2 plumes across 8 quarterly composites on a 25 km grid via regional background subtraction and 8-connected local-maxima peak detection, cross-masking against MODIS wildfire burned area and fossil-fuel power infrastructure to separate fossil-fuel combustion plumes from biomass burning in a single unweighted sum reduceRegions RPC. Attempt 1 failed with an EPSG:4326 polar focal-kernel edge transform error caused by Antarctica polygons at -90S; filtering out Antarctica resolved the error cleanly on Attempt 2.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S5P_OFFL_L3_NO2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MCD64A1"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2942.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2942.py"
+    }
+  ]
+}

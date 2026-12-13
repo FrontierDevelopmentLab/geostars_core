@@ -1,0 +1,94 @@
+{
+  "component": "tool_trace",
+  "status": "fail",
+  "findings": [
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "warn",
+      "severity": "warning",
+      "message": "Tool trace is empty; no tool calls were recorded to ground the answer.",
+      "details": null
+    },
+    {
+      "check_id": "TLC-01",
+      "check_name": "tool_selection_adequacy",
+      "status": "fail",
+      "severity": "critical",
+      "message": "No external MCP, GEE catalogue verification, or literature/disaster-assessment tools were invoked (0 tool calls in tool_trace.json). Ungrounded GEE code generation hallucinated 'OSM/building_footprints' and attempted DInSAR displacement on amplitude-only 'COPERNICUS/S1_GRD' and 2018 elevation change on static 2000 SRTM.",
+      "details": {
+        "exec_ok": false,
+        "hallucinated_assets": [
+          "OSM/building_footprints"
+        ],
+        "invalid_sensor_choice": "COPERNICUS/S1_GRD lacks interferometric phase; DInSAR requires SLC complex data, and static USGS/SRTMGL1_003 (Feb 2000) cannot measure March 2018 elevation drop.",
+        "total_calls": 0
+      }
+    },
+    {
+      "check_id": "TLC-02",
+      "check_name": "tool_parameter_sanity",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Hardcoded script parameters rely on arbitrary placeholders rather than grounded Hrvatska Kostajnica landslide geometry or tool inputs: a ~355 ha arbitrary bounding box, a dummy reference_elevation = 100 m, and a zeroed displacement multiplier (multiply(0.0)).",
+      "details": {
+        "dummy_displacement": "multiply(0.0)",
+        "dummy_polygon": "[[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]] (~355 ha rectangle)",
+        "dummy_reference_elevation_m": 100
+      }
+    },
+    {
+      "check_id": "TLC-03",
+      "check_name": "tool_output_faithfulness",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Zero tool outputs were retrieved and GEE execution crashed with EEException ('OSM/building_footprints' not found), yielding no grounded quantitative values for any of the four requested landslide metrics.",
+      "details": {
+        "matched_claim_count": 0,
+        "returned_metrics": 0
+      }
+    },
+    {
+      "check_id": "TLC-04",
+      "check_name": "silent_failure_masking",
+      "status": "warn",
+      "severity": "warning",
+      "message": "The execution harness explicitly surfaces the EEException failure (exec_ok=false) without fabricating final prose numbers, though the generated script frames hardcoded dummy values (multiply(0.0), reference_elevation=100, synthetic rectangle) as a 'complete, standalone' solution.",
+      "details": {
+        "discloses_container_error": true,
+        "embeds_code_placeholders": true
+      }
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+    "total_calls": 0,
+    "tool_names": [],
+    "param_issues": [],
+    "failed_calls": [],
+    "empty_calls": [],
+    "all_failed_or_empty": false,
+    "discloses_failure": true,
+    "answer_claim_count": 19,
+    "matched_claim_count": 0,
+    "unmatched_claims": [
+      "16.5333",
+      "45.2167",
+      "5000",
+      "5km",
+      "2018-03",
+      "2018-03",
+      "16.52",
+      "45.22",
+      "16.54",
+      "45.22",
+      "16.54",
+      "45.20",
+      "16.52",
+      "45.20",
+      "10000"
+    ],
+    "summary": "Tool trace is completely empty (0 tool calls), and the ungrounded GEE code generation failed at runtime (EEException on non-existent 'OSM/building_footprints') while relying on placeholder polygons, static year-2000 SRTM, and zeroed S1_GRD backscatter in place of DInSAR phase."
+  }
+}

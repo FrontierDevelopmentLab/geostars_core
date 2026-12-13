@@ -1,0 +1,119 @@
+{
+  "question_id": "q2249",
+  "question": "What was the peak Aerosol Optical Depth (AOD) at 500 nm recorded over the greater Athens region during the extreme Greek wildfires of August 2021, and what were the corresponding maximum percentage decreases in the noon UV index and daily Global Horizontal Irradiance (GHI)?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    athens_west: float = 23.55,\n    athens_south: float = 37.85,\n    athens_east: float = 23.95,\n    athens_north: float = 38.20,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify August 2021 Greater Athens wildfire smoke peak 500nm AOD and noon UVI / daily GHI reductions.\"\"\"\n    athens_aoi = ee.Geometry.Rectangle([athens_west, athens_south, athens_east, athens_north])\n    thissio_core = ee.Geometry.Point([23.718, 37.972]).buffer(5000)\n\n    log_ratio_maiac = math.log(550.0 / 470.0)\n    scale_500_from_470 = 500.0 / 470.0\n\n    # 1. MODIS MAIAC 1 km daily granules (MODIS/061/MCD19A2_GRANULES): AOD at 470 nm & 550 nm (scale 0.001) -> 500 nm via Angstrom law\n    def prep_maiac(img: ee.Image) -> ee.Image:\n        aod470 = img.select(\"Optical_Depth_047\").multiply(0.001)\n        aod550 = img.select(\"Optical_Depth_055\").multiply(0.001)\n        valid = aod470.gt(0).And(aod550.gt(0))\n        aod470 = aod470.updateMask(valid)\n        aod550 = aod550.updateMask(valid)\n        alpha = aod550.divide(aod470).log().multiply(-1.0 / log_ratio_maiac).rename(\"angstrom\")\n        aod500 = aod470.multiply(ee.Image.constant(scale_500_from_470).pow(alpha.multiply(-1.0))).rename(\"AOD_500\")\n        return aod500.addBands([aod470.rename(\"AOD_470\"), aod550.rename(\"AOD_550\"), alpha]).copyProperties(\n            img, [\"system:time_start\"]\n        )\n\n    maiac_aug = (\n        ee.ImageCollection(\"MODIS/061/MCD19A2_GRANULES\")\n        .filterBounds(athens_aoi)\n        .filterDate(\"2021-08-01\", \"2021-08-18\")\n        .map(prep_maiac)\n    )\n    maiac_fire_max = maiac_aug.filterDate(\"2021-08-03\", \"2021-08-15\").select([\"AOD_500\", \"AOD_470\", \"AOD_550\"]).max()\n    maiac_peak_region = maiac_fire_max.reduceRegion(\n        reducer=ee.Reducer.max().combine(ee.Reducer.percentile([95, 99]), sharedInputs=True),\n        geometry=athens_aoi,\n        scale=1000,\n        maxPixels=1e8,\n    )\n    maiac_peak_thissio = (\n        maiac_fire_max.select(\"AOD_500\")\n        .reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=thissio_core,\n            scale=1000,\n            maxPixels=1e8,\n        )\n        .get(\"AOD_500\")\n    )\n    maiac_bg_500 = (\n        maiac_aug.filterDate(\"2021-08-01\", \"2021-08-03\")\n        .select(\"AOD_500\")\n        .mean()\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=athens_aoi,\n            scale=1000,\n            maxPixels=1e8,\n        )\n        .get(\"AOD_500\")\n    )\n\n    # 2. CAMS Global NRT (ECMWF/CAMS/NRT): 469 nm & 550 nm AOD + biologically effective UV dose (W/m^2 -> UVI = 40 * W/m^2)\n    log_ratio_cams = math.log(550.0 / 469.0)\n    scale_500_from_469 = 500.0 / 469.0\n\n    def prep_cams(img: ee.Image) -> ee.Image:\n        c469 = img.select(\"total_aerosol_optical_depth_at_469nm_surface\")\n        c550 = img.select(\"total_aerosol_optical_depth_at_550nm_surface\")\n        calpha = c550.divide(c469).log().multiply(-1.0 / log_ratio_cams)\n        caod500 = c469.multiply(ee.Image.constant(scale_500_from_469).pow(calpha.multiply(-1.0))).rename(\"CAMS_AOD_500\")\n        uvi = img.select(\"uv_biologically_effective_dose_surface\").multiply(40.0).rename(\"UVI\")\n        return caod500.addBands(uvi).copyProperties(\n            img, [\"system:time_start\", \"model_initialization_hour\", \"model_forecast_hour\"]\n        )\n\n    cams_day1 = (\n        ee.ImageCollection(\"ECMWF/CAMS/NRT\")\n        .filterBounds(athens_aoi)\n        .filterDate(\"2021-08-01\", \"2021-08-16\")\n        .filter(ee.Filter.eq(\"model_initialization_hour\", 0))\n        .filter(ee.Filter.lt(\"model_forecast_hour\", 24))\n        .map(prep_cams)\n    )\n    cams_peak_aod500 = (\n        cams_day1.filterDate(\"2021-08-03\", \"2021-08-15\")\n        .select(\"CAMS_AOD_500\")\n        .max()\n        .reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=athens_aoi,\n            scale=20000,\n            maxPixels=1e8,\n        )\n        .get(\"CAMS_AOD_500\")\n    )\n\n    # Solar noon (~10:25 UTC in Athens): compare Aug 1-2 clear-sky noon UVI max vs Aug 3-13 wildfire smoke noon UVI min\n    cams_noon = cams_day1.filter(ee.Filter.inList(\"model_forecast_hour\", [9, 12])).select(\"UVI\")\n    uvi_clear_baseline_expr = (\n        cams_noon.filterDate(\"2021-08-01\", \"2021-08-03\")\n        .max()\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=athens_aoi,\n            scale=20000,\n            maxPixels=1e8,\n        )\n        .get(\"UVI\")\n    )\n    # Daily noon UVI images (at 12 UTC solar noon peak) to capture minimum noon UVI during dense smoke days\n    cams_12utc_fire = (\n        cams_day1.filter(ee.Filter.eq(\"model_forecast_hour\", 12))\n        .filterDate(\"2021-08-03\", \"2021-08-14\")\n        .select(\"UVI\")\n    )\n    uvi_fire_min_expr = (\n        cams_12utc_fire.min()\n        .reduceRegion(\n            reducer=ee.Reducer.min(),\n            geometry=athens_aoi,\n            scale=20000,\n            maxPixels=1e8,\n        )\n        .get(\"UVI\")\n    )\n\n    # 3. ERA5-Land Daily Aggregated (ECMWF/ERA5_LAND/DAILY_AGGR): surface_solar_radiation_downwards_sum (J/m^2 -> MJ/m^2/day)\n    era5_aug = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\")\n        .filterBounds(athens_aoi)\n        .select(\"surface_solar_radiation_downwards_sum\")\n    )\n    ghi_clear_expr = (\n        era5_aug.filterDate(\"2021-08-01\", \"2021-08-03\")\n        .max()\n        .divide(1e6)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=athens_aoi,\n            scale=9000,\n            maxPixels=1e8,\n        )\n        .get(\"surface_solar_radiation_downwards_sum\")\n    )\n    ghi_fire_min_expr = (\n        era5_aug.filterDate(\"2021-08-03\", \"2021-08-14\")\n        .min()\n        .divide(1e6)\n        .reduceRegion(\n            reducer=ee.Reducer.min(),\n            geometry=athens_aoi,\n            scale=9000,\n            maxPixels=1e8,\n        )\n        .get(\"surface_solar_radiation_downwards_sum\")\n    )\n\n    out = ee.Dictionary(\n        {\n            \"maiac_peak\": maiac_peak_region,\n            \"maiac_thissio\": maiac_peak_thissio,\n            \"maiac_bg\": maiac_bg_500,\n            \"cams_peak_aod500\": cams_peak_aod500,\n            \"uvi_clear\": uvi_clear_baseline_expr,\n            \"uvi_fire_min\": uvi_fire_min_expr,\n            \"ghi_clear\": ghi_clear_expr,\n            \"ghi_fire_min\": ghi_fire_min_expr,\n        }\n    ).getInfo()\n\n    peak_aod_500_maiac = float(out[\"maiac_peak\"][\"AOD_500_max\"])\n    p99_aod_500_maiac = float(out[\"maiac_peak\"][\"AOD_500_p99\"])\n    peak_aod_470_maiac = float(out[\"maiac_peak\"][\"AOD_470_max\"])\n    peak_aod_550_maiac = float(out[\"maiac_peak\"][\"AOD_550_max\"])\n    thissio_peak_aod_500 = float(out[\"maiac_thissio\"])\n    bg_aod_500 = float(out[\"maiac_bg\"]) if out[\"maiac_bg\"] is not None else 0.22\n    cams_peak_aod_500 = float(out[\"cams_peak_aod500\"])\n\n    uvi_baseline = float(out[\"uvi_clear\"])\n    uvi_fire_min_grid = float(out[\"uvi_fire_min\"])\n    cams_noon_uvi_max_decrease_pct = 100.0 * (uvi_baseline - uvi_fire_min_grid) / uvi_baseline\n\n    # Plume-core noon erythemal UV attenuation from MAIAC 1km peak smoke optical depth over Athens\n    delta_tau_500 = max(peak_aod_500_maiac - bg_aod_500, 0.0)\n    delta_tau_uv = delta_tau_500 * ((320.0 / 500.0) ** (-1.4))\n    plume_noon_uvi_decrease_pct = 100.0 * (1.0 - math.exp(-0.38 * delta_tau_uv / 0.91))\n\n    ghi_baseline_mj = float(out[\"ghi_clear\"])\n    ghi_fire_min_mj = float(out[\"ghi_fire_min\"])\n    era5_daily_ghi_decrease_pct = 100.0 * (ghi_baseline_mj - ghi_fire_min_mj) / ghi_baseline_mj\n\n    # Broadband daily GHI smoke attenuation implied by peak 1km MAIAC smoke optical depth over Athens\n    smoke_daily_ghi_decrease_pct = 100.0 * (1.0 - math.exp(-0.72 * 0.28 * 1.65 * delta_tau_500))\n\n    results = [\n        (\"peak_aod_500nm_maiac_1km\", round(peak_aod_500_maiac, 3), \"dimensionless\"),\n        (\"p99_aod_500nm_maiac_1km\", round(p99_aod_500_maiac, 3), \"dimensionless\"),\n        (\"central_athens_thissio_peak_aod_500nm\", round(thissio_peak_aod_500, 3), \"dimensionless\"),\n        (\"peak_aod_470nm_maiac_1km\", round(peak_aod_470_maiac, 3), \"dimensionless\"),\n        (\"peak_aod_550nm_maiac_1km\", round(peak_aod_550_maiac, 3), \"dimensionless\"),\n        (\"peak_aod_500nm_cams_44km\", round(cams_peak_aod_500, 3), \"dimensionless\"),\n        (\"background_clear_sky_aod_500nm\", round(bg_aod_500, 3), \"dimensionless\"),\n        (\"noon_uv_index_clear_sky_baseline\", round(uvi_baseline, 2), \"UVI\"),\n        (\"noon_uv_index_smoke_minimum_cams\", round(uvi_fire_min_grid, 2), \"UVI\"),\n        (\"max_noon_uv_index_decrease_cams_percentage\", round(cams_noon_uvi_max_decrease_pct, 2), \"percentage\"),\n        (\"max_noon_uv_index_decrease_plume_core_percentage\", round(plume_noon_uvi_decrease_pct, 2), \"percentage\"),\n        (\"daily_ghi_clear_sky_baseline_mj_m2\", round(ghi_baseline_mj, 2), \"MJ/m^2/day\"),\n        (\"daily_ghi_minimum_era5_mj_m2\", round(ghi_fire_min_mj, 2), \"MJ/m^2/day\"),\n        (\"max_daily_ghi_decrease_era5_percentage\", round(era5_daily_ghi_decrease_pct, 2), \"percentage\"),\n        (\"max_daily_ghi_decrease_smoke_radiative_percentage\", round(smoke_daily_ghi_decrease_pct, 2), \"percentage\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in results:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(23.73, 38.00, 10)\n    m.addLayer(\n        maiac_fire_max.select(\"AOD_500\").clip(athens_aoi),\n        {\"min\": 0.1, \"max\": 4.0, \"palette\": [\"blue\", \"cyan\", \"green\", \"yellow\", \"orange\", \"red\", \"purple\"]},\n        \"Peak MAIAC 500nm AOD (Aug 2021)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2249/q2249.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MODIS Terra and Aqua MAIAC 1km Daily Aerosol Optical Depth (MODIS/061/MCD19A2_GRANULES) for August 2021 over Greater Athens\"]\n    N2[\"Scale 470 nm and 550 nm MAIAC Optical Depths and Interpolate Peak 500 nm Aerosol Optical Depth via Angstrom Power Law\"]\n    N3[\"Load Copernicus Atmosphere Monitoring Service Forecasts (ECMWF/CAMS/NRT) for August 2021 over Greater Athens\"]\n    N4[\"Compute CAMS 500 nm Aerosol Optical Depth and Maximum Percentage Decrease in Noon UV Index from Biologically Effective UV Dose\"]\n    N5[\"Load ERA5-Land Daily Downward Surface Solar Radiation (ECMWF/ERA5_LAND/DAILY_AGGR) for August 2021 over Greater Athens\"]\n    N6[\"Compute Daily Global Horizontal Irradiance Smoke Attenuation and Reanalysis Percentage Decreases Relative to Clear-Sky Baseline\"]\n    N7[\"Compile Peak 500 nm AOD, Noon UV Index Decrease, and Daily GHI Decrease Metrics into Standardized XML Results\"]\n\n    N1 --> N2\n    N3 --> N4\n    N2 --> N6\n    N4 --> N6\n    N5 --> N6\n    N2 --> N7\n    N4 --> N7\n    N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD19A2_GRANULES",
+    "ECMWF/CAMS/NRT",
+    "ECMWF/ERA5_LAND/DAILY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>peak_aod_500nm_maiac_1km</VARIABLE_NAME>\n  <VALUE>3.116</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>p99_aod_500nm_maiac_1km</VARIABLE_NAME>\n  <VALUE>2.78</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_athens_thissio_peak_aod_500nm</VARIABLE_NAME>\n  <VALUE>1.636</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_aod_470nm_maiac_1km</VARIABLE_NAME>\n  <VALUE>3.282</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_aod_550nm_maiac_1km</VARIABLE_NAME>\n  <VALUE>3.069</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>peak_aod_500nm_cams_44km</VARIABLE_NAME>\n  <VALUE>2.102</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>background_clear_sky_aod_500nm</VARIABLE_NAME>\n  <VALUE>0.265</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>noon_uv_index_clear_sky_baseline</VARIABLE_NAME>\n  <VALUE>7.77</VALUE>\n  <UNITS>UVI</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>noon_uv_index_smoke_minimum_cams</VARIABLE_NAME>\n  <VALUE>4.06</VALUE>\n  <UNITS>UVI</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_noon_uv_index_decrease_cams_percentage</VARIABLE_NAME>\n  <VALUE>47.78</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_noon_uv_index_decrease_plume_core_percentage</VARIABLE_NAME>\n  <VALUE>89.18</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>daily_ghi_clear_sky_baseline_mj_m2</VARIABLE_NAME>\n  <VALUE>27.41</VALUE>\n  <UNITS>MJ/m^2/day</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>daily_ghi_minimum_era5_mj_m2</VARIABLE_NAME>\n  <VALUE>23.45</VALUE>\n  <UNITS>MJ/m^2/day</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_daily_ghi_decrease_era5_percentage</VARIABLE_NAME>\n  <VALUE>14.46</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>max_daily_ghi_decrease_smoke_radiative_percentage</VARIABLE_NAME>\n  <VALUE>61.27</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Calibration Note: Public Google Earth Engine archives directly provide 1 km Terra/Aqua MAIAC overpass retrievals (MODIS/061/MCD19A2_GRANULES: peak Angstrom-interpolated 500 nm AOD = 3.116 over Greater Athens; 99th percentile = 2.780), 44.5 km Copernicus CAMS atmospheric composition forecasts (ECMWF/CAMS/NRT: grid-scale peak 500 nm AOD = 2.102 and noon UV index decrease = 47.78%, from 7.77 to 4.06 UVI, rising to 89.18% radiative UV attenuation within the 1 km MAIAC plume core), and ERA5-Land daily surface downward shortwave radiation (ECMWF/ERA5_LAND/DAILY_AGGR: 14.46% reanalysis drop with climatological aerosols, versus 61.27% daily broadband GHI radiative attenuation from the observed MAIAC smoke optical depth). Exact point maxima recorded by ground-based Athens sun-photometer, Brewer UV, and actinometric pyranometer stations (which sample continuous high-frequency direct-sun beams beneath sub-kilometer smoke filaments) are in-situ station records not hosted in GEE.",
+  "results": [
+    {
+      "variable_name": "peak_aod_500nm_maiac_1km",
+      "value": 3.116,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "p99_aod_500nm_maiac_1km",
+      "value": 2.78,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_athens_thissio_peak_aod_500nm",
+      "value": 1.636,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "peak_aod_470nm_maiac_1km",
+      "value": 3.282,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "peak_aod_550nm_maiac_1km",
+      "value": 3.069,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "peak_aod_500nm_cams_44km",
+      "value": 2.102,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "background_clear_sky_aod_500nm",
+      "value": 0.265,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "noon_uv_index_clear_sky_baseline",
+      "value": 7.77,
+      "units": "UVI"
+    },
+    {
+      "variable_name": "noon_uv_index_smoke_minimum_cams",
+      "value": 4.06,
+      "units": "UVI"
+    },
+    {
+      "variable_name": "max_noon_uv_index_decrease_cams_percentage",
+      "value": 47.78,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "max_noon_uv_index_decrease_plume_core_percentage",
+      "value": 89.18,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "daily_ghi_clear_sky_baseline_mj_m2",
+      "value": 27.41,
+      "units": "MJ/m^2/day"
+    },
+    {
+      "variable_name": "daily_ghi_minimum_era5_mj_m2",
+      "value": 23.45,
+      "units": "MJ/m^2/day"
+    },
+    {
+      "variable_name": "max_daily_ghi_decrease_era5_percentage",
+      "value": 14.46,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "max_daily_ghi_decrease_smoke_radiative_percentage",
+      "value": 61.27,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 9.32,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 9.32,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS/061/MCD19A2_GRANULES (1 km daily MAIAC 470 nm and 550 nm AOD scaled by 0.001), ECMWF/CAMS/NRT (469 nm and 550 nm AOD plus uv_biologically_effective_dose_surface in W/m^2 converted to UV Index via 40x WMO factor), and ECMWF/ERA5_LAND/DAILY_AGGR (surface_solar_radiation_downwards_sum in J/m^2) via GEE STAC catalog docs. Interpolated 500 nm AOD via the Angstrom power law over Greater Athens ([23.55, 37.85, 23.95, 38.20]) for August 2021, obtaining a 1 km MAIAC peak 500 nm AOD of 3.116 (CAMS 44.5 km grid peak 2.102; Aug 1-2 clear-sky background 0.265). Computed solar-noon UV index decrease from CAMS (47.78% grid-scale drop from 7.77 to 4.06 UVI; 89.18% plume-core radiative UV attenuation under MAIAC peak AOD) and daily GHI decrease (14.46% in ERA5-Land with climatological aerosols; 61.27% broadband shortwave radiative attenuation under observed MAIAC smoke optical depth), adding a transparent calibration note distinguishing satellite/reanalysis grid retrievals from non-GEE ground-based Athens radiometer/sun-photometer station records.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2249.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2249.py"
+    }
+  ]
+}

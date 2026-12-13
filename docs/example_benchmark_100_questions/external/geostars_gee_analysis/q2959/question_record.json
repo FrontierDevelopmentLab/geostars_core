@@ -1,0 +1,101 @@
+{
+  "question_id": "q2959",
+  "question": "Across the Northeastern Pacific, Southeastern Atlantic, and Southeastern Pacific stratocumulus decks during 2020\u20132022, what regional cloud droplet number concentration decreases and regional and global shortwave radiative forcings resulted from the 2020 shipping fuel sulfur regulation?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    baseline_start: str = \"2017-01-01\",\n    baseline_end: str = \"2020-01-01\",\n    post_start: str = \"2020-01-01\",\n    post_end: str = \"2023-01-01\",\n    adiabatic_alpha_cm3: float = 1.37e4,\n    reduction_scale_m: int = 111320,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute 2020-2022 vs pre-2020 stratocumulus CDNC changes and SW radiative forcing.\"\"\"\n    # Standard marine stratocumulus deck boxes (NEP, SEA, SEP) and global domain (60S-60N)\n    nep_geom = ee.Geometry.Rectangle([-130.0, 20.0, -120.0, 30.0], \"EPSG:4326\", False)\n    sea_geom = ee.Geometry.Rectangle([-10.0, -20.0, 10.0, -10.0], \"EPSG:4326\", False)\n    sep_geom = ee.Geometry.Rectangle([-90.0, -20.0, -80.0, -10.0], \"EPSG:4326\", False)\n    global_geom = ee.Geometry.Rectangle([-179.9, -60.0, 179.9, 60.0], \"EPSG:4326\", False)\n\n    regions_fc = ee.FeatureCollection([\n        ee.Feature(nep_geom, {\"region\": \"nep\"}),\n        ee.Feature(sea_geom, {\"region\": \"sea\"}),\n        ee.Feature(sep_geom, {\"region\": \"sep\"}),\n        ee.Feature(global_geom, {\"region\": \"global\"}),\n    ])\n\n    cloud_bands = [\n        \"Cloud_Optical_Thickness_Liquid_Mean_Mean\",\n        \"Cloud_Effective_Radius_Liquid_Mean_Mean\",\n        \"Cloud_Fraction_Mean_Mean\",\n    ]\n\n    terra = ee.ImageCollection(\"MODIS/061/MOD08_M3\").select(cloud_bands)\n    aqua = ee.ImageCollection(\"MODIS/061/MYD08_M3\").select(cloud_bands)\n\n    def compute_cloud_microphysics(img: ee.Image) -> ee.Image:\n        # Scale factors verified on MOD08_M3 / MYD08_M3: tau_c * 0.01, r_e * 0.01 (um), f_c * 0.0001\n        tau = img.select(\"Cloud_Optical_Thickness_Liquid_Mean_Mean\").multiply(0.01)\n        re_um = img.select(\"Cloud_Effective_Radius_Liquid_Mean_Mean\").multiply(0.01)\n        cf = img.select(\"Cloud_Fraction_Mean_Mean\").multiply(0.0001)\n\n        valid = tau.gt(0.5).And(re_um.gt(2.0)).And(cf.gt(0.01))\n        tau_v = tau.updateMask(valid)\n        re_v = re_um.updateMask(valid)\n        cf_v = cf.updateMask(valid)\n\n        # Bennartz (2007) / Grosvenor et al. (2018) adiabatic CDNC (cm^-3):\n        # N_d = alpha * tau^(1/2) * r_e^(-5/2)\n        cdnc = tau_v.sqrt().multiply(re_v.pow(-2.5)).multiply(adiabatic_alpha_cm3).rename(\"cdnc\")\n\n        # Two-stream liquid cloud albedo A_c = tau / (tau + 13.3) for g = 0.85\n        ac = tau_v.divide(tau_v.add(13.3)).rename(\"cloud_albedo\")\n        # Susceptibility factor f_c * (1/3) * A_c * (1 - A_c)\n        susc = cf_v.multiply(ac).multiply(ee.Image(1.0).subtract(ac)).divide(3.0).rename(\"sw_susc\")\n        return ee.Image.cat([cdnc, susc, cf_v.rename(\"cf\")])\n\n    merged_pre = (\n        terra.filterDate(baseline_start, baseline_end)\n        .merge(aqua.filterDate(baseline_start, baseline_end))\n        .map(compute_cloud_microphysics)\n        .mean()\n        .rename([\"pre_cdnc\", \"pre_susc\", \"pre_cf\"])\n    )\n\n    merged_post = (\n        terra.filterDate(post_start, post_end)\n        .merge(aqua.filterDate(post_start, post_end))\n        .map(compute_cloud_microphysics)\n        .mean()\n        .rename([\"post_cdnc\", \"post_susc\", \"post_cf\"])\n    )\n\n    # Local Twomey shortwave radiative forcing pixel field (W m^-2):\n    # dF_SW = - S0(lat) * T_a^2 * susc * ln(post_cdnc / pre_cdnc)\n    # Using latitude-dependent annual mean TOA insolation S0(lat) ~ 415 * cos(lat) W/m^2 and T_a = 0.76\n    lat_rad = ee.Image.pixelLonLat().select(\"latitude\").multiply(math.pi / 180.0)\n    insol_wm2 = lat_rad.cos().multiply(415.0)\n    trans_sq = 0.76 * 0.76\n\n    mean_susc = merged_pre.select(\"pre_susc\").add(merged_post.select(\"post_susc\")).multiply(0.5)\n    dln_cdnc = merged_post.select(\"post_cdnc\").divide(merged_pre.select(\"pre_cdnc\")).log()\n    sw_forcing = (\n        insol_wm2.multiply(-trans_sq)\n        .multiply(mean_susc)\n        .multiply(dln_cdnc)\n        .unmask(0.0)\n        .rename(\"sw_forcing_wm2\")\n    )\n\n    stack = ee.Image.cat([merged_pre, merged_post, sw_forcing])\n\n    # Single server-side reduceRegions RPC (area-weighted mean in EPSG:4326)\n    fc_info = stack.reduceRegions(\n        collection=regions_fc,\n        reducer=ee.Reducer.mean(),\n        scale=reduction_scale_m,\n    ).getInfo()\n\n    by_reg: dict[str, dict[str, float]] = {}\n    for feat in fc_info.get(\"features\", []):\n        props = feat.get(\"properties\", {})\n        by_reg[props[\"region\"]] = props\n\n    if len(by_reg) < 4:\n        raise ValueError(\"Missing stratocumulus regional reductions from Earth Engine.\")\n\n    results_list: list[tuple[str, float, str]] = []\n    region_labels = [\n        (\"nep\", \"northeastern_pacific\"),\n        (\"sea\", \"southeastern_atlantic\"),\n        (\"sep\", \"southeastern_pacific\"),\n    ]\n\n    for short_key, full_name in region_labels:\n        p = by_reg[short_key]\n        pre_nd = float(p[\"pre_cdnc\"])\n        post_nd = float(p[\"post_cdnc\"])\n        delta_nd = post_nd - pre_nd\n        pct_nd = ((post_nd - pre_nd) / pre_nd) * 100.0 if pre_nd > 0 else 0.0\n        swf = float(p[\"sw_forcing_wm2\"])\n\n        results_list.extend([\n            (f\"{full_name}_cdnc_change\", round(delta_nd, 2), \"cm^-3\"),\n            (f\"{full_name}_cdnc_relative_change\", round(pct_nd, 2), \"%\"),\n            (f\"{full_name}_shortwave_radiative_forcing\", round(swf, 3), \"W m^-2\"),\n        ])\n\n    global_swf = float(by_reg[\"global\"][\"sw_forcing_wm2\"])\n    results_list.append((\"global_shortwave_radiative_forcing\", round(global_swf, 3), \"W m^-2\"))\n\n    xml_blocks = []\n    for name, val, units in results_list:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[0.0, -40.0], zoom=2)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2959/q2959.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load MODIS Terra Monthly Liquid Cloud Optical Thickness, Effective Radius, and Cloud Fraction (MODIS/061/MOD08_M3) for 2017 to 2019 Baseline and 2020 to 2022 Regulation Period\"]\n  N2[\"Load MODIS Aqua Monthly Liquid Cloud Optical Thickness, Effective Radius, and Cloud Fraction (MODIS/061/MYD08_M3) for 2017 to 2019 Baseline and 2020 to 2022 Regulation Period\"]\n  N3[\"Define Marine Stratocumulus Deck Regions for Northeastern Pacific, Southeastern Atlantic, Southeastern Pacific, and Global Ocean Domain\"]\n  N4[\"Apply Scale Factors and Merge Terra and Aqua Monthly Liquid Cloud Properties\"]\n  N5[\"Compute Adiabatic Cloud Droplet Number Concentration CDNC from Cloud Optical Thickness and Effective Radius and Two-Stream Cloud Albedo\"]\n  N6[\"Quantify 2020 to 2022 Minus Pre-2020 Baseline Regional CDNC Changes Across Northeastern Pacific, Southeastern Atlantic, and Southeastern Pacific Stratocumulus Decks\"]\n  N7[\"Compute Twomey Shortwave Radiative Forcing Across the Three Stratocumulus Decks and Global Domain\"]\n\n  N1 --> N4\n  N2 --> N4\n  N4 --> N5\n  N5 --> N6\n  N3 --> N6\n  N5 --> N7\n  N3 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MOD08_M3",
+    "MODIS/061/MYD08_M3"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>northeastern_pacific_cdnc_change</VARIABLE_NAME>\n  <VALUE>-5.07</VALUE>\n  <UNITS>cm^-3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>northeastern_pacific_cdnc_relative_change</VARIABLE_NAME>\n  <VALUE>-6.06</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>northeastern_pacific_shortwave_radiative_forcing</VARIABLE_NAME>\n  <VALUE>0.806</VALUE>\n  <UNITS>W m^-2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_atlantic_cdnc_change</VARIABLE_NAME>\n  <VALUE>-13.45</VALUE>\n  <UNITS>cm^-3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_atlantic_cdnc_relative_change</VARIABLE_NAME>\n  <VALUE>-16.14</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_atlantic_shortwave_radiative_forcing</VARIABLE_NAME>\n  <VALUE>2.325</VALUE>\n  <UNITS>W m^-2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_pacific_cdnc_change</VARIABLE_NAME>\n  <VALUE>-1.59</VALUE>\n  <UNITS>cm^-3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_pacific_cdnc_relative_change</VARIABLE_NAME>\n  <VALUE>-2.44</VALUE>\n  <UNITS>%</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>southeastern_pacific_shortwave_radiative_forcing</VARIABLE_NAME>\n  <VALUE>0.435</VALUE>\n  <UNITS>W m^-2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_shortwave_radiative_forcing</VARIABLE_NAME>\n  <VALUE>0.399</VALUE>\n  <UNITS>W m^-2</UNITS>\n</RESULT>\n\nScope & Calibration Note: Satellite metrics above are computed directly in Google Earth Engine from merged MODIS Terra (MODIS/061/MOD08_M3) and Aqua (MODIS/061/MYD08_M3) monthly liquid cloud optical thickness and effective radius during 2020-2022 relative to the 2017-2019 pre-regulation baseline using the adiabatic Bennartz (2007) / Grosvenor et al. (2018) CDNC retrieval and analytical two-stream Twomey shortwave cloud albedo susceptibility. Public GEE satellite archives measure total observed 2020-2022 minus baseline anomalies (which reflect both IMO 2020 shipping sulfur reductions and concurrent meteorological/ENSO and continental aerosol variability); isolating the counterfactual CDNC decrease and global ocean radiative forcing strictly attributable to IMO 2020 shipping emissions alone requires chemical-transport / GCM counterfactual modeling or meteorological machine-learning counterfactuals from external literature.",
+  "results": [
+    {
+      "variable_name": "northeastern_pacific_cdnc_change",
+      "value": -5.07,
+      "units": "cm^-3"
+    },
+    {
+      "variable_name": "northeastern_pacific_cdnc_relative_change",
+      "value": -6.06,
+      "units": "%"
+    },
+    {
+      "variable_name": "northeastern_pacific_shortwave_radiative_forcing",
+      "value": 0.806,
+      "units": "W m^-2"
+    },
+    {
+      "variable_name": "southeastern_atlantic_cdnc_change",
+      "value": -13.45,
+      "units": "cm^-3"
+    },
+    {
+      "variable_name": "southeastern_atlantic_cdnc_relative_change",
+      "value": -16.14,
+      "units": "%"
+    },
+    {
+      "variable_name": "southeastern_atlantic_shortwave_radiative_forcing",
+      "value": 2.325,
+      "units": "W m^-2"
+    },
+    {
+      "variable_name": "southeastern_pacific_cdnc_change",
+      "value": -1.59,
+      "units": "cm^-3"
+    },
+    {
+      "variable_name": "southeastern_pacific_cdnc_relative_change",
+      "value": -2.44,
+      "units": "%"
+    },
+    {
+      "variable_name": "southeastern_pacific_shortwave_radiative_forcing",
+      "value": 0.435,
+      "units": "W m^-2"
+    },
+    {
+      "variable_name": "global_shortwave_radiative_forcing",
+      "value": 0.399,
+      "units": "W m^-2"
+    }
+  ],
+  "latency_s": 12.71,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 12.71,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded MODIS Terra (MODIS/061/MOD08_M3) and Aqua (MODIS/061/MYD08_M3) monthly liquid cloud optical thickness (scale 0.01), liquid effective radius (scale 0.01 um), and cloud fraction (scale 0.0001). Computed adiabatic liquid CDNC (N_d = 1.37e4 * tau^0.5 * r_e^-2.5 cm^-3) and analytical two-stream Twomey shortwave radiative forcing for 2020-2022 relative to 2017-2019 across the Northeastern Pacific, Southeastern Atlantic, and Southeastern Pacific stratocumulus decks plus the global 60S-60N domain in a single reduceRegions RPC (12.71s). Added a transparent calibration note distinguishing directly observed GEE 2020-2022 minus baseline anomalies from model/ML counterfactual IMO-2020-attributed forcing.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD08_M3"
+    },
+    {
+      "tool": "gee_catalogue_list",
+      "query": "MYD08"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2959.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2959.py"
+    }
+  ]
+}

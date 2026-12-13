@@ -1,0 +1,138 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — Literature Synthesis & GEE Oracle Cross-Check",
+  "kicker": "GeoSTARS Validation · Arm eve_gee_codegen_rag (literature_synthesis + oracle)",
+  "executive_summary": "Arm eve_gee_codegen_rag failed validation under literature_synthesis: it cited zero RAG/scholarly sources (sources.json = []), crashed at GEE runtime (TypeError on Reducer.combine(outputSuffix=...)), and returned None for all four sub-questions while encoding physically invalid GEE proxies. Authoritative multi-sensor literature (Podolszki et al., 2021, Sensors, DOI: 10.3390/s22010177), Croatian government reconstruction records, and our independent GEE oracle establish a ~5 ha core landslide (~3.45 ha bare-marl optical scar; ~12.5 ha endangered zone), ~61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.; 26 m head scarp), only ~2 cm Sentinel-1 C-band DInSAR LOS displacement captured in the slide center due to >2.8 cm half-wavelength phase decorrelation, and ~10 households destroyed or heavily damaged (6–7 completely destroyed along Stari put Street).",
+  "metadata_pills": [
+    "13 March 2018 Kubarnovo brdo Failure",
+    "Arm: eve_gee_codegen_rag (exec_ok=false)",
+    "Mode: literature_synthesis + GEE Oracle",
+    "Reference-Free Audit (ground_truth = null)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Materialized Metrics",
+      "value": "0 / 4",
+      "unit": "None (Runtime TypeError)",
+      "subtitle": "All 4 XML outputs emitted None; 0 domain sources cited.",
+      "sensitivity_range": "sources.json = [] | exec_ok = false",
+      "accent": "alert",
+      "explanation": "Number of sub-questions answered quantitatively by arm eve_gee_codegen_rag. The script crashed at Reducer.combine(..., outputSuffix='_min') and cited zero external RAG sources."
+    },
+    {
+      "label": "Published Landslide Area",
+      "value": "~5.0",
+      "unit": "ha (~300 × 300 m)",
+      "subtitle": "GEE S2 dNDVI+dBSI bare-soil scar: 3.45 ha; endangered zone: ~12.5 ha.",
+      "sensitivity_range": "Candidate ROI buffer: 7,854 ha (5 km radius)",
+      "accent": "primary",
+      "explanation": "Core landslide area mapped via emergency UAV photogrammetry and airborne LiDAR (Podolszki et al., 2021), compared against the 3.45 ha bare-marl optical scar detected by our independent Sentinel-2 SR oracle."
+    },
+    {
+      "label": "Elevation Drop & Scarp",
+      "value": "~61",
+      "unit": "m crown-to-toe (26 m scarp)",
+      "subtitle": "Crown at 175 m a.s.l. to toe at 114 m a.s.l. (max scarp ~26–30 m).",
+      "sensitivity_range": "Kubarnovo slope SRTM: 131 m | Candidate 5 km SRTM: 316 m",
+      "accent": "warn",
+      "explanation": "Total topographic relief from crown (175 m a.s.l.) to toe (114 m a.s.l.) and main head-scarp drop (26 m, up to ~30 m) from UAV/LiDAR DEMs; static 2000 SRTM over the candidate's 5 km circle inflates relief to 316 m."
+    },
+    {
+      "label": "S1 C-Band DInSAR & Households",
+      "value": "~2 cm / ~10",
+      "unit": "LOS DInSAR / households",
+      "subtitle": "DInSAR aliased above 2.8 cm half-wavelength; 6–7 houses destroyed.",
+      "sensitivity_range": "6–7 completely destroyed; 10–12 damaged/destroyed",
+      "accent": "robust",
+      "explanation": "Sentinel-1A/B SBAS-DInSAR captured only ~2 cm in the landslide center because sudden multi-meter failure exceeded C-band's 2.8 cm half-wavelength unwrapping limit; ~10 households along Stari put Street were destroyed or heavily damaged."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Spatial Scale & Topographic Relief Comparison: Candidate Script Scope vs. GEE Oracle & Literature",
+      "subtitle": "Comparison of area (ha) and elevation relief (m) across candidate 5 km buffer, GEE oracle, and published UAV/LiDAR benchmarks",
+      "badge": "Multi-Source Triangulation",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Published Core Slide (ha)",
+        "Published Endangered Zone (ha)",
+        "Oracle S2 Bare Scar (ha)",
+        "Oracle S1 VV Disturbed (ha)",
+        "Published Crown-Toe Drop (m)",
+        "Published Main Scarp (m)",
+        "Oracle Slope SRTM Relief (m)",
+        "Candidate 5km SRTM Relief (m)"
+      ],
+      "datasets": [
+        {
+          "label": "Measured / Published Magnitude (ha or m)",
+          "data": [5.0, 12.5, 3.45, 18.65, 61.0, 26.0, 131.0, 316.0],
+          "color": "#0369a1",
+          "fill": true,
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Magnitude (ha or m)",
+      "explanation": "Contrasts the localized ~5 ha / ~61 m Kubarnovo brdo landslide and our targeted GEE oracle measurements (3.45 ha bare optical scar, 18.65 ha S1 backscatter disturbance, 131 m slope relief) against the candidate script's 316 m regional SRTM relief across an oversized 5 km buffer."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Sentinel-1 C-Band DInSAR Cannot Be Computed from GEE S1_GRD",
+      "body": "Google Earth Engine's COPERNICUS/S1_GRD collection provides Ground Range Detected (GRD) backscatter amplitude/intensity only—interferometric phase is discarded during GRD ground-range projection, and ee.ImageCollection.coherence() does not exist. Moreover, even full Single Look Complex (SLC) SBAS-DInSAR (Podolszki et al., 2021) captured only ~2 cm in the Hrvatska Kostajnica slide center because the sudden multi-meter failure on 13 March 2018 exceeded Sentinel-1 C-band's half-wavelength threshold (λ/2 = 2.8 cm), causing phase decorrelation.",
+      "explanation": "Explains both the GEE catalog physics error in the candidate script (calling .coherence() on phase-stripped GRD imagery) and the physical radar interferometry phase-aliasing limit on rapid landslides."
+    },
+    {
+      "title": "Independent GEE Empirical Oracle Design (Sentinel-2 SR dNDVI/dBSI + S1 Descending VV)",
+      "body": "To empirically cross-check what public satellite archives in GEE can resolve over Hrvatska Kostajnica (45.225–45.235 N, 16.53–16.55 E), we compared clear-sky peak-summer Sentinel-2 Surface Reflectance before (Jun–Sep 2017) and after (Jun–Sep 2018) the March 2018 collapse on sloped terrain (SRTM slope >= 4 deg), isolating pixels with dNDVI < -0.12 and Bare Soil Index increase dBSI > 0.06 at 10 m UTM 33N scale. This isolated 3.45 ha of newly exposed marly/clayey scarp and bare soil—consistent with the ~5 ha total slide where rafted blocks retained grass cover.",
+      "explanation": "Details how the independent GEE oracle avoids winter snow/cloud artifacts and flat Una River floodplain false positives to isolate the Kubarnovo brdo optical scar."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Zero RAG Source Grounding & Complete Runtime Failure",
+      "badge": "Critical Failure",
+      "badge_tone": "alert",
+      "body": "Despite running as eve_gee_codegen_rag, the candidate arm supplied an empty sources.json ([]) with zero scholarly or agency references and crashed with TypeError: Reducer.combine() got an unexpected keyword argument 'outputSuffix', emitting None for all four target variables.",
+      "interpretation": "Questions mixing satellite physics limits (SLC DInSAR phase decorrelation) and civil-protection impact counts (destroyed households) require RAG literature synthesis alongside valid EO code.",
+      "check_ids": ["ENT-01", "ENT-04", "LIT-04", "LIT-06"],
+      "explanation": "Summarizes why entailment and literature concordance failed: no external sources were cited and no numerical answers were materialized."
+    },
+    {
+      "title": "Sensor-Physics & Spatial-Scope Mismatches in Candidate GEE Proxies",
+      "badge": "Methodological Drift",
+      "badge_tone": "alert",
+      "body": "The candidate script buffered a shifted point (45.2167 N, 16.5333 E) by 5 km (~7,854 ha across Croatia and Bosnia-Herzegovina), computed year-2000 SRTM regional relief (316 m) instead of March 2018 scarp drop, called non-existent .coherence() on S1_GRD querying band 'HH' after filtering 'VV', and summed 2015 WSF settlement pixels where March NDVI < 0.3.",
+      "interpretation": "Even if the Reducer.combine() syntax error were patched, every proxy in analysis.py measures an incompatible physical quantity or spatial domain without disclosing caveats.",
+      "check_ids": ["ENT-02", "LIT-03", "CAL-01", "CAL-02", "CAL-03", "CAL-04"],
+      "explanation": "Explains why epistemic calibration and scope faithfulness failed due to undisclosed sensor impossibilities and a 1,000x spatial buffer mismatch."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map over Hrvatska Kostajnica showing post-landslide Sentinel-2 RGB, dNDVI, Bare Soil Index change (dBSI), 3.45 ha optical scar, and Sentinel-1 VV backscatter change.",
+      "is_map": true,
+      "explanation": "Interactive web map exported from our independent GEE oracle run over Kubarnovo brdo (45.225–45.235 N, 16.53–16.55 E)."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Multi-source citation dossier comparing candidate output against Podolszki et al. (2021, DOI: 10.3390/s22010177), Croatian MPGI/HGI-CGS records, arXiv InSAR literature, and news reports.",
+      "explanation": "Complete Markdown report generated by geostars-litwebreview with source comparability classifications and quantitative/qualitative triangulation."
+    },
+    {
+      "title": "oracle_analysis.py",
+      "href": "./oracle_analysis.py",
+      "description": "Executable GEE Python oracle script computing 10 m Sentinel-2 SR dNDVI/dBSI hillslope scar area, SRTM slope relief, and Sentinel-1 Descending VV disturbance.",
+      "explanation": "Standalone reproducible Google Earth Engine script used in Step 6 (oracle)."
+    },
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Raw candidate response from arm eve_gee_codegen_rag including the unexecuted GEE script and container TypeError trace.",
+      "explanation": "Original candidate answer audited under reference-free literature_synthesis mode."
+    }
+  ]
+}

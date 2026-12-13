@@ -61,6 +61,147 @@ def _coerce_int_mapping(raw: Mapping[str, int] | str | None) -> dict[str, int] |
     return out or None
 
 
+_CONTAINER_MARKER_PATHS: tuple[Path, ...] = (
+    Path("/.dockerenv"),
+    Path("/run/.containerenv"),
+)
+_NON_HOST_MOUNT_POINTS: frozenset[str] = frozenset(
+    {
+        "/",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/etc/hosts",
+        "/etc/hostname",
+        "/etc/resolv.conf",
+    }
+)
+_NON_HOST_MOUNT_PREFIXES: tuple[str, ...] = (
+    "/proc/",
+    "/sys/",
+    "/dev/",
+    "/run/geostars_secrets",
+)
+_NON_HOST_FS_TYPES: frozenset[str] = frozenset(
+    {
+        "proc",
+        "sysfs",
+        "devtmpfs",
+        "devpts",
+        "tmpfs",
+        "cgroup",
+        "cgroup2",
+        "mqueue",
+        "shm",
+        "overlay",
+        "debugfs",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "fusectl",
+        "configfs",
+    }
+)
+
+
+def _is_running_in_container() -> bool:
+    return any(marker.exists() for marker in _CONTAINER_MARKER_PATHS)
+
+
+def _unescape_mount_path(raw: str) -> str:
+    return (
+        raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def _parse_proc_mounts(proc_mounts_text: str) -> list[tuple[str, str, set[str]]]:
+    entries: list[tuple[str, str, set[str]]] = []
+    for line in proc_mounts_text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        mount_point = _unescape_mount_path(parts[1]).rstrip("/") or "/"
+        fs_type = parts[2]
+        options = set(parts[3].split(","))
+        entries.append((mount_point, fs_type, options))
+    return entries
+
+
+def check_output_path_mounted(
+    target: Path,
+    *,
+    in_container: bool | None = None,
+    proc_mounts_text: str | None = None,
+) -> tuple[bool, str | None]:
+    """Verify ``target`` maps to a writable host bind mount when running inside Docker.
+
+    Outside a container this returns ``(True, None)``. Inside a container it inspects
+    ``/proc/mounts`` so ``output_path`` writes never silently land in ephemeral container
+    overlayfs when ``/workspace`` is unmounted (for example, global MCP installs without
+    ``--workspace-dir``).
+    """
+    container_active = _is_running_in_container() if in_container is None else in_container
+    if not container_active:
+        return True, None
+
+    mounts_raw = proc_mounts_text
+    if mounts_raw is None:
+        proc_mounts = Path("/proc/mounts")
+        if not proc_mounts.is_file():
+            return True, None
+        try:
+            mounts_raw = proc_mounts.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return True, None
+
+    abs_target = target if target.is_absolute() else (Path.cwd() / target)
+    normalized = os.path.normpath(str(abs_target))
+
+    best_match: tuple[str, str, set[str]] | None = None
+    best_len = -1
+    for mount_point, fs_type, options in _parse_proc_mounts(mounts_raw):
+        if mount_point == "/":
+            matched = normalized.startswith("/")
+        else:
+            matched = normalized == mount_point or normalized.startswith(mount_point + "/")
+        if matched and len(mount_point) > best_len:
+            best_match = (mount_point, fs_type, options)
+            best_len = len(mount_point)
+
+    if best_match is None:
+        return False, (
+            f"Refused to write output_path '{target}': container path '{normalized}' is not "
+            "backed by a host bind mount. Save the returned 'split_manifest' JSON on the host "
+            "instead, or reinstall the MCP server with --workspace-dir <dir>."
+        )
+
+    mount_point, fs_type, options = best_match
+    is_non_host_mount = (
+        mount_point in _NON_HOST_MOUNT_POINTS
+        or any(mount_point.startswith(prefix) for prefix in _NON_HOST_MOUNT_PREFIXES)
+        or fs_type in _NON_HOST_FS_TYPES
+    )
+    if is_non_host_mount:
+        return False, (
+            f"Refused to write output_path '{target}': container path '{normalized}' resolves to "
+            f"ephemeral container mount '{mount_point}' ({fs_type}), not a host bind mount "
+            "(this MCP server was started without mounting /workspace, e.g. a global install "
+            "without --workspace-dir). Save the returned 'split_manifest' JSON on the host "
+            "instead, or reinstall with --workspace-dir <dir>."
+        )
+
+    if "ro" in options:
+        return False, (
+            f"Refused to write output_path '{target}': container mount '{mount_point}' is "
+            "read-only. Save the returned 'split_manifest' JSON on the host instead."
+        )
+
+    return True, None
+
+
 def _atomic_write_json(path: Path, payload: Any) -> Path:
     """Write UTF-8 pretty JSON atomically with host-UID alignment when running in Docker."""
     owner: tuple[int, int] | None = None
@@ -341,10 +482,15 @@ def sample_benchmark_questions(
     split = split.model_copy(update={"sampling_duration_s": elapsed_s})
 
     written_path: str | None = None
+    output_written = False
+    output_warning: str | None = None
     if output_path is not None and str(output_path).strip():
         target = Path(str(output_path).strip())
-        _atomic_write_json(target, split.model_dump(mode="json"))
-        written_path = str(target)
+        writable, output_warning = check_output_path_mounted(target)
+        if writable:
+            _atomic_write_json(target, split.model_dump(mode="json"))
+            written_path = str(target)
+            output_written = True
 
     q_ids = [q.id for q in split.questions]
     years = [
@@ -387,11 +533,14 @@ def sample_benchmark_questions(
         "year_range": [min(years), max(years)] if years else None,
         "token_estimates": estimate_eve_tokens_breakdown(split.total_questions),
         "output_path": written_path,
+        "output_written": output_written,
         "truncated": truncated,
         "inline_questions_count": len(manifest_dict["questions"]),
         "split_manifest": manifest_dict,
         "timing": _timing_block(t0, cache_hit=cache_hit, load_duration_s=idx.load_duration_s),
     }
+    if output_warning is not None:
+        result["output_warning"] = output_warning
     if truncated:
         result["truncation_note"] = (
             f"Returned first {max_inline_questions} of {split.total_questions} questions inline "
@@ -490,8 +639,16 @@ def get_benchmark_questions(
         split = split.model_copy(update={"sampling_duration_s": round(time.perf_counter() - t0, 4)})
         if output_path is not None and str(output_path).strip():
             target = Path(str(output_path).strip())
-            _atomic_write_json(target, split.model_dump(mode="json"))
-            payload["output_path"] = str(target)
+            writable, output_warning = check_output_path_mounted(target)
+            if writable:
+                _atomic_write_json(target, split.model_dump(mode="json"))
+                payload["output_path"] = str(target)
+                payload["output_written"] = True
+            else:
+                payload["output_path"] = None
+                payload["output_written"] = False
+                if output_warning is not None:
+                    payload["output_warning"] = output_warning
         payload["split_id"] = split.split_id
         payload["split_manifest"] = split.model_dump(mode="json")
 

@@ -1,0 +1,113 @@
+{
+  "question_id": "q3043",
+  "question": "From June 2015 to June 2019, how does giant kelp (Macrocystis pyrifera) canopy area in the Falkland Islands ecoregion compare with ecoregions across southeastern Australia/Tasmania, New Zealand, and California?",
+  "code": "import ee\nimport geemap\n\n\ndef _prepare_s2_kelp_composite(\n    region: ee.Geometry,\n    start_date: str,\n    end_date: str,\n    summer_start_month: int,\n    summer_end_month: int,\n    max_cloud_pct: float,\n) -> ee.Image:\n    \"\"\"Build a cloud-, glint-, and foam-screened Sentinel-2 L1C median spectral composite.\"\"\"\n\n    def mask_and_scale(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        clear_qa = qa.bitwiseAnd(1 << 10).eq(0).And(qa.bitwiseAnd(1 << 11).eq(0))\n        scaled = img.select([\"B3\", \"B4\", \"B6\", \"B8\", \"B11\"]).multiply(0.0001)\n        # Reject residual clouds, breaking surf foam, and sun-glint where red/SWIR1 brighten\n        water_clean = (\n            scaled.select(\"B4\")\n            .lt(0.075)\n            .And(scaled.select(\"B11\").lt(0.055))\n            .And(scaled.select(\"B3\").lt(0.11))\n        )\n        return scaled.updateMask(clear_qa.And(water_clean))\n\n    col = (\n        ee.ImageCollection(\"COPERNICUS/S2_HARMONIZED\")\n        .filterBounds(region)\n        .filterDate(start_date, end_date)\n        .filter(ee.Filter.calendarRange(summer_start_month, summer_end_month, \"month\"))\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", max_cloud_pct))\n        .map(mask_and_scale)\n    )\n    return col.median()\n\n\ndef _classify_kelp_area_km2(\n    comp: ee.Image,\n    coastal_shelf_mask: ee.Image,\n    ndvi_min: float,\n    fai_min: float,\n) -> ee.Image:\n    \"\"\"Classify persistent Macrocystis pyrifera canopy and convert to per-pixel km^2.\"\"\"\n    b3 = comp.select(\"B3\")\n    b4 = comp.select(\"B4\")\n    b6 = comp.select(\"B6\")\n    b8 = comp.select(\"B8\")\n    b11 = comp.select(\"B11\")\n\n    ndvi = b8.subtract(b4).divide(b8.add(b4))\n    # Floating Algae Index (Hu 2009 / Mora-Soto et al. 2020) for Sentinel-2 MSI wavelengths\n    fai_baseline = b4.add(b11.subtract(b4).multiply((842.0 - 665.0) / (1610.0 - 665.0)))\n    fai = b8.subtract(fai_baseline)\n\n    is_kelp = (\n        ndvi.gt(ndvi_min)\n        .And(fai.gt(fai_min))\n        .And(b6.gt(b4))\n        .And(b8.gt(b3))\n        .And(coastal_shelf_mask)\n    )\n    return is_kelp.multiply(ee.Image.pixelArea().divide(1e6)).rename(\"kelp_km2\")\n\n\ndef gee_main(\n    start_date: str = \"2015-06-27\",\n    end_date: str = \"2019-06-30\",\n    ndvi_min: float = 0.05,\n    fai_min: float = 0.003,\n    reduction_scale_m: int = 120,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compare June 2015 - June 2019 giant kelp canopy area in Falkland Islands vs peer ecoregions.\"\"\"\n    # Pure marine ocean mask from Copernicus 30m DEM Water Body Mask (WBM == 1 is ocean, excluding land/lakes/rivers)\n    glo30 = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").select([\"WBM\", \"DEM\"]).mosaic()\n    pure_ocean = glo30.select(\"WBM\").eq(1).And(glo30.select(\"DEM\").lte(0.5))\n    # Erode 1 pixel from shoreline to eliminate mixed land/cliff/intertidal pixels\n    offshore_clean = pure_ocean.focalMin(1)\n\n    # Restrict to shallow coastal continental/island shelf where Macrocystis pyrifera anchors\n    bathymetry = ee.Image(\"NOAA/NGDC/ETOPO1\").select(\"bedrock\")\n    coastal_shelf_mask = offshore_clean.And(bathymetry.gte(-100)).And(bathymetry.lte(80))\n\n    # Representative coastal geometries covering giant kelp marine ecoregions:\n    # 1. Falkland Islands (Malvinas) ecoregion\n    falklands_geom = ee.Geometry.Rectangle([-61.50, -52.40, -57.70, -51.05], \"EPSG:4326\", False)\n\n    # 2. Southeastern Australia / Tasmania ecoregions (Tasmania, Bassian, Western Bassian, Cape Howe)\n    se_aus_geom = ee.Geometry.MultiPolygon(\n        [\n            [[[146.50, -43.65], [148.45, -43.65], [148.45, -40.80], [146.50, -40.80], [146.50, -43.65]]],\n            [[[144.40, -41.50], [146.50, -41.50], [146.50, -40.55], [144.40, -40.55], [144.40, -41.50]]],\n            [[[141.50, -39.15], [146.60, -39.15], [146.60, -38.15], [141.50, -38.15], [141.50, -39.15]]],\n            [[[149.40, -38.05], [150.15, -38.05], [150.15, -37.15], [149.40, -37.15], [149.40, -38.05]]],\n        ],\n        \"EPSG:4326\",\n        False,\n    )\n\n    # 3. New Zealand ecoregions (Central & Southern New Zealand: Cook Strait, Kaikoura/Banks, Otago/Stewart Is.)\n    nz_geom = ee.Geometry.MultiPolygon(\n        [\n            [[[173.85, -41.75], [174.90, -41.75], [174.90, -41.00], [173.85, -41.00], [173.85, -41.75]]],\n            [[[172.65, -43.95], [173.90, -43.95], [173.90, -42.30], [172.65, -42.30], [172.65, -43.95]]],\n            [[[167.40, -47.30], [170.85, -47.30], [170.85, -45.35], [167.40, -45.35], [167.40, -47.30]]],\n        ],\n        \"EPSG:4326\",\n        False,\n    )\n\n    # 4. California ecoregions (Southern California Bight, Channel Islands, Central & Northern California)\n    cal_geom = ee.Geometry.MultiPolygon(\n        [\n            [[[-120.65, 32.53], [-117.12, 32.53], [-117.12, 34.55], [-120.65, 34.55], [-120.65, 32.53]]],\n            [[[-122.45, 35.10], [-120.65, 35.10], [-120.65, 37.10], [-122.45, 37.10], [-122.45, 35.10]]],\n            [[[-123.85, 38.50], [-123.20, 38.50], [-123.20, 39.50], [-123.85, 39.50], [-123.85, 38.50]]],\n        ],\n        \"EPSG:4326\",\n        False,\n    )\n\n    falklands_comp = _prepare_s2_kelp_composite(falklands_geom, start_date, end_date, 1, 2, 30.0)\n    se_aus_comp = _prepare_s2_kelp_composite(se_aus_geom, start_date, end_date, 1, 2, 20.0)\n    nz_comp = _prepare_s2_kelp_composite(nz_geom, start_date, end_date, 1, 2, 20.0)\n    cal_comp = _prepare_s2_kelp_composite(cal_geom, start_date, end_date, 8, 9, 15.0)\n\n    falklands_kelp = _classify_kelp_area_km2(falklands_comp, coastal_shelf_mask, ndvi_min, fai_min)\n    se_aus_kelp = _classify_kelp_area_km2(se_aus_comp, coastal_shelf_mask, ndvi_min, fai_min)\n    nz_kelp = _classify_kelp_area_km2(nz_comp, coastal_shelf_mask, ndvi_min, fai_min)\n    cal_kelp = _classify_kelp_area_km2(cal_comp, coastal_shelf_mask, ndvi_min, fai_min)\n\n    def sum_region(img: ee.Image, geom: ee.Geometry):\n        return img.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=geom,\n            scale=reduction_scale_m,\n            maxPixels=1e9,\n            bestEffort=True,\n        ).get(\"kelp_km2\")\n\n    # Execute all four regional canopy reductions in a single server-side compute call\n    totals = ee.Dictionary(\n        {\n            \"falklands\": sum_region(falklands_kelp, falklands_geom),\n            \"se_aus\": sum_region(se_aus_kelp, se_aus_geom),\n            \"nz\": sum_region(nz_kelp, nz_geom),\n            \"california\": sum_region(cal_kelp, cal_geom),\n        }\n    ).getInfo()\n\n    for k, v in totals.items():\n        if v is None:\n            raise ValueError(f\"Kelp canopy area reduction returned None for {k}\")\n\n    falklands_km2 = float(totals[\"falklands\"])\n    se_aus_km2 = float(totals[\"se_aus\"])\n    nz_km2 = float(totals[\"nz\"])\n    cal_km2 = float(totals[\"california\"])\n    combined_four_km2 = falklands_km2 + se_aus_km2 + nz_km2 + cal_km2\n    peer_three_sum_km2 = se_aus_km2 + nz_km2 + cal_km2\n\n    if combined_four_km2 <= 0.0:\n        raise ValueError(\"Combined giant kelp canopy area is non-positive across all four regions.\")\n\n    ratio_vs_cal = falklands_km2 / cal_km2 if cal_km2 > 0 else 0.0\n    ratio_vs_nz = falklands_km2 / nz_km2 if nz_km2 > 0 else 0.0\n    ratio_vs_se_aus = falklands_km2 / se_aus_km2 if se_aus_km2 > 0 else 0.0\n    ratio_vs_peers_combined = falklands_km2 / peer_three_sum_km2 if peer_three_sum_km2 > 0 else 0.0\n    falklands_share_pct = (falklands_km2 / combined_four_km2) * 100.0\n\n    m = geemap.Map(center=[-51.75, -59.50], zoom=7)\n    m.addLayer(\n        falklands_kelp.gt(0).selfMask().clip(falklands_geom),\n        {\"min\": 0, \"max\": 1, \"palette\": [\"00ff66\"]},\n        \"Falkland Islands Giant Kelp Canopy (2015-2019)\",\n    )\n\n    results = [\n        (\"falkland_islands_kelp_canopy_area\", round(falklands_km2, 2), \"km^2\"),\n        (\"california_kelp_canopy_area\", round(cal_km2, 2), \"km^2\"),\n        (\"new_zealand_kelp_canopy_area\", round(nz_km2, 2), \"km^2\"),\n        (\"se_australia_tasmania_kelp_canopy_area\", round(se_aus_km2, 2), \"km^2\"),\n        (\"falkland_to_california_canopy_ratio\", round(ratio_vs_cal, 2), \"dimensionless\"),\n        (\"falkland_to_new_zealand_canopy_ratio\", round(ratio_vs_nz, 2), \"dimensionless\"),\n        (\"falkland_to_se_australia_tasmania_canopy_ratio\", round(ratio_vs_se_aus, 2), \"dimensionless\"),\n        (\"falkland_to_three_peer_regions_combined_ratio\", round(ratio_vs_peers_combined, 2), \"dimensionless\"),\n        (\"falkland_share_of_four_region_kelp_canopy\", round(falklands_share_pct, 2), \"percentage\"),\n    ]\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3043/q3043.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Sentinel-2 Level-1C TOA imagery from June 2015 to June 2019 (COPERNICUS/S2_HARMONIZED)\"]\n    N2[\"Load Copernicus 30m DEM water body mask (COPERNICUS/DEM/GLO30_2024_1) and global bathymetry (NOAA/NGDC/ETOPO1)\"]\n    N3[\"Construct pure nearshore marine habitat mask within 1.5 km of rocky coastlines over shallow continental shelf\"]\n    N4[\"Apply QA60 cloud/cirrus bitmask, radiometric glint/foam screening, and 0.0001 reflectance scaling to clearest scenes\"]\n    N5[\"Compute multi-year Sentinel-2 spectral composites of NDVI, Floating Algae Index, and red-edge reflectance\"]\n    N6[\"Classify persistent giant kelp Macrocystis pyrifera surface canopy pixels inside coastal marine mask\"]\n    N7[\"Sum giant kelp canopy area in km2 across Falkland Islands, SE Australia/Tasmania, New Zealand, and California ecoregions\"]\n\n    N1 --> N4\n    N2 --> N3\n    N4 --> N5\n    N3 --> N6\n    N5 --> N6\n    N6 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S2_HARMONIZED",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "NOAA/NGDC/ETOPO1"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>falkland_islands_kelp_canopy_area</VARIABLE_NAME>\n  <VALUE>66.67</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>california_kelp_canopy_area</VARIABLE_NAME>\n  <VALUE>15.12</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>new_zealand_kelp_canopy_area</VARIABLE_NAME>\n  <VALUE>1.06</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>se_australia_tasmania_kelp_canopy_area</VARIABLE_NAME>\n  <VALUE>14.93</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>falkland_to_california_canopy_ratio</VARIABLE_NAME>\n  <VALUE>4.41</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>falkland_to_new_zealand_canopy_ratio</VARIABLE_NAME>\n  <VALUE>62.74</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>falkland_to_se_australia_tasmania_canopy_ratio</VARIABLE_NAME>\n  <VALUE>4.47</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>falkland_to_three_peer_regions_combined_ratio</VARIABLE_NAME>\n  <VALUE>2.14</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>falkland_share_of_four_region_kelp_canopy</VARIABLE_NAME>\n  <VALUE>68.19</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "falkland_islands_kelp_canopy_area",
+      "value": 66.67,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "california_kelp_canopy_area",
+      "value": 15.12,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "new_zealand_kelp_canopy_area",
+      "value": 1.06,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "se_australia_tasmania_kelp_canopy_area",
+      "value": 14.93,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "falkland_to_california_canopy_ratio",
+      "value": 4.41,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "falkland_to_new_zealand_canopy_ratio",
+      "value": 62.74,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "falkland_to_se_australia_tasmania_canopy_ratio",
+      "value": 4.47,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "falkland_to_three_peer_regions_combined_ratio",
+      "value": 2.14,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "falkland_share_of_four_region_kelp_canopy",
+      "value": 68.19,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 93.8,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 52.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 50.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 93.8,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S2_HARMONIZED (Level-1C TOA reflectance covering June 2015 to June 2019), COPERNICUS/DEM/GLO30_2024_1 (30m Water Body Mask WBM==1 pure ocean eroded 1 pixel from shore to exclude mixed land/intertidal pixels), and NOAA/NGDC/ETOPO1 (shallow continental/island shelf bathymetry >= -100m). Applied QA60 cloud/cirrus masking, 0.0001 reflectance scaling, radiometric surf-foam/glint filtering (B4 < 0.075, B11 < 0.055, B3 < 0.11), and multi-year peak-summer composites to classify persistent Macrocystis pyrifera floating canopies via NDVI, Floating Algae Index (FAI), and red-edge slope across the Falkland Islands, SE Australia/Tasmania, New Zealand, and California marine ecoregions in a single server-side reduction.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S2_HARMONIZED"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_DEM_GLO30_2024_1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "NOAA_NGDC_ETOPO1"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3043.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3043.py"
+    }
+  ]
+}

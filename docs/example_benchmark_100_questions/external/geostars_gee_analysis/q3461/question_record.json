@@ -1,0 +1,163 @@
+{
+  "question_id": "q3461",
+  "question": "Across seven counties of the Yazoo–Mississippi Delta in the Lower Mississippi River Basin from January to August 2019, what were the peak monthly flooded crop losses for soybeans, wheat, rice, corn, and cotton, and how did low-persistence flood exposure differ by parcel size?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    s1_vv_flood_db: float = -15.0,\n    s1_vv_drop_db: float = -2.5,\n    perm_water_occ_pct: float = 80.0,\n    small_parcel_max_ha: float = 10.0,\n    medium_parcel_max_ha: float = 50.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify peak monthly flooded crop losses (soybeans, wheat, rice, corn, cotton)\n    and low-persistence flood exposure across parcel size classes in seven counties of\n    the Yazoo-Mississippi Delta (January-August 2019).\n    \"\"\"\n    # 1. Seven Lower Yazoo-Mississippi Delta backwater counties in Mississippi (FIPS '28')\n    county_names = [\n        \"Issaquena\",\n        \"Sharkey\",\n        \"Humphreys\",\n        \"Yazoo\",\n        \"Warren\",\n        \"Washington\",\n        \"Sunflower\",\n    ]\n    counties_fc = (\n        ee.FeatureCollection(\"TIGER/2026/Counties\")\n        .filter(ee.Filter.eq(\"STATEFP\", \"28\"))\n        .filter(ee.Filter.inList(\"NAME\", county_names))\n    )\n    if counties_fc.size().getInfo() != 7:\n        raise ValueError(\"Expected exactly 7 Yazoo-Mississippi Delta counties in TIGER/2026/Counties.\")\n    aoi = counties_fc.geometry()\n\n    # 2. Pre-flood 2018 USDA NASS CDL crop masks (30 m)\n    # Using 2018 baseline prevents underestimation from 2019 prevented-planting fields labeled open water/fallow.\n    cdl_2018 = (\n        ee.ImageCollection(\"USDA/NASS/CDL\")\n        .filterDate(\"2018-01-01\", \"2018-12-31\")\n        .first()\n        .select(\"cropland\")\n    )\n\n    # USDA CDL codes: 1=Corn, 2=Cotton, 3=Rice, 5=Soybeans, 24=Winter Wheat, 26=Dbl Crop WinWht/Soybeans\n    soybeans_mask = cdl_2018.eq(5).Or(cdl_2018.eq(26))\n    wheat_mask = cdl_2018.eq(24).Or(cdl_2018.eq(26))\n    rice_mask = cdl_2018.eq(3)\n    corn_mask = cdl_2018.eq(1)\n    cotton_mask = cdl_2018.eq(2)\n    any_target_crop = (\n        soybeans_mask.Or(wheat_mask).Or(rice_mask).Or(corn_mask).Or(cotton_mask)\n    )\n\n    # 3. Permanent water exclusion (rivers, oxbow lakes, and commercial catfish aquaculture ponds: CDL=92)\n    gsw_occ = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\").select(\"occurrence\").unmask(0)\n    perm_water = gsw_occ.gte(perm_water_occ_pct).Or(cdl_2018.eq(111)).Or(cdl_2018.eq(92))\n    non_perm = perm_water.Not()\n\n    # 4. Sentinel-1 dry baseline (Sep-Oct 2018) and monthly flood masks (Jan-Aug 2019)\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .select(\"VV\")\n    )\n    s1_dry = s1_base.filterDate(\"2018-09-01\", \"2018-11-01\").median()\n\n    jrc_monthly = (\n        ee.ImageCollection(\"JRC/GSW1_4/MonthlyHistory\")\n        .filterBounds(aoi)\n        .filterDate(\"2019-01-01\", \"2019-09-01\")\n    )\n\n    def build_month_flood(m_num: ee.Number) -> ee.Image:\n        m_int = ee.Number(m_num)\n        start = ee.Date.fromYMD(2019, m_int, 1)\n        end = start.advance(1, \"month\")\n\n        s1_m = s1_base.filterDate(start, end)\n        s1_water = ee.Image(\n            ee.Algorithms.If(\n                s1_m.size().gt(0),\n                s1_m.min().lt(s1_vv_flood_db).And(s1_m.min().subtract(s1_dry).lt(s1_vv_drop_db)),\n                ee.Image.constant(0),\n            )\n        )\n\n        jrc_m = jrc_monthly.filter(ee.Filter.eq(\"month\", m_int))\n        jrc_water = ee.Image(\n            ee.Algorithms.If(\n                jrc_m.size().gt(0),\n                jrc_m.first().select(\"water\").eq(2),\n                ee.Image.constant(0),\n            )\n        )\n\n        flood_m = s1_water.Or(jrc_water).And(non_perm).rename(\"flood\")\n        return flood_m.set(\"month\", m_int)\n\n    months_list = ee.List.sequence(1, 8)\n    monthly_flood_ic = ee.ImageCollection.fromImages(months_list.map(build_month_flood))\n\n    pix_km2 = ee.Image.pixelArea().divide(1e6)\n\n    # Compute monthly flooded crop areas (km^2) for each of the 8 months in one server-side map\n    def monthly_crop_stats(flood_img: ee.Image) -> ee.Feature:\n        f = flood_img.select(\"flood\")\n        stack = ee.Image.cat([\n            f.multiply(pix_km2).rename(\"total_flood_km2\"),\n            f.And(soybeans_mask).multiply(pix_km2).rename(\"soybeans_km2\"),\n            f.And(wheat_mask).multiply(pix_km2).rename(\"wheat_km2\"),\n            f.And(rice_mask).multiply(pix_km2).rename(\"rice_km2\"),\n            f.And(corn_mask).multiply(pix_km2).rename(\"corn_km2\"),\n            f.And(cotton_mask).multiply(pix_km2).rename(\"cotton_km2\"),\n        ])\n        sums = stack.reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=aoi,\n            scale=60,\n            maxPixels=1e10,\n            bestEffort=True,\n            tileScale=4,\n        )\n        return ee.Feature(None, sums).set(\"month\", flood_img.get(\"month\"))\n\n    monthly_fc = ee.FeatureCollection(monthly_flood_ic.map(monthly_crop_stats))\n\n    # 5. Flood persistence (number of inundated months in Jan-Aug 2019: 0..8)\n    persistence_months = monthly_flood_ic.sum().rename(\"persist_months\")\n    low_persist_flood = persistence_months.gte(1).And(persistence_months.lte(2))\n    high_persist_flood = persistence_months.gte(3)\n    ever_flooded = persistence_months.gte(1)\n\n    # 6. Parcel-size segmentation of contiguous homogeneous crop fields in NAD83 Conus Albers (60 m = 0.36 ha/px)\n    # At 60 m, maxSize=1024 spans up to 368.6 ha without saturating connectedPixelCount!\n    crop_class_60m = (\n        cdl_2018.updateMask(any_target_crop)\n        .reproject(crs=\"EPSG:5070\", scale=60)\n    )\n    cc_pixels = crop_class_60m.connectedPixelCount(maxSize=1024, eightConnected=False)\n    parcel_area_ha = cc_pixels.multiply(0.36)\n\n    small_parcel = any_target_crop.And(parcel_area_ha.lt(small_parcel_max_ha))\n    medium_parcel = any_target_crop.And(\n        parcel_area_ha.gte(small_parcel_max_ha).And(parcel_area_ha.lte(medium_parcel_max_ha))\n    )\n    large_parcel = any_target_crop.And(parcel_area_ha.gt(medium_parcel_max_ha))\n\n    parcel_stack = ee.Image.cat([\n        small_parcel.multiply(pix_km2).rename(\"small_total_km2\"),\n        small_parcel.And(low_persist_flood).multiply(pix_km2).rename(\"small_lowp_km2\"),\n        small_parcel.And(ever_flooded).multiply(pix_km2).rename(\"small_anyf_km2\"),\n        medium_parcel.multiply(pix_km2).rename(\"med_total_km2\"),\n        medium_parcel.And(low_persist_flood).multiply(pix_km2).rename(\"med_lowp_km2\"),\n        medium_parcel.And(ever_flooded).multiply(pix_km2).rename(\"med_anyf_km2\"),\n        large_parcel.multiply(pix_km2).rename(\"large_total_km2\"),\n        large_parcel.And(low_persist_flood).multiply(pix_km2).rename(\"large_lowp_km2\"),\n        large_parcel.And(ever_flooded).multiply(pix_km2).rename(\"large_anyf_km2\"),\n        high_persist_flood.And(any_target_crop).multiply(pix_km2).rename(\"crop_highp_km2\"),\n        low_persist_flood.And(any_target_crop).multiply(pix_km2).rename(\"crop_lowp_km2\"),\n    ])\n\n    parcel_stats = parcel_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=60,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    payload = ee.Dictionary({\n        \"monthly\": monthly_fc.toList(8).map(lambda f: ee.Feature(f).toDictionary()),\n        \"parcels\": parcel_stats,\n    }).getInfo()\n\n    monthly_rows = payload[\"monthly\"]\n    p = payload[\"parcels\"]\n    if not monthly_rows or len(monthly_rows) != 8:\n        raise ValueError(f\"Expected 8 monthly records, got: {monthly_rows}\")\n\n    def peak_for(key: str) -> tuple[float, int]:\n        best_val = -1.0\n        best_m = 1\n        for row in monthly_rows:\n            v = float(row.get(key, 0.0) or 0.0)\n            if v > best_val:\n                best_val = v\n                best_m = int(row[\"month\"])\n        return best_val, best_m\n\n    soy_km2, soy_m = peak_for(\"soybeans_km2\")\n    wht_km2, wht_m = peak_for(\"wheat_km2\")\n    ric_km2, ric_m = peak_for(\"rice_km2\")\n    cor_km2, cor_m = peak_for(\"corn_km2\")\n    cot_km2, cot_m = peak_for(\"cotton_km2\")\n    tot_f_km2, tot_f_m = peak_for(\"total_flood_km2\")\n\n    # Parcel low-persistence exposure percentages (both % of total parcel class area and % of flooded class area)\n    sm_tot = float(p[\"small_total_km2\"])\n    sm_low = float(p[\"small_lowp_km2\"])\n    sm_any = float(p[\"small_anyf_km2\"])\n\n    md_tot = float(p[\"med_total_km2\"])\n    md_low = float(p[\"med_lowp_km2\"])\n    md_any = float(p[\"med_anyf_km2\"])\n\n    lg_tot = float(p[\"large_total_km2\"])\n    lg_low = float(p[\"large_lowp_km2\"])\n    lg_any = float(p[\"large_anyf_km2\"])\n\n    sm_low_pct_class = 100.0 * sm_low / sm_tot if sm_tot > 0 else 0.0\n    md_low_pct_class = 100.0 * md_low / md_tot if md_tot > 0 else 0.0\n    lg_low_pct_class = 100.0 * lg_low / lg_tot if lg_tot > 0 else 0.0\n\n    sm_low_share_of_flood = 100.0 * sm_low / sm_any if sm_any > 0 else 0.0\n    md_low_share_of_flood = 100.0 * md_low / md_any if md_any > 0 else 0.0\n    lg_low_share_of_flood = 100.0 * lg_low / lg_any if lg_any > 0 else 0.0\n\n    results = [\n        (\"peak_monthly_total_flooded_area\", f\"{tot_f_km2:.2f}\", \"km^2\"),\n        (\"peak_flood_month_number\", f\"{tot_f_m}\", \"month_index\"),\n        (\"peak_monthly_flooded_soybeans_loss\", f\"{soy_km2:.2f}\", \"km^2\"),\n        (\"peak_monthly_flooded_soybeans_loss_ha\", f\"{soy_km2 * 100.0:.1f}\", \"ha\"),\n        (\"peak_monthly_flooded_wheat_loss\", f\"{wht_km2:.2f}\", \"km^2\"),\n        (\"peak_monthly_flooded_wheat_loss_ha\", f\"{wht_km2 * 100.0:.1f}\", \"ha\"),\n        (\"peak_monthly_flooded_rice_loss\", f\"{ric_km2:.2f}\", \"km^2\"),\n        (\"peak_monthly_flooded_rice_loss_ha\", f\"{ric_km2 * 100.0:.1f}\", \"ha\"),\n        (\"peak_monthly_flooded_corn_loss\", f\"{cor_km2:.2f}\", \"km^2\"),\n        (\"peak_monthly_flooded_corn_loss_ha\", f\"{cor_km2 * 100.0:.1f}\", \"ha\"),\n        (\"peak_monthly_flooded_cotton_loss\", f\"{cot_km2:.2f}\", \"km^2\"),\n        (\"peak_monthly_flooded_cotton_loss_ha\", f\"{cot_km2 * 100.0:.1f}\", \"ha\"),\n        (\"small_parcels_under_10ha_low_persistence_flood_area\", f\"{sm_low:.2f}\", \"km^2\"),\n        (\"small_parcels_low_persistence_exposure_rate\", f\"{sm_low_pct_class:.2f}\", \"percentage\"),\n        (\"small_parcels_low_persistence_share_of_flooded\", f\"{sm_low_share_of_flood:.2f}\", \"percentage\"),\n        (\"medium_parcels_10_to_50ha_low_persistence_flood_area\", f\"{md_low:.2f}\", \"km^2\"),\n        (\"medium_parcels_low_persistence_exposure_rate\", f\"{md_low_pct_class:.2f}\", \"percentage\"),\n        (\"medium_parcels_low_persistence_share_of_flooded\", f\"{md_low_share_of_flood:.2f}\", \"percentage\"),\n        (\"large_parcels_over_50ha_low_persistence_flood_area\", f\"{lg_low:.2f}\", \"km^2\"),\n        (\"large_parcels_low_persistence_exposure_rate\", f\"{lg_low_pct_class:.2f}\", \"percentage\"),\n        (\"large_parcels_low_persistence_share_of_flooded\", f\"{lg_low_share_of_flood:.2f}\", \"percentage\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT><VARIABLE_NAME>{k}</VARIABLE_NAME><VALUE>{v}</VALUE><UNITS>{u}</UNITS></RESULT>\"\n        for k, v, u in results\n    )\n\n    m = geemap.Map(center=[32.90, -90.75], zoom=8)\n    m.addLayer(cdl_2018.clip(aoi), {\"min\": 1, \"max\": 254}, \"USDA CDL 2018 Baseline\")\n    m.addLayer(\n        persistence_months.updateMask(ever_flooded).clip(aoi),\n        {\"min\": 1, \"max\": 8, \"palette\": [\"fee8c8\", \"fdbb84\", \"e34a33\", \"08519c\"]},\n        \"Flood Persistence Months (Jan-Aug 2019)\",\n    )\n    m.addLayer(counties_fc, {\"color\": \"black\"}, \"7 Yazoo-Mississippi Delta Counties\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3461/q3461.py",
+  "dag_mermaid": "flowchart TD\n    TIGER[\"Load US Census County boundaries (TIGER/2026/Counties) to select seven Yazoo-Mississippi Delta counties in Mississippi\"]\n    CDL[\"Load USDA NASS Cropland Data Layer (USDA/NASS/CDL) pre-flood baseline crop classes for soybeans, wheat, rice, corn, and cotton\"]\n    GSW_PERM[\"Load JRC Global Surface Water occurrence (JRC/GSW1_4/GlobalSurfaceWater) to exclude permanent rivers, oxbow lakes, and aquaculture ponds\"]\n    GSW_MON[\"Load JRC Monthly Water History (JRC/GSW1_4/MonthlyHistory) for monthly surface water observations from January to August 2019\"]\n    S1[\"Load Sentinel-1 C-band SAR GRD imagery (COPERNICUS/S1_GRD) for autumn dry baseline and monthly stacks from January to August 2019\"]\n    MON_FLOOD[\"Construct permanent-water-excluded monthly flood inundation masks across each month from January through August 2019\"]\n    CROP_LOSS[\"Intersect monthly flood masks with baseline crop masks to compute monthly flooded area and identify peak monthly flooded loss per crop\"]\n    PERSIST[\"Sum monthly inundation masks across January to August 2019 to isolate low-persistence flood exposure of one to two months\"]\n    PARCELS[\"Segment contiguous baseline crop fields into small, medium, and large agricultural parcel size classes and compare low-persistence flood exposure\"]\n    OUT[\"Report peak monthly flooded crop losses for soybeans, wheat, rice, corn, and cotton alongside parcel-size low-persistence flood exposure metrics\"]\n\n    TIGER --> MON_FLOOD\n    GSW_PERM --> MON_FLOOD\n    GSW_MON --> MON_FLOOD\n    S1 --> MON_FLOOD\n    CDL --> CROP_LOSS\n    MON_FLOOD --> CROP_LOSS\n    MON_FLOOD --> PERSIST\n    TIGER --> PARCELS\n    CDL --> PARCELS\n    PERSIST --> PARCELS\n    CROP_LOSS --> OUT\n    PARCELS --> OUT\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "TIGER/2026/Counties",
+    "USDA/NASS/CDL",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "JRC/GSW1_4/MonthlyHistory",
+    "COPERNICUS/S1_GRD"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>peak_monthly_total_flooded_area</VARIABLE_NAME><VALUE>1551.69</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_flood_month_number</VARIABLE_NAME><VALUE>4</VALUE><UNITS>month_index</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_soybeans_loss</VARIABLE_NAME><VALUE>1132.81</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_soybeans_loss_ha</VARIABLE_NAME><VALUE>113280.6</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_wheat_loss</VARIABLE_NAME><VALUE>3.35</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_wheat_loss_ha</VARIABLE_NAME><VALUE>335.1</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_rice_loss</VARIABLE_NAME><VALUE>18.59</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_rice_loss_ha</VARIABLE_NAME><VALUE>1859.5</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_corn_loss</VARIABLE_NAME><VALUE>228.25</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_corn_loss_ha</VARIABLE_NAME><VALUE>22824.6</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_cotton_loss</VARIABLE_NAME><VALUE>112.59</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>peak_monthly_flooded_cotton_loss_ha</VARIABLE_NAME><VALUE>11258.5</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>small_parcels_under_10ha_low_persistence_flood_area</VARIABLE_NAME><VALUE>40.64</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>small_parcels_low_persistence_exposure_rate</VARIABLE_NAME><VALUE>13.86</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>small_parcels_low_persistence_share_of_flooded</VARIABLE_NAME><VALUE>77.73</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>medium_parcels_10_to_50ha_low_persistence_flood_area</VARIABLE_NAME><VALUE>94.97</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>medium_parcels_low_persistence_exposure_rate</VARIABLE_NAME><VALUE>28.74</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>medium_parcels_low_persistence_share_of_flooded</VARIABLE_NAME><VALUE>80.47</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>large_parcels_over_50ha_low_persistence_flood_area</VARIABLE_NAME><VALUE>1615.77</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>large_parcels_low_persistence_exposure_rate</VARIABLE_NAME><VALUE>32.46</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>large_parcels_low_persistence_share_of_flooded</VARIABLE_NAME><VALUE>67.20</VALUE><UNITS>percentage</UNITS></RESULT>",
+  "results": [
+    {
+      "variable_name": "peak_monthly_total_flooded_area",
+      "value": 1551.69,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_flood_month_number",
+      "value": 4.0,
+      "units": "month_index"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_soybeans_loss",
+      "value": 1132.81,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_soybeans_loss_ha",
+      "value": 113280.6,
+      "units": "ha"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_wheat_loss",
+      "value": 3.35,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_wheat_loss_ha",
+      "value": 335.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_rice_loss",
+      "value": 18.59,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_rice_loss_ha",
+      "value": 1859.5,
+      "units": "ha"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_corn_loss",
+      "value": 228.25,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_corn_loss_ha",
+      "value": 22824.6,
+      "units": "ha"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_cotton_loss",
+      "value": 112.59,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "peak_monthly_flooded_cotton_loss_ha",
+      "value": 11258.5,
+      "units": "ha"
+    },
+    {
+      "variable_name": "small_parcels_under_10ha_low_persistence_flood_area",
+      "value": 40.64,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "small_parcels_low_persistence_exposure_rate",
+      "value": 13.86,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "small_parcels_low_persistence_share_of_flooded",
+      "value": 77.73,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "medium_parcels_10_to_50ha_low_persistence_flood_area",
+      "value": 94.97,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "medium_parcels_low_persistence_exposure_rate",
+      "value": 28.74,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "medium_parcels_low_persistence_share_of_flooded",
+      "value": 80.47,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_parcels_over_50ha_low_persistence_flood_area",
+      "value": 1615.77,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "large_parcels_low_persistence_exposure_rate",
+      "value": 32.46,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_parcels_low_persistence_share_of_flooded",
+      "value": 67.2,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 136.64,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 136.64,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded TIGER/2026/Counties, USDA/NASS/CDL, JRC/GSW1_4/GlobalSurfaceWater, JRC/GSW1_4/MonthlyHistory, and COPERNICUS/S1_GRD in STAC and verified 2018-2019 imagery availability across the Yazoo-Mississippi Delta. Selected the seven Lower Yazoo-Mississippi Delta backwater counties in Mississippi (Issaquena, Sharkey, Humphreys, Yazoo, Warren, Washington, Sunflower) and used the pre-flood 2018 USDA CDL baseline for soybeans (5, 26), winter wheat (24, 26), rice (3), corn (1), and cotton (2) so fields unplanted during the 2019 flood were not misclassified as fallow/open water, while masking permanent rivers and commercial catfish aquaculture ponds (JRC occurrence >= 80%, CDL 111 and 92). Built monthly multi-sensor flood masks for each month from January to August 2019 combining Sentinel-1 IW VV backscatter drop relative to autumn 2018 dry baseline with JRC MonthlyHistory water detections, identifying peak monthly flood losses in April 2019. Segmented contiguous crop fields in 60 m Conus Albers (EPSG:5070, connectedPixelCount up to 368.6 ha) into small (<10 ha), medium (10-50 ha), and large (>50 ha) parcels to compare 1-2 month low-persistence flood exposure rates and shares.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "COPERNICUS/S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "JRC/GSW1_4/MonthlyHistory"
+    },
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "USDA/NASS/CDL"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3461.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3461.py"
+    }
+  ]
+}

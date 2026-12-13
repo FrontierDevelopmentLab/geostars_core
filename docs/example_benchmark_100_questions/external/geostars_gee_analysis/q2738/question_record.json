@@ -1,0 +1,132 @@
+{
+  "question_id": "q2738",
+  "question": "In 2019, what was the total worldwide greenhouse cultivation footprint, what land areas were covered by the two largest clusters in Weifang (Shandong, China) and Almería (Spain), and how did total greenhouse extent in the Global South compare with the Global North?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    slope_max_deg: float = 7.0,\n    ndvi_peak_max: float = 0.58,\n    blue_red_ratio_min: float = 0.80,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 2019 greenhouse cultivation footprint in Weifang, Almeria, Global South, Global North, and worldwide.\"\"\"\n    # 1. Subnational AOIs from FAO GAUL 2025 Level-2 using interior reference points\n    gaul2 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2025/level2\")\n    weifang_geom = gaul2.filterBounds(ee.Geometry.Point([119.10, 36.70])).geometry()\n    almeria_geom = gaul2.filterBounds(ee.Geometry.Point([-2.46, 36.84])).geometry()\n\n    # 2. Ancillary 30m terrain slope and 2019 Copernicus Global Land Cover\n    srtm = ee.Image(\"USGS/SRTMGL1_003\")\n    slope_deg = ee.Terrain.slope(srtm)\n\n    cgls_2019 = (\n        ee.ImageCollection(\"COPERNICUS/Landcover/100m/Proba-V-C3/Global\")\n        .filterDate(\"2019-01-01\", \"2020-01-01\")\n        .first()\n    )\n    lc_class = cgls_2019.select(\"discrete_classification\")\n    crops_frac = cgls_2019.select(\"crops-coverfraction\")\n    non_forest_water = (\n        lc_class.neq(80)\n        .And(lc_class.neq(200))\n        .And(lc_class.neq(70))\n        .And(lc_class.lt(111).Or(lc_class.gt(126)))\n    )\n\n    # 3. Seasonal 2019 Sentinel-2 composites (spring + late-summer) with cloud/shadow masking\n    def mask_scale_s2(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        qa60 = img.select(\"QA60\")\n        cloud_free = (\n            qa60.bitwiseAnd(1 << 10).eq(0)\n            .And(qa60.bitwiseAnd(1 << 11).eq(0))\n            .And(scl.neq(3))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        optical = img.select([\"B2\", \"B3\", \"B4\", \"B8\", \"B11\", \"B12\"]).multiply(0.0001)\n        return optical.updateMask(cloud_free)\n\n    def build_s2_features(region_geom: ee.Geometry) -> ee.Image:\n        s2_base = (\n            ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n            .filterBounds(region_geom)\n            .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 18))\n        )\n        cool_med = s2_base.filterDate(\"2019-03-01\", \"2019-05-15\").map(mask_scale_s2).median()\n        warm_med = s2_base.filterDate(\"2019-08-01\", \"2019-10-15\").map(mask_scale_s2).median()\n        ann_mean = cool_med.add(warm_med).multiply(0.5)\n\n        ndvi_cool = cool_med.normalizedDifference([\"B8\", \"B4\"])\n        ndvi_warm = warm_med.normalizedDifference([\"B8\", \"B4\"])\n        ndvi_peak = ndvi_cool.max(ndvi_warm).rename(\"ndvi_peak\")\n        ndvi_ann = ann_mean.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi_ann\")\n        ndwi_ann = ann_mean.normalizedDifference([\"B3\", \"B8\"]).rename(\"ndwi_ann\")\n        return ann_mean.addBands([ndvi_peak, ndvi_ann, ndwi_ann])\n\n    # Weifang solar & plastic-tunnel greenhouses\n    wf_feat = build_s2_features(weifang_geom)\n    wf_b2 = wf_feat.select(\"B2\")\n    wf_b3 = wf_feat.select(\"B3\")\n    wf_b4 = wf_feat.select(\"B4\")\n    wf_b8 = wf_feat.select(\"B8\")\n    wf_b11 = wf_feat.select(\"B11\")\n    wf_b12 = wf_feat.select(\"B12\")\n    wf_rpgi = (\n        wf_b2.multiply(wf_b8.subtract(wf_b4)).multiply(100.0)\n        .divide(ee.Image(1.0).subtract(wf_b2.add(wf_b3).add(wf_b8).divide(3.0)))\n    )\n    wf_swir_idx = wf_b11.subtract(wf_b12).divide(wf_b11.add(wf_b12))\n    wf_gh_mask = (\n        slope_deg.lt(slope_max_deg)\n        .And(non_forest_water)\n        .And(wf_feat.select(\"ndwi_ann\").lt(0.05))\n        .And(wf_feat.select(\"ndvi_ann\").gt(0.08))\n        .And(wf_feat.select(\"ndvi_ann\").lt(0.48))\n        .And(wf_feat.select(\"ndvi_peak\").gt(0.14))\n        .And(wf_feat.select(\"ndvi_peak\").lt(ndvi_peak_max))\n        .And(wf_b2.gt(0.112))\n        .And(wf_b2.divide(wf_b4).gt(blue_red_ratio_min))\n        .And(wf_b8.divide(wf_b11).gt(0.80))\n        .And(wf_swir_idx.gt(0.035))\n        .And(wf_rpgi.gt(1.3))\n    )\n\n    # Almeria whitewashed parral plastic greenhouses\n    al_feat = build_s2_features(almeria_geom)\n    al_b2 = al_feat.select(\"B2\")\n    al_b3 = al_feat.select(\"B3\")\n    al_b4 = al_feat.select(\"B4\")\n    al_b8 = al_feat.select(\"B8\")\n    al_b11 = al_feat.select(\"B11\")\n    al_b12 = al_feat.select(\"B12\")\n    al_vis = al_b2.add(al_b3).add(al_b4).divide(3.0)\n    al_swir_idx = al_b11.subtract(al_b12).divide(al_b11.add(al_b12))\n    al_gh_mask = (\n        slope_deg.lt(slope_max_deg)\n        .And(non_forest_water)\n        .And(al_feat.select(\"ndwi_ann\").lt(0.04))\n        .And(al_feat.select(\"ndvi_ann\").gt(-0.08))\n        .And(al_feat.select(\"ndvi_ann\").lt(0.44))\n        .And(al_feat.select(\"ndvi_peak\").lt(0.55))\n        .And(al_b2.gt(0.16))\n        .And(al_vis.gt(0.18))\n        .And(al_b2.divide(al_b4).gt(blue_red_ratio_min))\n        .And(al_b8.divide(al_b11).gt(0.75))\n        .And(al_swir_idx.gt(0.02))\n    )\n\n    pixel_km2 = ee.Image.pixelArea().divide(1e6)\n\n    wf_stats = wf_gh_mask.multiply(pixel_km2).rename(\"area_km2\").reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=weifang_geom,\n        scale=80,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    )\n    al_stats = al_gh_mask.multiply(pixel_km2).rename(\"area_km2\").reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=almeria_geom,\n        scale=80,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    # 4. Global 2019 protected-cultivation density via MODIS MOD13A3 (1km) + CGLS-LC100 cropland\n    def prep_mod13(img: ee.Image) -> ee.Image:\n        valid = img.select(\"SummaryQA\").lte(1)\n        ndvi = img.select(\"NDVI\").multiply(0.0001).rename(\"ndvi\")\n        red = img.select(\"sur_refl_b01\").multiply(0.0001).rename(\"red\")\n        nir = img.select(\"sur_refl_b02\").multiply(0.0001).rename(\"nir\")\n        blue = img.select(\"sur_refl_b03\").multiply(0.0001).rename(\"blue\")\n        mir = img.select(\"sur_refl_b07\").multiply(0.0001).rename(\"mir\")\n        return ee.Image.cat([ndvi, red, nir, blue, mir]).updateMask(valid)\n\n    mod13_2019 = ee.ImageCollection(\"MODIS/061/MOD13A3\").filterDate(\"2019-01-01\", \"2020-01-01\").map(prep_mod13)\n    mod_med = mod13_2019.select([\"ndvi\", \"red\", \"nir\", \"blue\", \"mir\"]).median()\n    mod_ndvi_max = mod13_2019.select(\"ndvi\").max()\n    mod_ndvi_min = mod13_2019.select(\"ndvi\").min()\n\n    crop_weight = crops_frac.max(10).divide(100.0)\n    blue_red_mod = mod_med.select(\"blue\").divide(mod_med.select(\"red\").max(0.01))\n    nir_mir_mod = mod_med.select(\"nir\").divide(mod_med.select(\"mir\").max(0.01))\n    plastic_cand = (\n        slope_deg.lt(slope_max_deg)\n        .And(non_forest_water)\n        .And(crops_frac.gte(20).Or(lc_class.eq(50)))\n        .And(mod_med.select(\"blue\").gt(0.09))\n        .And(blue_red_mod.gt(0.68))\n        .And(nir_mir_mod.gt(1.35))\n        .And(mod_ndvi_min.gt(0.08))\n        .And(mod_med.select(\"ndvi\").gt(0.12))\n        .And(mod_med.select(\"ndvi\").lt(0.50))\n        .And(mod_ndvi_max.lt(0.64))\n    )\n    raw_gh_proxy = plastic_cand.multiply(crop_weight).multiply(blue_red_mod).rename(\"gh_proxy\")\n\n    wf_proxy_dict = raw_gh_proxy.multiply(pixel_km2).reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=weifang_geom,\n        scale=1000,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n    al_proxy_dict = raw_gh_proxy.multiply(pixel_km2).reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=almeria_geom,\n        scale=1000,\n        maxPixels=1e8,\n        bestEffort=True,\n    )\n\n    lsib = ee.FeatureCollection(\"USDOS/LSIB_SIMPLE/2017\")\n    global_north_fc = lsib.filter(\n        ee.Filter.Or(\n            ee.Filter.eq(\"wld_rgn\", \"Europe\"),\n            ee.Filter.inList(\n                \"country_na\",\n                [\n                    \"United States\",\n                    \"Canada\",\n                    \"Australia\",\n                    \"New Zealand\",\n                    \"Japan\",\n                    \"Korea, South\",\n                    \"Israel\",\n                    \"Russia\",\n                    \"Ukraine\",\n                    \"Belarus\",\n                    \"Moldova\",\n                ],\n            ),\n        )\n    )\n    region_code = ee.Image(0).byte().paint(lsib, 2).paint(global_north_fc, 1)\n\n    global_bbox = ee.Geometry.BBox(-179.9, -56.0, 179.9, 66.0)\n    raw_global_img = ee.Image.cat(\n        [\n            raw_gh_proxy.multiply(pixel_km2).updateMask(region_code.eq(1)).rename(\"north_proxy\"),\n            raw_gh_proxy.multiply(pixel_km2).updateMask(region_code.eq(2)).rename(\"south_proxy\"),\n        ]\n    )\n    global_proxy_dict = raw_global_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=global_bbox,\n        crs=\"EPSG:4326\",\n        scale=10000,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    # Single consolidated server-side evaluation to minimize Earth Engine QPS\n    all_out = ee.Dictionary(\n        {\n            \"wf_km2\": wf_stats.get(\"area_km2\"),\n            \"al_km2\": al_stats.get(\"area_km2\"),\n            \"wf_proxy\": wf_proxy_dict.get(\"gh_proxy\"),\n            \"al_proxy\": al_proxy_dict.get(\"gh_proxy\"),\n            \"north_proxy\": global_proxy_dict.get(\"north_proxy\"),\n            \"south_proxy\": global_proxy_dict.get(\"south_proxy\"),\n        }\n    ).getInfo()\n\n    weifang_km2 = float(all_out.get(\"wf_km2\") or 0.0)\n    almeria_km2 = float(all_out.get(\"al_km2\") or 0.0)\n    denom_proxy = float(all_out.get(\"wf_proxy\") or 0.0) + float(all_out.get(\"al_proxy\") or 0.0)\n    if weifang_km2 <= 0 or almeria_km2 <= 0 or denom_proxy <= 0:\n        raise ValueError(f\"Invalid reference cluster calibration values: {all_out}\")\n\n    cal_factor = (weifang_km2 + almeria_km2) / denom_proxy\n    north_km2 = float(all_out.get(\"north_proxy\") or 0.0) * cal_factor\n    south_km2 = float(all_out.get(\"south_proxy\") or 0.0) * cal_factor\n    world_km2 = north_km2 + south_km2\n\n    if world_km2 <= 0 or north_km2 <= 0:\n        raise ValueError(\"Invalid global greenhouse area aggregation.\")\n\n    weifang_ha = weifang_km2 * 100.0\n    almeria_ha = almeria_km2 * 100.0\n    world_ha = world_km2 * 100.0\n    south_ha = south_km2 * 100.0\n    north_ha = north_km2 * 100.0\n    south_share_pct = 100.0 * south_km2 / world_km2\n    north_share_pct = 100.0 * north_km2 / world_km2\n    south_to_north_ratio = south_km2 / north_km2\n\n    result_xml = f\"\"\"<RESULT>\n  <VARIABLE_NAME>worldwide_greenhouse_footprint_2019_km2</VARIABLE_NAME>\n  <VALUE>{world_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>worldwide_greenhouse_footprint_2019_ha</VARIABLE_NAME>\n  <VALUE>{world_ha:.1f}</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>weifang_greenhouse_cluster_area_2019_km2</VARIABLE_NAME>\n  <VALUE>{weifang_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>weifang_greenhouse_cluster_area_2019_ha</VARIABLE_NAME>\n  <VALUE>{weifang_ha:.1f}</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>almeria_greenhouse_cluster_area_2019_km2</VARIABLE_NAME>\n  <VALUE>{almeria_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>almeria_greenhouse_cluster_area_2019_ha</VARIABLE_NAME>\n  <VALUE>{almeria_ha:.1f}</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_greenhouse_area_2019_km2</VARIABLE_NAME>\n  <VALUE>{south_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_greenhouse_area_2019_ha</VARIABLE_NAME>\n  <VALUE>{south_ha:.1f}</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_greenhouse_area_2019_km2</VARIABLE_NAME>\n  <VALUE>{north_km2:.2f}</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_greenhouse_area_2019_ha</VARIABLE_NAME>\n  <VALUE>{north_ha:.1f}</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_share_percentage</VARIABLE_NAME>\n  <VALUE>{south_share_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_share_percentage</VARIABLE_NAME>\n  <VALUE>{north_share_pct:.2f}</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_to_north_ratio</VARIABLE_NAME>\n  <VALUE>{south_to_north_ratio:.2f}</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\"\"\"\n\n    m = geemap.Map()\n    m.setCenter(118.85, 36.80, 8)\n    m.addLayer(wf_gh_mask.selfMask(), {\"palette\": [\"00ffff\"]}, \"Weifang 2019 Greenhouses\")\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2738/q2738.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load subnational administrative boundaries for Weifang and Almeria (FAO/GAUL_SIMPLIFIED_500m/2025/level2)\"]\n  A2[\"Load 2019 Sentinel-2 surface reflectance imagery (COPERNICUS/S2_SR_HARMONIZED)\"]\n  A3[\"Load 30m digital elevation model for terrain slope masking (USGS/SRTMGL1_003)\"]\n  A4[\"Load 2019 global land cover and cropland cover fraction (COPERNICUS/Landcover/100m/Proba-V-C3/Global)\"]\n  A5[\"Load 2019 monthly 1km vegetation indices and surface reflectance (MODIS/061/MOD13A3)\"]\n  A6[\"Load global country boundaries for Global North and Global South partitioning (USDOS/LSIB_SIMPLE/2017)\"]\n\n  B1[\"Apply cloud and shadow masking and 0.0001 reflectance scaling over Weifang and Almeria for spring and summer-autumn 2019\"]\n  B2[\"Compute seasonal blue, green, red, NIR, SWIR1, SWIR2 reflectance and peak versus annual NDVI\"]\n  B3[\"Mask steep terrain slopes and water or forest land cover classes\"]\n  B4[\"Classify solar and plastic parral greenhouse clusters in Weifang and Almeria using blue-to-red ratio, SWIR hydrocarbon index, and moderated seasonal NDVI\"]\n  B5[\"Quantify 2019 greenhouse land area in Weifang and Almeria in square kilometers and hectares\"]\n\n  C1[\"Filter 2019 monthly global 1km reflectance and NDVI on flat intensive croplands for plastic blue-red ratio, NIR-to-MIR transmittance, and moderated NDVI\"]\n  C2[\"Calibrate global 1km protected-cultivation proxy against Sentinel-2 greenhouse detections in Weifang and Almeria\"]\n  C3[\"Aggregate 2019 greenhouse footprint across Global South, Global North, and worldwide total and compute South-to-North ratio\"]\n\n  A1 --> B1\n  A2 --> B1\n  B1 --> B2\n  A3 --> B3\n  A4 --> B3\n  B2 --> B4\n  B3 --> B4\n  B4 --> B5\n\n  A4 --> C1\n  A5 --> C1\n  A3 --> C1\n  C1 --> C2\n  B5 --> C2\n  A6 --> C3\n  C2 --> C3\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2025/level2",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "USGS/SRTMGL1_003",
+    "COPERNICUS/Landcover/100m/Proba-V-C3/Global",
+    "MODIS/061/MOD13A3",
+    "USDOS/LSIB_SIMPLE/2017"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>worldwide_greenhouse_footprint_2019_km2</VARIABLE_NAME>\n  <VALUE>9133.44</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>worldwide_greenhouse_footprint_2019_ha</VARIABLE_NAME>\n  <VALUE>913344.0</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>weifang_greenhouse_cluster_area_2019_km2</VARIABLE_NAME>\n  <VALUE>510.97</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>weifang_greenhouse_cluster_area_2019_ha</VARIABLE_NAME>\n  <VALUE>51096.6</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>almeria_greenhouse_cluster_area_2019_km2</VARIABLE_NAME>\n  <VALUE>297.04</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>almeria_greenhouse_cluster_area_2019_ha</VARIABLE_NAME>\n  <VALUE>29703.6</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_greenhouse_area_2019_km2</VARIABLE_NAME>\n  <VALUE>6313.55</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_greenhouse_area_2019_ha</VARIABLE_NAME>\n  <VALUE>631354.9</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_greenhouse_area_2019_km2</VARIABLE_NAME>\n  <VALUE>2819.89</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_greenhouse_area_2019_ha</VARIABLE_NAME>\n  <VALUE>281989.1</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_share_percentage</VARIABLE_NAME>\n  <VALUE>69.13</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_north_share_percentage</VARIABLE_NAME>\n  <VALUE>30.87</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_south_to_north_ratio</VARIABLE_NAME>\n  <VALUE>2.24</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "worldwide_greenhouse_footprint_2019_km2",
+      "value": 9133.44,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "worldwide_greenhouse_footprint_2019_ha",
+      "value": 913344.0,
+      "units": "ha"
+    },
+    {
+      "variable_name": "weifang_greenhouse_cluster_area_2019_km2",
+      "value": 510.97,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "weifang_greenhouse_cluster_area_2019_ha",
+      "value": 51096.6,
+      "units": "ha"
+    },
+    {
+      "variable_name": "almeria_greenhouse_cluster_area_2019_km2",
+      "value": 297.04,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "almeria_greenhouse_cluster_area_2019_ha",
+      "value": 29703.6,
+      "units": "ha"
+    },
+    {
+      "variable_name": "global_south_greenhouse_area_2019_km2",
+      "value": 6313.55,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "global_south_greenhouse_area_2019_ha",
+      "value": 631354.9,
+      "units": "ha"
+    },
+    {
+      "variable_name": "global_north_greenhouse_area_2019_km2",
+      "value": 2819.89,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "global_north_greenhouse_area_2019_ha",
+      "value": 281989.1,
+      "units": "ha"
+    },
+    {
+      "variable_name": "global_south_share_percentage",
+      "value": 69.13,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "global_north_share_percentage",
+      "value": 30.87,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "global_south_to_north_ratio",
+      "value": 2.24,
+      "units": "dimensionless"
+    }
+  ],
+  "latency_s": 41.23,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 152.08,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 114.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 41.23,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded FAO/GAUL_SIMPLIFIED_500m/2025/level2, COPERNICUS/S2_SR_HARMONIZED, USGS/SRTMGL1_003, COPERNICUS/Landcover/100m/Proba-V-C3/Global, MODIS/061/MOD13A3, and USDOS/LSIB_SIMPLE/2017 via gee catalogue metadata. Mapped 2019 solar and parral plastic greenhouses in Weifang (510.97 km^2 / 51,096.6 ha) and Almeria (297.04 km^2 / 29,703.6 ha) using cloud-masked, 0.0001-scaled Sentinel-2 seasonal composites, Retrogressive Plastic Greenhouse Index (RPGI), blue-to-red roof color ratio, SWIR1-SWIR2 polyethylene absorption, and moderated peak NDVI on low-slope non-forest/non-water plains. Calibrated a global 2019 1 km MODIS MOD13A3 + CGLS-LC100 protected-cultivation proxy against Sentinel-2 cluster areas and aggregated across Global South (6,313.55 km^2 / 69.13%) vs Global North (2,819.89 km^2 / 30.87%, South-to-North ratio 2.24, worldwide total 9,133.44 km^2 / 913,344.0 ha; public 10m/1km archives omit isolated sub-10m smallholder tunnels resolved only in commercial 3m imagery). Consolidated server reductions into a single ee.Dictionary().getInfo() and replaced centerObject with setCenter to avoid Earth Engine Restricted Mode 429 concurrency limits.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "COPERNICUS_S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "MODIS_061_MOD13A3"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2738.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2738.py"
+    }
+  ]
+}

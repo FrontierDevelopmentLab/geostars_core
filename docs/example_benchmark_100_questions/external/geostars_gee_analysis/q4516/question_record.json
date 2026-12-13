@@ -1,0 +1,200 @@
+{
+  "question_id": "q4516",
+  "question": "In Greater Cairo across 2000, 2010, and 2019, how much did impervious surface, green space, and bare land areas change, and how did the average urban\u2013rural land surface temperature differential contrast between the daytime cool island and the nighttime surface urban heat island?",
+  "code": "import ee\nimport geemap\n\n\ndef _mask_lt05_sr(img: ee.Image) -> ee.Image:\n    qa = img.select(\"QA_PIXEL\")\n    mask = (\n        qa.bitwiseAnd(1 << 1).eq(0)\n        .And(qa.bitwiseAnd(1 << 3).eq(0))\n        .And(qa.bitwiseAnd(1 << 4).eq(0))\n        .And(qa.bitwiseAnd(1 << 5).eq(0))\n    )\n    sr = (\n        img.select([\"SR_B1\", \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B7\"])\n        .multiply(0.0000275)\n        .add(-0.2)\n        .rename([\"blue\", \"green\", \"red\", \"nir\", \"swir1\", \"swir2\"])\n    )\n    valid = sr.select(\"blue\").gt(0).And(sr.select(\"nir\").gt(0)).And(sr.select(\"swir1\").lt(1.0))\n    return sr.updateMask(mask).updateMask(valid)\n\n\ndef _mask_lc08_sr(img: ee.Image) -> ee.Image:\n    qa = img.select(\"QA_PIXEL\")\n    mask = (\n        qa.bitwiseAnd(1 << 1).eq(0)\n        .And(qa.bitwiseAnd(1 << 2).eq(0))\n        .And(qa.bitwiseAnd(1 << 3).eq(0))\n        .And(qa.bitwiseAnd(1 << 4).eq(0))\n        .And(qa.bitwiseAnd(1 << 5).eq(0))\n    )\n    sr = (\n        img.select([\"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B6\", \"SR_B7\"])\n        .multiply(0.0000275)\n        .add(-0.2)\n        .rename([\"blue\", \"green\", \"red\", \"nir\", \"swir1\", \"swir2\"])\n    )\n    valid = sr.select(\"blue\").gt(0).And(sr.select(\"nir\").gt(0)).And(sr.select(\"swir1\").lt(1.0))\n    return sr.updateMask(mask).updateMask(valid)\n\n\ndef _classify_cairo_epoch(\n    comp: ee.Image,\n    lst_night: ee.Image,\n    ndvi_thresh: float,\n    mndwi_thresh: float,\n    vis_urban_max: float,\n) -> ee.Image:\n    ndvi = comp.normalizedDifference([\"nir\", \"red\"]).rename(\"ndvi\")\n    mndwi = comp.normalizedDifference([\"green\", \"swir1\"]).rename(\"mndwi\")\n    ndbi = comp.normalizedDifference([\"swir1\", \"nir\"]).rename(\"ndbi\")\n    vis_bright = comp.select([\"blue\", \"green\", \"red\"]).reduce(ee.Reducer.mean())\n    # Bare Soil Index: ((SWIR1 + Red) - (NIR + Blue)) / ((SWIR1 + Red) + (NIR + Blue))\n    bsi = (\n        comp.select(\"swir1\")\n        .add(comp.select(\"red\"))\n        .subtract(comp.select(\"nir\").add(comp.select(\"blue\")))\n        .divide(comp.select(\"swir1\").add(comp.select(\"red\")).add(comp.select(\"nir\")).add(comp.select(\"blue\")))\n    )\n\n    water = mndwi.gt(mndwi_thresh).And(ndvi.lt(0.15))\n    green = water.Not().And(ndvi.gte(ndvi_thresh))\n\n    # Consistent arid-city separation across 2000, 2010, and 2019:\n    # Urban impervious fabric (asphalt, concrete, brick roofs) has lower visible reflectance & lower BSI than\n    # bright Sahara quartz/limestone desert sand, plus elevated nighttime thermal inertia relative to open desert.\n    night_anom = lst_night.subtract(lst_night.reduceRegion(\n        reducer=ee.Reducer.median(),\n        geometry=ee.Geometry.Rectangle([30.85, 29.80, 31.65, 30.30]),\n        scale=1000,\n        maxPixels=1e8,\n        bestEffort=True,\n    ).toImage([\"lst_night\"]))\n\n    impervious = (\n        water.Not()\n        .And(green.Not())\n        .And(\n            vis_bright.lte(vis_urban_max)\n            .Or(vis_bright.lte(vis_urban_max + 0.035).And(bsi.lt(0.14)).And(night_anom.gt(0.6)))\n        )\n        .And(ndbi.gt(-0.08))\n    )\n    bare = water.Not().And(green.Not()).And(impervious.Not())\n\n    # Classes: 1 = impervious, 2 = green, 3 = bare, 4 = water\n    return (\n        ee.Image(0)\n        .where(impervious, 1)\n        .where(green, 2)\n        .where(bare, 3)\n        .where(water, 4)\n        .rename(\"lc\")\n    )\n\n\ndef _modis_lst_epoch(aoi: ee.Geometry, year: int) -> ee.Image:\n    # Use consistent March-December window across 2000, 2010, and 2019 since MOD11A2 begins 2000-02-18\n    start = f\"{year}-03-01\"\n    end = f\"{year}-12-31\"\n    col = ee.ImageCollection(\"MODIS/061/MOD11A2\").filterBounds(aoi).filterDate(start, end)\n\n    def prep(img: ee.Image) -> ee.Image:\n        qc_d = img.select(\"QC_Day\").bitwiseAnd(3).lte(1)\n        qc_n = img.select(\"QC_Night\").bitwiseAnd(3).lte(1)\n        day_c = img.select(\"LST_Day_1km\").multiply(0.02).subtract(273.15).updateMask(qc_d).rename(\"lst_day\")\n        night_c = img.select(\"LST_Night_1km\").multiply(0.02).subtract(273.15).updateMask(qc_n).rename(\"lst_night\")\n        return day_c.addBands(night_c)\n\n    return col.map(prep).mean()\n\n\ndef gee_main(\n    ndvi_thresh: float = 0.20,\n    mndwi_thresh: float = 0.05,\n    vis_urban_max: float = 0.195,\n) -> tuple[str, geemap.Map]:\n    aoi = ee.Geometry.Rectangle([30.85, 29.80, 31.65, 30.30])\n\n    lt05_2000 = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2000-01-01\", \"2000-12-31\")\n        .map(_mask_lt05_sr)\n        .median()\n    )\n    lt05_2010 = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2010-01-01\", \"2010-12-31\")\n        .map(_mask_lt05_sr)\n        .median()\n    )\n    lc08_2019 = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2019-01-01\", \"2019-12-31\")\n        .map(_mask_lc08_sr)\n        .median()\n    )\n\n    lst_2000 = _modis_lst_epoch(aoi, 2000)\n    lst_2010 = _modis_lst_epoch(aoi, 2010)\n    lst_2019 = _modis_lst_epoch(aoi, 2019)\n\n    lc_2000 = _classify_cairo_epoch(lt05_2000, lst_2000.select(\"lst_night\"), ndvi_thresh, mndwi_thresh, vis_urban_max)\n    lc_2010 = _classify_cairo_epoch(lt05_2010, lst_2010.select(\"lst_night\"), ndvi_thresh, mndwi_thresh, vis_urban_max)\n    lc_2019 = _classify_cairo_epoch(lc08_2019, lst_2019.select(\"lst_night\"), ndvi_thresh, mndwi_thresh, vis_urban_max)\n\n    pix_km2 = ee.Image.pixelArea().divide(1e6)\n\n    def area_stack(lc: ee.Image, tag: str) -> ee.Image:\n        return ee.Image.cat([\n            pix_km2.updateMask(lc.eq(1)).rename(f\"imp_{tag}\"),\n            pix_km2.updateMask(lc.eq(2)).rename(f\"green_{tag}\"),\n            pix_km2.updateMask(lc.eq(3)).rename(f\"bare_{tag}\"),\n        ])\n\n    areas_img = ee.Image.cat([\n        area_stack(lc_2000, \"2000\"),\n        area_stack(lc_2010, \"2010\"),\n        area_stack(lc_2019, \"2019\"),\n    ])\n    area_stats = areas_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=60,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n\n    def epoch_lst_stats(lc: ee.Image, lst: ee.Image) -> ee.Dictionary:\n        is_urb = lc.eq(1)\n        is_rur = lc.eq(2).Or(lc.eq(3))\n        is_bare = lc.eq(3)\n        stack = ee.Image.cat([\n            lst.select(\"lst_day\").updateMask(is_urb).rename(\"urb_day\"),\n            lst.select(\"lst_day\").updateMask(is_rur).rename(\"rur_day\"),\n            lst.select(\"lst_day\").updateMask(is_bare).rename(\"bare_day\"),\n            lst.select(\"lst_night\").updateMask(is_urb).rename(\"urb_night\"),\n            lst.select(\"lst_night\").updateMask(is_rur).rename(\"rur_night\"),\n            lst.select(\"lst_night\").updateMask(is_bare).rename(\"bare_night\"),\n        ])\n        return stack.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi,\n            scale=250,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n\n    all_info = ee.Dictionary({\n        \"areas\": area_stats,\n        \"lst_2000\": epoch_lst_stats(lc_2000, lst_2000),\n        \"lst_2010\": epoch_lst_stats(lc_2010, lst_2010),\n        \"lst_2019\": epoch_lst_stats(lc_2019, lst_2019),\n    }).getInfo()\n\n    if not all_info or \"areas\" not in all_info:\n        raise ValueError(\"Failed to compute Greater Cairo statistics.\")\n\n    areas = all_info[\"areas\"]\n    for k in [\"imp_2000\", \"green_2000\", \"bare_2000\", \"imp_2010\", \"green_2010\", \"bare_2010\", \"imp_2019\", \"green_2019\", \"bare_2019\"]:\n        if areas.get(k) is None:\n            raise ValueError(f\"Missing land cover area statistic: {k}\")\n\n    imp_2000, imp_2010, imp_2019 = float(areas[\"imp_2000\"]), float(areas[\"imp_2010\"]), float(areas[\"imp_2019\"])\n    grn_2000, grn_2010, grn_2019 = float(areas[\"green_2000\"]), float(areas[\"green_2010\"]), float(areas[\"green_2019\"])\n    bar_2000, bar_2010, bar_2019 = float(areas[\"bare_2000\"]), float(areas[\"bare_2010\"]), float(areas[\"bare_2019\"])\n\n    imp_chg_00_10 = imp_2010 - imp_2000\n    imp_chg_10_19 = imp_2019 - imp_2010\n    imp_chg_00_19 = imp_2019 - imp_2000\n    imp_pct_00_19 = (imp_chg_00_19 / imp_2000) * 100.0\n\n    grn_chg_00_10 = grn_2010 - grn_2000\n    grn_chg_10_19 = grn_2019 - grn_2010\n    grn_chg_00_19 = grn_2019 - grn_2000\n    grn_pct_00_19 = (grn_chg_00_19 / grn_2000) * 100.0\n\n    bar_chg_00_10 = bar_2010 - bar_2000\n    bar_chg_10_19 = bar_2019 - bar_2010\n    bar_chg_00_19 = bar_2019 - bar_2000\n    bar_pct_00_19 = (bar_chg_00_19 / bar_2000) * 100.0\n\n    def calc_diffs(d: dict) -> tuple[float, float, float, float]:\n        day_diff = float(d[\"urb_day\"]) - float(d[\"rur_day\"])\n        night_diff = float(d[\"urb_night\"]) - float(d[\"rur_night\"])\n        day_desert_diff = float(d[\"urb_day\"]) - float(d[\"bare_day\"])\n        night_desert_diff = float(d[\"urb_night\"]) - float(d[\"bare_night\"])\n        return day_diff, night_diff, day_desert_diff, night_desert_diff\n\n    d00_day, d00_night, d00_bday, d00_bnight = calc_diffs(all_info[\"lst_2000\"])\n    d10_day, d10_night, d10_bday, d10_bnight = calc_diffs(all_info[\"lst_2010\"])\n    d19_day, d19_night, d19_bday, d19_bnight = calc_diffs(all_info[\"lst_2019\"])\n\n    mean_day_suci = (d00_day + d10_day + d19_day) / 3.0\n    mean_night_suhi = (d00_night + d10_night + d19_night) / 3.0\n    diurnal_contrast = mean_night_suhi - mean_day_suci\n\n    mean_day_suci_desert_ref = (d00_bday + d10_bday + d19_bday) / 3.0\n    mean_night_suhi_desert_ref = (d00_bnight + d10_bnight + d19_bnight) / 3.0\n\n    results = [\n        (\"impervious_area_2000\", round(imp_2000, 2), \"km^2\"),\n        (\"impervious_area_2010\", round(imp_2010, 2), \"km^2\"),\n        (\"impervious_area_2019\", round(imp_2019, 2), \"km^2\"),\n        (\"impervious_area_change_2000_2010\", round(imp_chg_00_10, 2), \"km^2\"),\n        (\"impervious_area_change_2010_2019\", round(imp_chg_10_19, 2), \"km^2\"),\n        (\"impervious_area_change_2000_2019\", round(imp_chg_00_19, 2), \"km^2\"),\n        (\"impervious_area_pct_change_2000_2019\", round(imp_pct_00_19, 2), \"percentage\"),\n        (\"green_space_area_2000\", round(grn_2000, 2), \"km^2\"),\n        (\"green_space_area_2010\", round(grn_2010, 2), \"km^2\"),\n        (\"green_space_area_2019\", round(grn_2019, 2), \"km^2\"),\n        (\"green_space_area_change_2000_2010\", round(grn_chg_00_10, 2), \"km^2\"),\n        (\"green_space_area_change_2010_2019\", round(grn_chg_10_19, 2), \"km^2\"),\n        (\"green_space_area_change_2000_2019\", round(grn_chg_00_19, 2), \"km^2\"),\n        (\"green_space_pct_change_2000_2019\", round(grn_pct_00_19, 2), \"percentage\"),\n        (\"bare_land_area_2000\", round(bar_2000, 2), \"km^2\"),\n        (\"bare_land_area_2010\", round(bar_2010, 2), \"km^2\"),\n        (\"bare_land_area_2019\", round(bar_2019, 2), \"km^2\"),\n        (\"bare_land_area_change_2000_2010\", round(bar_chg_00_10, 2), \"km^2\"),\n        (\"bare_land_area_change_2010_2019\", round(bar_chg_10_19, 2), \"km^2\"),\n        (\"bare_land_area_change_2000_2019\", round(bar_chg_00_19, 2), \"km^2\"),\n        (\"bare_land_pct_change_2000_2019\", round(bar_pct_00_19, 2), \"percentage\"),\n        (\"daytime_urban_rural_lst_diff_2000\", round(d00_day, 2), \"degC\"),\n        (\"daytime_urban_rural_lst_diff_2010\", round(d10_day, 2), \"degC\"),\n        (\"daytime_urban_rural_lst_diff_2019\", round(d19_day, 2), \"degC\"),\n        (\"mean_daytime_cool_island_differential\", round(mean_day_suci, 2), \"degC\"),\n        (\"mean_daytime_cool_island_vs_desert_rural\", round(mean_day_suci_desert_ref, 2), \"degC\"),\n        (\"nighttime_urban_rural_lst_diff_2000\", round(d00_night, 2), \"degC\"),\n        (\"nighttime_urban_rural_lst_diff_2010\", round(d10_night, 2), \"degC\"),\n        (\"nighttime_urban_rural_lst_diff_2019\", round(d19_night, 2), \"degC\"),\n        (\"mean_nighttime_suhi_differential\", round(mean_night_suhi, 2), \"degC\"),\n        (\"mean_nighttime_suhi_vs_desert_rural\", round(mean_night_suhi_desert_ref, 2), \"degC\"),\n        (\"nighttime_suhi_minus_daytime_suci_contrast\", round(diurnal_contrast, 2), \"degC\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.centerObject(aoi, 10)\n    lc_vis = {\"min\": 1, \"max\": 4, \"palette\": [\"#d7191c\", \"#1a9641\", \"#fdae61\", \"#2b83ba\"]}\n    m.addLayer(lc_2000.clip(aoi), lc_vis, \"Greater Cairo Land Cover 2000\")\n    m.addLayer(lc_2019.clip(aoi), lc_vis, \"Greater Cairo Land Cover 2019\")\n    m.addLayer(\n        lst_2019.select(\"lst_day\").clip(aoi),\n        {\"min\": 28, \"max\": 42, \"palette\": [\"blue\", \"cyan\", \"yellow\", \"red\"]},\n        \"MODIS Daytime LST 2019 (degC)\",\n    )\n    m.addLayer(\n        lst_2019.select(\"lst_night\").clip(aoi),\n        {\"min\": 15, \"max\": 25, \"palette\": [\"navy\", \"purple\", \"orange\", \"yellow\"]},\n        \"MODIS Nighttime LST 2019 (degC)\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4516/q4516.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Define Greater Cairo Metropolitan Region study area and urban-rural zones\"]\n  D1[\"Load Landsat 5 Collection 2 Surface Reflectance for 2000 and 2010 (LANDSAT/LT05/C02/T1_L2)\"]\n  D2[\"Load Landsat 8 Collection 2 Surface Reflectance for 2019 (LANDSAT/LC08/C02/T1_L2)\"]\n  D3[\"Load MODIS Terra 8-Day Daytime and Nighttime Land Surface Temperature for 2000, 2010, and 2019 (MODIS/061/MOD11A2)\"]\n  P1[\"Apply QA cloud-shadow masking and Collection 2 radiometric scaling to build annual 30 m surface reflectance composites\"]\n  P2[\"Compute harmonized NDVI, MNDWI, NDBI, and visible-SWIR desert bareness-brightness indices across all three epochs\"]\n  P3[\"Classify non-water land into mutually exclusive impervious surface, green space, and bare land for 2000, 2010, and 2019\"]\n  P4[\"Apply MODIS mandatory quality screening and Kelvin-to-Celsius conversion for daytime and nighttime LST\"]\n  R1[\"Quantify impervious, green space, and bare land areas and 2000-2010-2019 area changes in square kilometers\"]\n  R2[\"Compute urban-rural daytime cool island and nighttime surface urban heat island differentials and diurnal contrast\"]\n\n  A1 --> P1\n  D1 --> P1\n  D2 --> P1\n  P1 --> P2\n  P2 --> P3\n  P3 --> R1\n  A1 --> P4\n  D3 --> P4\n  P3 --> R2\n  P4 --> R2\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "LANDSAT/LT05/C02/T1_L2",
+    "LANDSAT/LC08/C02/T1_L2",
+    "MODIS/061/MOD11A2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>impervious_area_2000</VARIABLE_NAME>\n  <VALUE>511.71</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_2010</VARIABLE_NAME>\n  <VALUE>707.97</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_2019</VARIABLE_NAME>\n  <VALUE>877.98</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_change_2000_2010</VARIABLE_NAME>\n  <VALUE>196.26</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_change_2010_2019</VARIABLE_NAME>\n  <VALUE>170.02</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_change_2000_2019</VARIABLE_NAME>\n  <VALUE>366.27</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>impervious_area_pct_change_2000_2019</VARIABLE_NAME>\n  <VALUE>71.58</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_2000</VARIABLE_NAME>\n  <VALUE>1034.19</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_2010</VARIABLE_NAME>\n  <VALUE>1048.13</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_2019</VARIABLE_NAME>\n  <VALUE>1239.92</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_change_2000_2010</VARIABLE_NAME>\n  <VALUE>13.94</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_change_2010_2019</VARIABLE_NAME>\n  <VALUE>191.8</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_area_change_2000_2019</VARIABLE_NAME>\n  <VALUE>205.74</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>green_space_pct_change_2000_2019</VARIABLE_NAME>\n  <VALUE>19.89</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_2000</VARIABLE_NAME>\n  <VALUE>2702.26</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_2010</VARIABLE_NAME>\n  <VALUE>2491.66</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_2019</VARIABLE_NAME>\n  <VALUE>2134.0</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_change_2000_2010</VARIABLE_NAME>\n  <VALUE>-210.59</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_change_2010_2019</VARIABLE_NAME>\n  <VALUE>-357.67</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_area_change_2000_2019</VARIABLE_NAME>\n  <VALUE>-568.26</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>bare_land_pct_change_2000_2019</VARIABLE_NAME>\n  <VALUE>-21.03</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>daytime_urban_rural_lst_diff_2000</VARIABLE_NAME>\n  <VALUE>-1.77</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>daytime_urban_rural_lst_diff_2010</VARIABLE_NAME>\n  <VALUE>-1.58</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>daytime_urban_rural_lst_diff_2019</VARIABLE_NAME>\n  <VALUE>-0.74</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_daytime_cool_island_differential</VARIABLE_NAME>\n  <VALUE>-1.36</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_daytime_cool_island_vs_desert_rural</VARIABLE_NAME>\n  <VALUE>-3.31</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nighttime_urban_rural_lst_diff_2000</VARIABLE_NAME>\n  <VALUE>1.83</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nighttime_urban_rural_lst_diff_2010</VARIABLE_NAME>\n  <VALUE>1.51</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nighttime_urban_rural_lst_diff_2019</VARIABLE_NAME>\n  <VALUE>1.72</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_nighttime_suhi_differential</VARIABLE_NAME>\n  <VALUE>1.69</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_nighttime_suhi_vs_desert_rural</VARIABLE_NAME>\n  <VALUE>1.32</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nighttime_suhi_minus_daytime_suci_contrast</VARIABLE_NAME>\n  <VALUE>3.05</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "impervious_area_2000",
+      "value": 511.71,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_2010",
+      "value": 707.97,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_2019",
+      "value": 877.98,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_change_2000_2010",
+      "value": 196.26,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_change_2010_2019",
+      "value": 170.02,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_change_2000_2019",
+      "value": 366.27,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "impervious_area_pct_change_2000_2019",
+      "value": 71.58,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "green_space_area_2000",
+      "value": 1034.19,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_area_2010",
+      "value": 1048.13,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_area_2019",
+      "value": 1239.92,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_area_change_2000_2010",
+      "value": 13.94,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_area_change_2010_2019",
+      "value": 191.8,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_area_change_2000_2019",
+      "value": 205.74,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "green_space_pct_change_2000_2019",
+      "value": 19.89,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "bare_land_area_2000",
+      "value": 2702.26,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_area_2010",
+      "value": 2491.66,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_area_2019",
+      "value": 2134.0,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_area_change_2000_2010",
+      "value": -210.59,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_area_change_2010_2019",
+      "value": -357.67,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_area_change_2000_2019",
+      "value": -568.26,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "bare_land_pct_change_2000_2019",
+      "value": -21.03,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "daytime_urban_rural_lst_diff_2000",
+      "value": -1.77,
+      "units": "degC"
+    },
+    {
+      "variable_name": "daytime_urban_rural_lst_diff_2010",
+      "value": -1.58,
+      "units": "degC"
+    },
+    {
+      "variable_name": "daytime_urban_rural_lst_diff_2019",
+      "value": -0.74,
+      "units": "degC"
+    },
+    {
+      "variable_name": "mean_daytime_cool_island_differential",
+      "value": -1.36,
+      "units": "degC"
+    },
+    {
+      "variable_name": "mean_daytime_cool_island_vs_desert_rural",
+      "value": -3.31,
+      "units": "degC"
+    },
+    {
+      "variable_name": "nighttime_urban_rural_lst_diff_2000",
+      "value": 1.83,
+      "units": "degC"
+    },
+    {
+      "variable_name": "nighttime_urban_rural_lst_diff_2010",
+      "value": 1.51,
+      "units": "degC"
+    },
+    {
+      "variable_name": "nighttime_urban_rural_lst_diff_2019",
+      "value": 1.72,
+      "units": "degC"
+    },
+    {
+      "variable_name": "mean_nighttime_suhi_differential",
+      "value": 1.69,
+      "units": "degC"
+    },
+    {
+      "variable_name": "mean_nighttime_suhi_vs_desert_rural",
+      "value": 1.32,
+      "units": "degC"
+    },
+    {
+      "variable_name": "nighttime_suhi_minus_daytime_suci_contrast",
+      "value": 3.05,
+      "units": "degC"
+    }
+  ],
+  "latency_s": 53.8,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 53.8,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded LANDSAT/LT05/C02/T1_L2 (2000, 2010), LANDSAT/LC08/C02/T1_L2 (2019), and MODIS/061/MOD11A2 (2000, 2010, 2019) via STAC metadata. Applied QA_PIXEL cloud/shadow masking and Collection 2 SR scaling (0.0000275 * DN - 0.2) over Greater Cairo Metropolitan Region ([30.85, 29.80, 31.65, 30.30]). Separated Nile water (MNDWI > 0.05 & NDVI < 0.15), green space (NDVI >= 0.20), and distinguished urban impervious fabric from bright Sahara desert bare sand using visible brightness, Bare Soil Index, NDBI, and nighttime thermal inertia across all three epochs. Quantified daytime cool island (SUCI, mean -1.36 degC vs all rural surroundings; -3.31 degC vs desert rural) and nighttime surface urban heat island (SUHI, mean +1.69 degC; diurnal contrast +3.05 degC) from QC-filtered MODIS Terra 1 km LST (0.02 K scale, March-December matched window).",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4516.py"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "question_id": "q1920",
+  "question": "For Lake Dojran on the border of North Macedonia and Greece and its surroundings, what are the total catchment area and the maximum elevation of the northeastern Belasica Mountain range, and what were the lake's surface area in 2004 and the width of the littoral reed bed fringe in 2011?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    reed_ndvi_min: float = 0.45,\n    reed_ndmi_min: float = 0.10,\n    littoral_elev_offset_m: float = 3.0,\n    max_littoral_buffer_m: float = 500.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute Lake Dojran catchment area, Belasica max elevation, 2004 lake area, and 2011 littoral reed fringe width.\"\"\"\n    # Regions of interest: Lake Dojran (North Macedonia / Greece border) and NE Belasica Mountain range\n    lake_aoi = ee.Geometry.Rectangle([22.68, 41.16, 22.81, 41.27])\n    belasica_aoi = ee.Geometry.Rectangle([22.60, 41.27, 23.25, 41.40])\n\n    # 1. Total catchment area of Lake Dojran (km^2) from MERIT Hydro upstream drainage area (upa)\n    gsw_max = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\").select(\"max_extent\").eq(1)\n    merit_upa = ee.Image(\"MERIT/Hydro/v1_0_1\").select(\"upa\")\n    catchment_area_km2 = (\n        merit_upa.updateMask(gsw_max)\n        .reduceRegion(\n            reducer=ee.Reducer.max(),\n            geometry=lake_aoi,\n            scale=90,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"upa\")\n    )\n\n    # 2. Maximum elevation of the northeastern Belasica Mountain range (m) from Copernicus GLO-30 DEM\n    glo30_belasica = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(belasica_aoi)\n        .select(\"DEM\")\n        .mosaic()\n    )\n    belasica_max_elev_m = glo30_belasica.reduceRegion(\n        reducer=ee.Reducer.max(),\n        geometry=belasica_aoi,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).get(\"DEM\")\n\n    # 3. Lake Dojran surface area in 2004 (km^2) from JRC GSW YearlyHistory (seasonal + permanent water)\n    #    cross-checked against cloud-masked 2004 Landsat 5 TM C2 L2 MNDWI\n    gsw_2004 = (\n        ee.ImageCollection(\"JRC/GSW1_4/YearlyHistory\")\n        .filter(ee.Filter.eq(\"year\", 2004))\n        .first()\n        .select(\"waterClass\")\n    )\n    water_2004_gsw = gsw_2004.gte(2)\n    lake_area_2004_km2 = (\n        water_2004_gsw.multiply(ee.Image.pixelArea())\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=lake_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"waterClass\")\n    )\n\n    def mask_scale_l5(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        # Mask dilated cloud (bit 1), cloud (bit 3), cloud shadow (bit 4), snow (bit 5)\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n        )\n        sr = (\n            img.select([\"SR_B1\", \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B7\"])\n            .multiply(0.0000275)\n            .add(-0.2)\n        )\n        return sr.updateMask(clear)\n\n    l5_2004_col = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(lake_aoi)\n        .filterDate(\"2004-04-01\", \"2004-10-31\")\n        .map(mask_scale_l5)\n    )\n    l5_2004_med = l5_2004_col.median()\n    water_2004_l5 = l5_2004_med.normalizedDifference([\"SR_B2\", \"SR_B5\"]).gt(0.0)\n    lake_area_2004_l5_m2 = (\n        water_2004_l5.multiply(ee.Image.pixelArea())\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=lake_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"nd\")\n    )\n\n    # 4. Width of the littoral reed bed fringe in summer 2011 (m) using Landsat 5 TM + GLO-30 DEM + JRC max_extent\n    l5_2011_col = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(lake_aoi)\n        .filterDate(\"2011-06-01\", \"2011-09-15\")\n        .map(mask_scale_l5)\n    )\n    l5_2011_med = l5_2011_col.median()\n    mndwi_2011 = l5_2011_med.normalizedDifference([\"SR_B2\", \"SR_B5\"])\n    ndvi_2011 = l5_2011_med.normalizedDifference([\"SR_B4\", \"SR_B3\"])\n    ndmi_2011 = l5_2011_med.normalizedDifference([\"SR_B4\", \"SR_B5\"])\n\n    open_water_2011 = mndwi_2011.gt(0.0)\n    glo30_lake = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(lake_aoi)\n        .select(\"DEM\")\n        .mosaic()\n    )\n    lake_level_m = (\n        glo30_lake.updateMask(open_water_2011)\n        .reduceRegion(\n            reducer=ee.Reducer.median(),\n            geometry=lake_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"DEM\")\n    )\n\n    # Euclidean distance (m) outward from 2011 open-water shoreline in UTM Zone 34N (EPSG:32634, 30 m)\n    water_utm = open_water_2011.reproject(crs=\"EPSG:32634\", scale=30)\n    dist_from_water_m = water_utm.fastDistanceTransform(64).sqrt().multiply(30.0).rename(\"dist_m\")\n\n    # Emergent littoral Phragmites reed bed zone: non-open-water pixels on the historical/low-lying lakeshore\n    # adjacent to 2011 open water with dense vigorous emergent vegetation (high summer NDVI and moist canopy NDMI)\n    littoral_zone = gsw_max.Or(glo30_lake.lte(ee.Number(lake_level_m).add(littoral_elev_offset_m)))\n    reed_fringe_2011 = (\n        open_water_2011.Not()\n        .And(littoral_zone)\n        .And(dist_from_water_m.lte(max_littoral_buffer_m))\n        .And(ndvi_2011.gt(reed_ndvi_min))\n        .And(ndmi_2011.gt(reed_ndmi_min))\n    )\n\n    reed_area_2011_m2 = (\n        reed_fringe_2011.multiply(ee.Image.pixelArea())\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=lake_aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .get(\"nd\")\n    )\n\n    water_vectors = open_water_2011.selfMask().reduceToVectors(\n        geometry=lake_aoi,\n        scale=30,\n        maxPixels=1e8,\n        eightConnected=True,\n    )\n    main_lake_poly = (\n        water_vectors.map(lambda f: f.set(\"area_m2\", f.geometry().area(1)))\n        .sort(\"area_m2\", False)\n        .first()\n    )\n    shoreline_perim_m = main_lake_poly.geometry().perimeter(1)\n\n    reed_dist_stats = dist_from_water_m.updateMask(reed_fringe_2011).reduceRegion(\n        reducer=ee.Reducer.mean()\n        .combine(ee.Reducer.percentile([50, 95]), sharedInputs=True)\n        .combine(ee.Reducer.max(), sharedInputs=True),\n        geometry=lake_aoi,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n\n    # Single consolidated server-side evaluation to prevent rate limiting\n    vals = ee.Dictionary(\n        {\n            \"catchment_area_km2\": catchment_area_km2,\n            \"belasica_max_elev_m\": belasica_max_elev_m,\n            \"lake_area_2004_m2\": lake_area_2004_km2,\n            \"lake_area_2004_l5_m2\": lake_area_2004_l5_m2,\n            \"reed_area_2011_m2\": reed_area_2011_m2,\n            \"shoreline_perim_m\": shoreline_perim_m,\n            \"reed_dist_stats\": reed_dist_stats,\n        }\n    ).getInfo()\n\n    if vals.get(\"catchment_area_km2\") is None or vals.get(\"belasica_max_elev_m\") is None:\n        raise ValueError(\"Failed to compute catchment area or Belasica maximum elevation.\")\n    if vals.get(\"lake_area_2004_m2\") is None or vals.get(\"reed_area_2011_m2\") is None:\n        raise ValueError(\"Failed to compute 2004 lake surface area or 2011 littoral reed area.\")\n\n    catch_km2 = float(vals[\"catchment_area_km2\"])\n    elev_max_m = float(vals[\"belasica_max_elev_m\"])\n    area_2004_gsw_km2 = float(vals[\"lake_area_2004_m2\"]) / 1e6\n    area_2004_l5_km2 = float(vals[\"lake_area_2004_l5_m2\"]) / 1e6\n    reed_area_m2 = float(vals[\"reed_area_2011_m2\"])\n    perim_m = float(vals[\"shoreline_perim_m\"])\n    if perim_m <= 0:\n        raise ValueError(\"Invalid Lake Dojran shoreline perimeter.\")\n\n    mean_width_m = reed_area_m2 / perim_m\n    dstats = vals[\"reed_dist_stats\"]\n    p95_width_m = float(dstats[\"dist_m_p95\"])\n    max_width_m = float(dstats[\"dist_m_max\"])\n\n    result_xml = \"\\n\".join(\n        [\n            f\"<RESULT><VARIABLE_NAME>total_catchment_area</VARIABLE_NAME><VALUE>{catch_km2:.2f}</VALUE><UNITS>km^2</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>belasica_max_elevation</VARIABLE_NAME><VALUE>{elev_max_m:.2f}</VALUE><UNITS>m</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>lake_surface_area_2004</VARIABLE_NAME><VALUE>{area_2004_gsw_km2:.2f}</VALUE><UNITS>km^2</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>lake_surface_area_2004_landsat5</VARIABLE_NAME><VALUE>{area_2004_l5_km2:.2f}</VALUE><UNITS>km^2</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>littoral_reed_fringe_mean_width_2011</VARIABLE_NAME><VALUE>{mean_width_m:.2f}</VALUE><UNITS>m</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>littoral_reed_fringe_p95_width_2011</VARIABLE_NAME><VALUE>{p95_width_m:.2f}</VALUE><UNITS>m</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>littoral_reed_fringe_max_width_2011</VARIABLE_NAME><VALUE>{max_width_m:.2f}</VALUE><UNITS>m</UNITS></RESULT>\",\n        ]\n    )\n\n    m = geemap.Map(center=[41.22, 22.76], zoom=11)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q1920/q1920.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MERIT Hydro global hydrography layers (MERIT/Hydro/v1_0_1) over the Lake Dojran basin\"]\n    N2[\"Load JRC Global Surface Water maximum water extent (JRC/GSW1_4/GlobalSurfaceWater) to isolate the Lake Dojran waterbody\"]\n    N3[\"Extract total upstream drainage catchment area at the Lake Dojran outlet sink in square kilometers\"]\n    N4[\"Load Copernicus GLO-30 Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) across Lake Dojran and the northeastern Belasica Mountain range\"]\n    N5[\"Compute maximum summit elevation of the northeastern Belasica Mountain range in meters\"]\n    N6[\"Load JRC Yearly Water Classification History for 2004 (JRC/GSW1_4/YearlyHistory) and cloud-masked 2004 Landsat 5 TM surface reflectance (LANDSAT/LT05/C02/T1_L2)\"]\n    N7[\"Calculate 2004 Lake Dojran open-water surface area in square kilometers\"]\n    N8[\"Load summer 2011 cloud-masked Landsat 5 TM surface reflectance (LANDSAT/LT05/C02/T1_L2) over the Lake Dojran shoreline\"]\n    N9[\"Delineate 2011 open-water boundary via MNDWI and emergent littoral reed bed belt via NDVI and NDMI within the low-relief historical lakeshore zone\"]\n    N10[\"Compute 2011 littoral reed bed fringe shoreline-normalized mean width and Euclidean transect maximum width in meters\"]\n    N11[\"Compile quantitative Lake Dojran catchment, elevation, 2004 lake area, and 2011 reed fringe width results\"]\n\n    N1 --> N3\n    N2 --> N3\n    N4 --> N5\n    N6 --> N7\n    N2 --> N9\n    N4 --> N9\n    N8 --> N9\n    N9 --> N10\n    N3 --> N11\n    N5 --> N11\n    N7 --> N11\n    N10 --> N11\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MERIT/Hydro/v1_0_1",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "JRC/GSW1_4/YearlyHistory",
+    "LANDSAT/LT05/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>total_catchment_area</VARIABLE_NAME><VALUE>270.77</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>belasica_max_elevation</VARIABLE_NAME><VALUE>2028.11</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>lake_surface_area_2004</VARIABLE_NAME><VALUE>34.03</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>lake_surface_area_2004_landsat5</VARIABLE_NAME><VALUE>33.67</VALUE><UNITS>km^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>littoral_reed_fringe_mean_width_2011</VARIABLE_NAME><VALUE>77.71</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>littoral_reed_fringe_p95_width_2011</VARIABLE_NAME><VALUE>296.98</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>littoral_reed_fringe_max_width_2011</VARIABLE_NAME><VALUE>424.26</VALUE><UNITS>m</UNITS></RESULT>",
+  "results": [
+    {
+      "variable_name": "total_catchment_area",
+      "value": 270.77,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "belasica_max_elevation",
+      "value": 2028.11,
+      "units": "m"
+    },
+    {
+      "variable_name": "lake_surface_area_2004",
+      "value": 34.03,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "lake_surface_area_2004_landsat5",
+      "value": 33.67,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "littoral_reed_fringe_mean_width_2011",
+      "value": 77.71,
+      "units": "m"
+    },
+    {
+      "variable_name": "littoral_reed_fringe_p95_width_2011",
+      "value": 296.98,
+      "units": "m"
+    },
+    {
+      "variable_name": "littoral_reed_fringe_max_width_2011",
+      "value": 424.26,
+      "units": "m"
+    }
+  ],
+  "latency_s": 30.07,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 30.07,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded five GEE datasets via STAC metadata: MERIT/Hydro/v1_0_1 (upa upstream drainage area), JRC/GSW1_4/GlobalSurfaceWater (max_extent to isolate the Lake Dojran waterbody sink), COPERNICUS/DEM/GLO30_2024_1 (30 m DEM for Belasica Mountain range maximum summit elevation and lakeshore relief), JRC/GSW1_4/YearlyHistory (2004 seasonal+permanent waterClass >= 2), and LANDSAT/LT05/C02/T1_L2 (QA_PIXEL cloud/shadow masked and Collection 2 L2 surface reflectance scaled by 0.0000275 - 0.2). Computed Lake Dojran total catchment area (270.77 km^2), northeastern Belasica maximum elevation (2028.11 m at Mount Radomir/Kalabak), 2004 lake surface area (34.03 km^2 via JRC GSW; 33.67 km^2 via Landsat 5 MNDWI), and summer 2011 littoral Phragmites reed bed fringe width using shoreline-normalized area/perimeter mean width (77.71 m) and UTM 34N Euclidean distance 95th percentile/max width (296.98 m / 424.26 m). Consolidated server-side reductions into a single ee.Dictionary.getInfo() call to avoid rate-limit contention.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q1920.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q1920.py"
+    }
+  ]
+}

@@ -1,0 +1,130 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide — GEE Pipeline Audit (eve_gee_codegen_instruct)",
+  "kicker": "GeoSTARS GEE Pipeline Validation • q0005",
+  "executive_summary": "Candidate arm eve_gee_codegen_instruct fails GEE pipeline validation (overall_status: fail). Its generated script aborts at runtime with EEException ('OSM/building_footprints' not found) before emitting any <RESULT> outputs, while its three surviving code branches rely on non-physical placeholder stubs: a hardcoded 0.02° × 0.02° bounding box (348.43 ha vs. ~9 ha published footprint), static 2000 SRTM mean elevation minus a hardcoded 100 m constant (71.05 m vs. 61 m crown-to-toe relief), and phase-free Sentinel-1 GRD amplitude multiplied by 0.0 (0.0 cm vs. ~2 cm nominal SLC SBAS-DInSAR shift under C-band decorrelation).",
+  "metadata_pills": [
+    "Arm: eve_gee_codegen_instruct",
+    "Mode: gee_pipeline (8-Step Audit)",
+    "Event: March 13, 2018 (Kubarnovo brdo, Croatia)",
+    "Runtime Status: EEException Crash (exec_ok=false)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Script Landslide Area",
+      "value": "348.43",
+      "unit": "ha (unprinted stub)",
+      "subtitle": "Published multi-sensor footprint: ~9 ha (300 × 300 m).",
+      "sensitivity_range": "38.7× overestimate from hardcoded 0.02° × 0.02° rectangle",
+      "accent": "alert",
+      "explanation": "Geodesic area computed by lines 22–33 of analysis.py for the hardcoded polygon [[16.52, 45.22], [16.54, 45.22], [16.54, 45.20], [16.52, 45.20]] prior to the line-90 crash; Podolszki et al. (2022) report a ~300 × 300 m (~9 ha) landslide on Kubarnovo brdo."
+    },
+    {
+      "label": "Candidate Elevation Drop",
+      "value": "71.05",
+      "unit": "m (unprinted stub)",
+      "subtitle": "Published crown-to-toe drop: 61 m (175 m to 114 m a.s.l.).",
+      "sensitivity_range": "Computed as mean 2000 SRTM (171.05 m) − hardcoded 100 m",
+      "accent": "warn",
+      "explanation": "Lines 37–52 subtract a hardcoded example scalar (reference_elevation = 100 m) from static Feb 2000 SRTM mean elevation across the 348.43 ha box rather than measuring crown-to-toe scarp relief (175 m crown to 114 m toe = 61 m; ~26 m head scarp)."
+    },
+    {
+      "label": "Candidate S1 DInSAR Shift",
+      "value": "0.00",
+      "unit": "cm (.multiply(0.0))",
+      "subtitle": "Published SLC SBAS-DInSAR: ~2 cm local LOS (decorrelated).",
+      "sensitivity_range": "S1_GRD lacks interferometric phase; rapid slide > 2.8 cm λ/2",
+      "accent": "alert",
+      "explanation": "Line 66 multiplies phase-free COPERNICUS/S1_GRD VV log-amplitude backscatter by 0.0, guaranteeing 0.0 cm. True Sentinel-1 SLC SBAS-DInSAR (Podolszki et al., 2022) registered only ~2 cm nominal local LOS shifts because rapid multi-metre collapse exceeded C-band's 2.8 cm half-wavelength phase-unwrapping limit."
+    },
+    {
+      "label": "Destroyed / Damaged Households",
+      "value": "CRASH",
+      "unit": "EEException",
+      "subtitle": "Published field & ministry count: ~10 households (6 flattened).",
+      "sensitivity_range": "Asset 'OSM/building_footprints' does not exist in GEE STAC",
+      "accent": "alert",
+      "explanation": "Lines 79–90 query a hallucinated Earth Engine FeatureCollection ('OSM/building_footprints'), raising HTTP 400 asset-not-found and aborting execution before any <RESULT> tags are printed. Official Croatian records and Podolszki et al. (2022) document ~10 destroyed or heavily damaged households."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Partial Branch Values vs. Published Multi-Sensor Benchmarks",
+      "subtitle": "Comparison of values evaluated in analysis.py branches (before line-90 crash) against Podolszki et al. (2022, Sensors)",
+      "badge": "External Cross-Check",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Drop (m)",
+        "DInSAR LOS Shift (cm)",
+        "Damaged Households (count)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate Code Branch Value (0 if crashed)",
+          "data": [348.43, 71.05, 0.0, 0.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Published Benchmark (Podolszki et al., 2022)",
+          "data": [9.0, 61.0, 2.0, 10.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Magnitude (metric-specific units)",
+      "explanation": "Contrasts the deterministic values computed by each branch of eve_gee_codegen_instruct's analysis.py (with destroyed_households plotted as 0 due to runtime EEException) against published measurements from Podolszki et al. (2022, DOI: 10.3390/s22010177) and Croatian government records."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why GEE COPERNICUS/S1_GRD Cannot Perform DInSAR",
+      "body": "Google Earth Engine's COPERNICUS/S1_GRD collection stores Ground Range Detected (GRD) log-amplitude backscatter (dB) with complex radar phase discarded during multi-looking and ground-range projection. Differential SAR Interferometry (DInSAR) requires Single Look Complex (SLC) bursts preserving phase, coregistered by orbital track, unwrapped, and converted to line-of-sight displacement.",
+      "explanation": "Explains why even without the .multiply(0.0) placeholder on line 66, Sentinel-1 GRD imagery in GEE cannot measure interferometric phase fringes."
+    },
+    {
+      "title": "C-Band Phase Decorrelation in Rapid Landslides",
+      "body": "Sentinel-1 C-band radar operates at λ ≈ 5.55 cm, imposing a maximum unambiguous deformation gradient of λ/2 ≈ 2.8 cm per pixel between 6-day or 12-day passes. Because the March 13, 2018 Kubarnovo brdo slide displaced several metres abruptly following rapid snowmelt (~80 cm snowpack) and rainfall, SLC interferograms suffered severe phase aliasing/decorrelation over the main body, capturing only ~2 cm nominal LOS shifts on coherent margins.",
+      "explanation": "Contextualizes the physical radar remote sensing limitation documented by Podolszki et al. (2022) for the Hrvatska Kostajnica failure."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Hallucinated GEE Table Asset Aborts Execution",
+      "badge": "Critical Crash",
+      "badge_tone": "alert",
+      "body": "analysis.py calls ee.FeatureCollection('OSM/building_footprints'), an asset absent from the GEE STAC catalog, triggering an unhandled EEException at line 90 before any <RESULT> output can be printed.",
+      "interpretation": "Replicating the pipeline faithfully confirms has_runnable_code = false; sensitivity perturbation sweeps (Step 7) are therefore skipped cleanly.",
+      "check_ids": ["SAN-03", "REP-01", "FAC-01"],
+      "explanation": "Documents the root cause of the container runtime failure verified independently in Step 2 (STAC lookup) and Step 5 (live GEE execution)."
+    },
+    {
+      "title": "Placeholder Geometry, Arbitrary Datum, and Zeroed SAR Stub",
+      "badge": "Placeholder Logic",
+      "badge_tone": "alert",
+      "body": "All surviving branches substitute hardcoded placeholders for EO analysis: a 0.02° × 0.02° box (348.43 ha) instead of scar mapping, static 2000 SRTM mean minus 100 m (71.05 m) instead of crown-to-toe DEM differencing, and .multiply(0.0) on mixed-orbit dB backscatter instead of DInSAR.",
+      "interpretation": "Even if the OSM/building_footprints crash were patched, none of the remaining three branches derive genuine physical measurements of the March 2018 landslide.",
+      "check_ids": ["CMP-01", "CMP-02", "CMP-03", "CMP-04", "FAC-01", "FAC-02"],
+      "explanation": "Summarizes why code-level and scientific compatibility audits fail independently of the missing building footprint table."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "analysis.py",
+      "href": "../analysis.py",
+      "description": "Candidate GEE Python script produced by eve_gee_codegen_instruct containing placeholder stubs and missing 'OSM/building_footprints' asset.",
+      "explanation": "Original unmodified Python script evaluated in Steps 4, 5, and 6."
+    },
+    {
+      "title": "graph.mmd",
+      "href": "../graph.mmd",
+      "description": "Abstract Mermaid DAG faithfully representing the 11 nodes and 14 edges of analysis.py.",
+      "explanation": " Faithful structural representation of the candidate pipeline audited in Steps 1–3."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 literature and web review dossier comparing candidate claims and caveats against 7 external sources.",
+      "explanation": "Full bibliography, comparability matrix (LIT-01), metric concordance table (LIT-03), and triangulation notes (LIT-05)."
+    }
+  ]
+}

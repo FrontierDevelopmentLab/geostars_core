@@ -1465,7 +1465,7 @@ async def _execute_single_question(
                 script_path=script_path_str,
                 mermaid_dag=mermaid,
                 ast_ok=ast_ok,
-                exec_ok=None,  # Populated once executed in gee-analysis container
+                exec_ok=None,  # Populated once executed in geostars-gee-analysis container
                 error=ast_err,
             )
 

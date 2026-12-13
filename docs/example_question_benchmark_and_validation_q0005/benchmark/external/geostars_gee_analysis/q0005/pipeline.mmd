@@ -1,0 +1,51 @@
+flowchart TD
+    AOI["Define study area over Hrvatska Kostajnica hillslope in Croatia (45.220 to 45.240 N, 16.520 to 16.568 E)"]
+    S2Pre["Acquire cloud-screened pre-event growing-season optical surface reflectance imagery from May to August 2017 (COPERNICUS/S2_SR_HARMONIZED)"]
+    S2Post["Acquire cloud-screened immediate post-event spring optical surface reflectance imagery from April to early May 2018 (COPERNICUS/S2_SR_HARMONIZED)"]
+    S2Anniv["Acquire cloud-free April 2017 and April 2018 anniversary top-of-atmosphere optical imagery for bare-scarp cross-verification (COPERNICUS/S2_HARMONIZED)"]
+    DEM["Load 30m Copernicus global digital elevation model and compute hillslope gradient (COPERNICUS/DEM/GLO30_2024_1)"]
+    SRTM["Load 30m shuttle radar elevation model for independent vertical relief cross-check (USGS/SRTMGL1_003)"]
+    S1Pre["Acquire pre-landslide January to early March 2018 C-band interferometric wide-swath radar backscatter intensity (COPERNICUS/S1_GRD)"]
+    S1Post["Acquire post-landslide mid-March to May 2018 C-band interferometric wide-swath radar backscatter intensity (COPERNICUS/S1_GRD)"]
+    BuiltS["Load 2018 10m built-up surface area and residential use raster layers (JRC/GHSL/P2023A/GHS_BUILT_S_10m)"]
+    BuiltC["Load 2018 10m human settlement residential building height characteristics layer (JRC/GHSL/P2023A/GHS_BUILT_C)"]
+    Pop["Load 2015 100m residential census population grid for household cross-estimation (JRC/GHSL/P2023A/GHS_POP)"]
+
+    AOI --> S2Pre
+    AOI --> S2Post
+    AOI --> S2Anniv
+    AOI --> DEM
+    AOI --> SRTM
+    AOI --> S1Pre
+    AOI --> S1Post
+    AOI --> BuiltS
+    AOI --> BuiltC
+    AOI --> Pop
+
+    SpectralDiff["Compute pre-to-post vegetation index loss and red bare-soil reflectance gain across Hrvatska Kostajnica"]
+    S2Pre --> SpectralDiff
+    S2Post --> SpectralDiff
+    S2Anniv --> SpectralDiff
+
+    ScarDelineation["Isolate dominant March 2018 hillslope landslide polygon on steep terrain using slope threshold and 10m morphological closing"]
+    SpectralDiff --> ScarDelineation
+    DEM --> ScarDelineation
+
+    AreaOut["Quantify total disturbed landslide area and core exposed bare-soil scarp area in hectares"]
+    ScarDelineation --> AreaOut
+
+    ElevDropOut["Quantify crown-to-toe vertical elevation drop in meters across the delineated landslide body"]
+    ScarDelineation --> ElevDropOut
+    DEM --> ElevDropOut
+    SRTM --> ElevDropOut
+
+    S1BackscatterOut["Compute ascending and descending C-band radar backscatter amplitude change in decibels over the landslide scar since complex phase is absent in GEE"]
+    ScarDelineation --> S1BackscatterOut
+    S1Pre --> S1BackscatterOut
+    S1Post --> S1BackscatterOut
+
+    HouseholdOut["Estimate affected residential structures and households within the landslide body and 45m downslope toe parcel zone from residential built-up footprint, settlement clusters, and population"]
+    ScarDelineation --> HouseholdOut
+    BuiltS --> HouseholdOut
+    BuiltC --> HouseholdOut
+    Pop --> HouseholdOut

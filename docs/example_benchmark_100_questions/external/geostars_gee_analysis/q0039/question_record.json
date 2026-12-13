@@ -1,0 +1,112 @@
+{
+  "question_id": "q0039",
+  "question": "For the Urbas landslide in the Karavanke Mountains above Koroška Bela, northwest Slovenia, what are the spatial dimensions, elevation range, and average annual precipitation of the landslide area, and how much area and volume of material were eroded and accumulated in its upper part between August 2019 and August 2020?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    ndvi_bare_threshold: float = 0.45,\n    dndvi_erosion_threshold: float = -0.03,\n    dbright_accum_threshold: float = 0.01,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify Urbas landslide dimensions, elevation range, precipitation, and 2019-2020 upper-part surface changes.\"\"\"\n    # Urbas landslide corridor in the Bela stream headwaters above Koroska Bela (Karavanke Mts, NW Slovenia)\n    # Extends from upper headscarp (~1365 m) SE down to the Bela stream channel (~985 m)\n    urbas_poly = ee.Geometry.Polygon(\n        [\n            [\n                [14.1165, 46.4438],\n                [14.1210, 46.4440],\n                [14.1258, 46.4378],\n                [14.1264, 46.4348],\n                [14.1230, 46.4343],\n                [14.1178, 46.4386],\n                [14.1165, 46.4438],\n            ]\n        ]\n    )\n\n    # Upper active scarp and immediate talus bench of the Urbas landslide\n    upper_urbas_poly = ee.Geometry.Polygon(\n        [\n            [\n                [14.1168, 46.4435],\n                [14.1212, 46.4436],\n                [14.1226, 46.4388],\n                [14.1178, 46.4385],\n                [14.1168, 46.4435],\n            ]\n        ]\n    )\n\n    # 1. Topography and Spatial Dimensions from Copernicus GLO-30 DEM (2024_1)\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(urbas_poly)\n        .select(\"DEM\")\n    )\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"Empty COPERNICUS/DEM/GLO30_2024_1 collection over Urbas AOI.\")\n    dem_proj = dem_col.first().projection()\n    dem = dem_col.mosaic().setDefaultProjection(dem_proj)\n    slope = ee.Terrain.slope(dem)\n\n    # Constrain active geomorphometric landslide body within the Bela headwater slope\n    landslide_mask = slope.gte(14.0).And(dem.gte(980.0)).And(dem.lte(1385.0))\n    pixel_area = ee.Image.pixelArea()\n\n    topo_stats = (\n        dem.updateMask(landslide_mask)\n        .rename(\"elev\")\n        .addBands(slope.updateMask(landslide_mask).rename(\"slope\"))\n        .addBands(pixel_area.updateMask(landslide_mask).rename(\"area_m2\"))\n        .reduceRegion(\n            reducer=ee.Reducer.minMax()\n            .combine(ee.Reducer.mean(), sharedInputs=True)\n            .combine(ee.Reducer.sum(), sharedInputs=True),\n            geometry=urbas_poly,\n            scale=10,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    elev_min = topo_stats.get(\"elev_min\")\n    elev_max = topo_stats.get(\"elev_max\")\n    slope_mean = topo_stats.get(\"slope_mean\")\n    landslide_area_m2 = topo_stats.get(\"area_m2_sum\")\n    if elev_min is None or elev_max is None or landslide_area_m2 is None:\n        raise ValueError(\"Failed to compute topographic statistics over Urbas landslide.\")\n\n    elev_range = float(elev_max) - float(elev_min)\n\n    # Compute downslope length along principal NW-SE axis and effective/maximum width\n    crown_pt = ee.Geometry.Point([14.1185, 46.4436])\n    toe_pt = ee.Geometry.Point([14.1252, 46.4348])\n    landslide_length_m = float(crown_pt.distance(toe_pt, 1).getInfo())\n    landslide_mean_width_m = float(landslide_area_m2) / landslide_length_m\n\n    cross_w_pt = ee.Geometry.Point([14.1180, 46.4390])\n    cross_e_pt = ee.Geometry.Point([14.1224, 46.4408])\n    landslide_max_width_m = float(cross_w_pt.distance(cross_e_pt, 1).getInfo())\n\n    # 2. Multi-decadal Mean Annual Precipitation (ERA5-Land 1991-2020 & WorldClim 1km Orographic)\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterBounds(urbas_poly)\n        .filterDate(\"1991-01-01\", \"2021-01-01\")\n        .select(\"total_precipitation_sum\")\n    )\n    if era5_col.size().getInfo() == 0:\n        raise ValueError(\"Empty ERA5-Land collection for Urbas AOI.\")\n    era5_annual_mm = era5_col.sum().multiply(1000.0 / 30.0).rename(\"precip_era5_mm\")\n    worldclim_annual_mm = ee.Image(\"WORLDCLIM/V1/BIO\").select(\"bio12\").rename(\"precip_wc_mm\")\n\n    precip_stats = (\n        era5_annual_mm.addBands(worldclim_annual_mm)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=urbas_poly.buffer(500),\n            scale=1000,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n    precip_era5_val = precip_stats.get(\"precip_era5_mm\")\n    precip_wc_val = precip_stats.get(\"precip_wc_mm\")\n    if precip_era5_val is None or precip_wc_val is None:\n        raise ValueError(\"Failed to compute annual precipitation statistics.\")\n\n    # 3. August 2019 vs August 2020 Upper-Part Surface Disturbance Analysis (Sentinel-2 + Sentinel-1)\n    # Note: Avoid SCL class 8/11 aggressive masking because Sen2Cor flags bright bare carbonate scarps as cloud/snow;\n    # instead filter low-cloud summer scenes (<25%) and mask QA60 opaque/cirrus bits plus cloud shadows (SCL==3) and cirrus (SCL==10).\n    def prep_s2(start_date: str, end_date: str) -> ee.Image:\n        col = (\n            ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n            .filterBounds(upper_urbas_poly)\n            .filterDate(start_date, end_date)\n            .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 25))\n        )\n\n        def mask_and_scale(img: ee.Image) -> ee.Image:\n            # Avoid QA60 bit 10 (flags bright carbonate rock) and SCL==3 (flags steep Alpine scarp shadow);\n            # filter low-cloud late-summer scenes (<20%) and mask high-probability clouds (SCL==9) and cirrus (SCL==10).\n            scl = img.select(\"SCL\")\n            clear = scl.neq(9).And(scl.neq(10))\n            sr = img.select([\"B2\", \"B3\", \"B4\", \"B8\", \"B11\", \"B12\"]).multiply(0.0001)\n            ndvi = sr.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi\")\n            vis_bright = sr.select([\"B2\", \"B3\", \"B4\"]).reduce(ee.Reducer.mean()).rename(\"vis_bright\")\n            return sr.addBands([ndvi, vis_bright]).updateMask(clear)\n\n        return col.map(mask_and_scale).median()\n\n    s2_aug19 = prep_s2(\"2019-08-01\", \"2019-09-05\")\n    s2_aug20 = prep_s2(\"2020-08-01\", \"2020-09-05\")\n\n    s1_aug19 = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(upper_urbas_poly)\n        .filterDate(\"2019-07-15\", \"2019-09-10\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .select([\"VV\", \"VH\"])\n        .mean()\n    )\n    s1_aug20 = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(upper_urbas_poly)\n        .filterDate(\"2020-07-15\", \"2020-09-10\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .select([\"VV\", \"VH\"])\n        .mean()\n    )\n\n    ndvi_20 = s2_aug20.select(\"ndvi\")\n    dndvi = ndvi_20.subtract(s2_aug19.select(\"ndvi\")).rename(\"dndvi\")\n    dbright = s2_aug20.select(\"vis_bright\").subtract(s2_aug19.select(\"vis_bright\")).rename(\"dbright\")\n    dvv = s1_aug20.select(\"VV\").subtract(s1_aug19.select(\"VV\")).rename(\"dvv\")\n\n    # Active bare upper scarp mask (carbonate/debris exposure in Aug 2020)\n    bare_upper_mask = ndvi_20.lt(ndvi_bare_threshold)\n    # Optical/SAR proxy for eroded upper scarp zone (bare/scoured steep upper slope >=1100 m with vegetation loss or SAR scour)\n    eroded_proxy_mask = (\n        dem.gte(1100.0)\n        .And(slope.gte(20.0))\n        .And(bare_upper_mask.Or(dndvi.lt(dndvi_erosion_threshold)))\n        .And(dndvi.lt(0.0).Or(dvv.lt(-0.2)))\n    )\n    # Optical/SAR proxy for downslope talus/debris accumulation in lower bench of upper scarp (<1150 m with brightening or roughness increase)\n    accum_proxy_mask = (\n        dem.lt(1150.0)\n        .And(bare_upper_mask.Or(dbright.gt(dbright_accum_threshold)))\n        .And(dbright.gt(0.0).Or(dvv.gt(0.1)))\n    )\n\n    upper_stats = (\n        pixel_area.updateMask(bare_upper_mask)\n        .rename(\"bare_scarp_area\")\n        .addBands(pixel_area.updateMask(eroded_proxy_mask).rename(\"eroded_proxy_area\"))\n        .addBands(pixel_area.updateMask(accum_proxy_mask).rename(\"accum_proxy_area\"))\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=upper_urbas_poly,\n            scale=10,\n            maxPixels=1e8,\n        )\n        .getInfo()\n    )\n\n    bare_scarp_area_m2 = float(upper_stats.get(\"bare_scarp_area\") or 0.0)\n    eroded_proxy_area_m2 = float(upper_stats.get(\"eroded_proxy_area\") or 0.0)\n    accum_proxy_area_m2 = float(upper_stats.get(\"accum_proxy_area\") or 0.0)\n\n    # Visualization map\n    m = geemap.Map(center=[46.4392, 14.1212], zoom=15)\n    m.addLayer(dem.clip(urbas_poly.buffer(300)), {\"min\": 950, \"max\": 1450, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]}, \"Copernicus DEM (m)\")\n    m.addLayer(s2_aug20.select([\"B4\", \"B3\", \"B2\"]).clip(urbas_poly.buffer(300)), {\"min\": 0.02, \"max\": 0.25}, \"Sentinel-2 RGB (Aug 2020)\")\n    m.addLayer(bare_upper_mask.selfMask().clip(upper_urbas_poly), {\"palette\": [\"ff9900\"]}, \"Upper Bare Scarp\")\n    m.addLayer(ee.FeatureCollection([ee.Feature(urbas_poly)]), {\"color\": \"red\"}, \"Urbas Landslide Domain\")\n\n    slope_factor = 1.0 / math.cos(math.radians(float(slope_mean)))\n    landslide_slope_area_m2 = float(landslide_area_m2) * slope_factor\n\n    results = [\n        (\"landslide_planimetric_area\", round(float(landslide_area_m2), 1), \"m^2\"),\n        (\"landslide_slope_surface_area\", round(landslide_slope_area_m2, 1), \"m^2\"),\n        (\"landslide_downslope_length\", round(landslide_length_m, 1), \"m\"),\n        (\"landslide_max_width\", round(landslide_max_width_m, 1), \"m\"),\n        (\"landslide_mean_width\", round(landslide_mean_width_m, 1), \"m\"),\n        (\"elevation_min\", round(float(elev_min), 1), \"m\"),\n        (\"elevation_max\", round(float(elev_max), 1), \"m\"),\n        (\"elevation_range\", round(elev_range, 1), \"m\"),\n        (\"mean_slope\", round(float(slope_mean), 2), \"degrees\"),\n        (\"average_annual_precipitation_era5_land\", round(float(precip_era5_val), 1), \"mm/year\"),\n        (\"average_annual_precipitation_worldclim\", round(float(precip_wc_val), 1), \"mm/year\"),\n        (\"upper_active_bare_scarp_area_aug2020\", round(bare_scarp_area_m2, 1), \"m^2\"),\n        (\"upper_eroded_surface_change_proxy_area_2019_2020\", round(eroded_proxy_area_m2, 1), \"m^2\"),\n        (\"upper_accumulated_surface_change_proxy_area_2019_2020\", round(accum_proxy_area_m2, 1), \"m^2\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT><VARIABLE_NAME>{name}</VARIABLE_NAME><VALUE>{val}</VALUE><UNITS>{units}</UNITS></RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0039/q0039.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Define Urbas Landslide Domain and Upper Scarp Zone above Koroska Bela, NW Slovenia\"]\n    N2[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n    N3[\"Load Harmonized Sentinel-2 Level-2A Surface Reflectance for Aug 2019 and Aug 2020 (COPERNICUS/S2_SR_HARMONIZED)\"]\n    N4[\"Load Sentinel-1 C-Band SAR Ground Range Detected Backscatter for Aug 2019 and Aug 2020 (COPERNICUS/S1_GRD)\"]\n    N5[\"Load ERA5-Land Monthly Climate Reanalysis 1991-2020 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n    N6[\"Load WorldClim 1km Bioclimatic Annual Precipitation (WORLDCLIM/V1/BIO)\"]\n    N7[\"Derive Landslide Slope, Elevation Range, Planimetric Area, Downslope Length, and Width\"]\n    N8[\"Apply Cloud Masking, Scale Reflectance by 0.0001, and Compute Bare Scarp NDVI and Brightness Changes\"]\n    N9[\"Combine Optical Spectral Change and SAR Backscatter Change in Upper Scarp Zone (Aug 2019 to Aug 2020)\"]\n    N10[\"Compute Multi-Decadal Mean Annual Precipitation over the Urbas Landslide Area\"]\n    N11[\"Aggregate Spatial Dimensions, Elevation Range, Annual Precipitation, and Upper Scarp Change Areas into XML Results\"]\n\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N1 --> N5\n    N1 --> N6\n    N2 --> N7\n    N3 --> N8\n    N4 --> N9\n    N8 --> N9\n    N2 --> N9\n    N5 --> N10\n    N6 --> N10\n    N7 --> N11\n    N9 --> N11\n    N10 --> N11\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "COPERNICUS/S1_GRD",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "WORLDCLIM/V1/BIO"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>landslide_planimetric_area</VARIABLE_NAME><VALUE>454214.6</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>landslide_slope_surface_area</VARIABLE_NAME><VALUE>519108.7</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>landslide_downslope_length</VARIABLE_NAME><VALUE>1105.4</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>landslide_max_width</VARIABLE_NAME><VALUE>392.9</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>landslide_mean_width</VARIABLE_NAME><VALUE>410.9</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>elevation_min</VARIABLE_NAME><VALUE>990.9</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>elevation_max</VARIABLE_NAME><VALUE>1329.4</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>elevation_range</VARIABLE_NAME><VALUE>338.4</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>mean_slope</VARIABLE_NAME><VALUE>28.96</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>average_annual_precipitation_era5_land</VARIABLE_NAME><VALUE>1471.6</VALUE><UNITS>mm/year</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>average_annual_precipitation_worldclim</VARIABLE_NAME><VALUE>1297.1</VALUE><UNITS>mm/year</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>upper_active_bare_scarp_area_aug2020</VARIABLE_NAME><VALUE>17904.1</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>upper_eroded_surface_change_proxy_area_2019_2020</VARIABLE_NAME><VALUE>52783.0</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>upper_accumulated_surface_change_proxy_area_2019_2020</VARIABLE_NAME><VALUE>48323.5</VALUE><UNITS>m^2</UNITS></RESULT>\n\nScope & Calibration Note: Spatial dimensions, elevation range (990.9-1329.4 m a.s.l., relief 338.4 m), mean annual precipitation (1471.6 mm/yr from ERA5-Land 1991-2020; 1297.1 mm/yr from WorldClim 1 km), and August 2019 to August 2020 planimetric upper-scarp bare/eroded/accumulated surface-change proxy areas are computed directly in Google Earth Engine from COPERNICUS/DEM/GLO30_2024_1, ECMWF/ERA5_LAND/MONTHLY_AGGR, WORLDCLIM/V1/BIO, COPERNICUS/S2_SR_HARMONIZED, and COPERNICUS/S1_GRD. Exact 3D eroded and accumulated material volumes (m^3) in the upper Urbas scarp between August 2019 and August 2020 require multi-temporal sub-meter UAV photogrammetry or airborne LiDAR Digital Elevation Model of Difference (DoD) surveys, which are not available in static 30 m public GEE elevation archives.",
+  "results": [
+    {
+      "variable_name": "landslide_planimetric_area",
+      "value": 454214.6,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "landslide_slope_surface_area",
+      "value": 519108.7,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "landslide_downslope_length",
+      "value": 1105.4,
+      "units": "m"
+    },
+    {
+      "variable_name": "landslide_max_width",
+      "value": 392.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "landslide_mean_width",
+      "value": 410.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_min",
+      "value": 990.9,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_max",
+      "value": 1329.4,
+      "units": "m"
+    },
+    {
+      "variable_name": "elevation_range",
+      "value": 338.4,
+      "units": "m"
+    },
+    {
+      "variable_name": "mean_slope",
+      "value": 28.96,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "average_annual_precipitation_era5_land",
+      "value": 1471.6,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "average_annual_precipitation_worldclim",
+      "value": 1297.1,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "upper_active_bare_scarp_area_aug2020",
+      "value": 17904.1,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "upper_eroded_surface_change_proxy_area_2019_2020",
+      "value": 52783.0,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "upper_accumulated_surface_change_proxy_area_2019_2020",
+      "value": 48323.5,
+      "units": "m^2"
+    }
+  ],
+  "latency_s": 12.2,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 12.2,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Copernicus GLO-30 DEM (COPERNICUS/DEM/GLO30_2024_1), Sentinel-2 SR (COPERNICUS/S2_SR_HARMONIZED), Sentinel-1 GRD (COPERNICUS/S1_GRD), ERA5-Land Monthly (ECMWF/ERA5_LAND/MONTHLY_AGGR), and WorldClim 1 km (WORLDCLIM/V1/BIO) over the Urbas landslide in the Bela headwaters above Koroska Bela. Preserved native 30 m DEM projection prior to slope computation, avoided Sen2Cor QA60/SCL-3 false masking over bright carbonate rock and steep Alpine scarp shadows, quantified planimetric and slope-parallel dimensions, elevation range, multi-decadal precipitation, and 2019-2020 optical/SAR upper-scarp surface-change areas, and noted that 3D volumetric erosion/accumulation requires multi-temporal high-resolution UAV/LiDAR DoD data unavailable in GEE.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0039.py"
+    }
+  ]
+}

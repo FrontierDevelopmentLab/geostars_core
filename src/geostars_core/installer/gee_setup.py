@@ -33,13 +33,13 @@ GEE_ENV_VARS: tuple[str, ...] = (
 )
 
 _GEE_ENV_PASSTHROUGH_MARKERS = frozenset({"GEE_PROJECT", "EARTHENGINE_PROJECT"})
-_GEE_COMPONENT_NAMES = frozenset({"gee-analysis", "geostars-sanity"})
+_GEE_COMPONENT_NAMES = frozenset({"geostars-gee-analysis", "geostars-sanity"})
 _PROBE_IMAGES: tuple[tuple[str, str], ...] = (
     (
-        "geostars-skill-gee-analysis:latest",
+        "geostars-skill-geostars-gee-analysis:latest",
         (
             "import json, ee; "
-            "from gee_analysis.auth import initialize_gee; "
+            "from geostars_gee_analysis.auth import initialize_gee; "
             "proj = initialize_gee(); "
             "val = ee.Number(1).getInfo(); "
             'print(json.dumps({"ok": True, "project": proj, "probe": val}))'
@@ -178,7 +178,7 @@ def discover_gee_credentials(
 ) -> DiscoveredGEECredentials:
     """Inspect host environment and standard global paths for GEE credentials.
 
-    Mirrors the exact precedence order used by ``gee_analysis.auth`` and
+    Mirrors the exact precedence order used by ``geostars_gee_analysis.auth`` and
     ``geostars_sanity_mcp.gee_client``:
     1. ``GEE_PRIVATE_KEY_PATH`` / ``GOOGLE_APPLICATION_CREDENTIALS`` JSON file.
     2. ``~/.config/earthengine/service_account.json`` (persistent GeoSTARS service account).
@@ -865,7 +865,7 @@ def _write_oauth_guide(stream: TextIO) -> None:
         "       earthengine authenticate\n"
         "     or via Docker (no host install needed):\n"
         "       docker run -it --rm -v ~/.config/earthengine:/root/.config/earthengine \\\n"
-        "         geostars-skill-gee-analysis:latest \\\n"
+        "         geostars-skill-geostars-gee-analysis:latest \\\n"
         "         earthengine authenticate --auth_mode=notebook\n"
         "     (This saves a refresh_token inside ~/.config/earthengine/credentials.)\n\n"
         "Enter each credential item below:\n"

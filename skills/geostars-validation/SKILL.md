@@ -10,7 +10,7 @@ description: >
 compatibility: >
   Requires Docker, local `geostars-*` validation MCP servers (`integrity`, `sanity`,
   `compatibility`, `formulas`, `replication`, `factuality`, `sensitivity`, `claims`, `citations`,
-  `grounding`), plus sibling skills `gee-analysis` and `geostars-litwebreview`.
+  `grounding`), plus sibling skills `geostars-gee-analysis` and `geostars-litwebreview`.
 ---
 
 # GeoSTARS Multi-Mode Validation Workflow (`geostars-validation`)
@@ -29,14 +29,14 @@ and announce the selected mode and reason to the user at Step 0):
 
 | Mode (`--mode`) | When to Use | Ordered Active Steps & Backing MCP / Skill |
 | :--- | :--- | :--- |
-| **`gee_pipeline`** *(default)* | Candidate includes a Mermaid DAG and/or runnable GEE Python script (or `QuestionRecord`). | 1. `integrity` (`geostars-integrity`) → 2. `sanity` (`geostars-sanity`) → 3. `compatibility` (`geostars-compatibility`) → 4. `formulas` (`geostars-formulas`) → 5. `replication` (`geostars-replication` + `gee-analysis`) → 6. `factuality` (`geostars-factuality`) → 7. `sensitivity` (`geostars-sensitivity` + `gee-analysis`) → 8. `litwebreview` (`geostars-litwebreview`). |
+| **`gee_pipeline`** *(default)* | Candidate includes a Mermaid DAG and/or runnable GEE Python script (or `QuestionRecord`). | 1. `integrity` (`geostars-integrity`) → 2. `sanity` (`geostars-sanity`) → 3. `compatibility` (`geostars-compatibility`) → 4. `formulas` (`geostars-formulas`) → 5. `replication` (`geostars-replication` + `geostars-gee-analysis`) → 6. `factuality` (`geostars-factuality`) → 7. `sensitivity` (`geostars-sensitivity` + `geostars-gee-analysis`) → 8. `litwebreview` (`geostars-litwebreview`). |
 | **`literature_synthesis`** | Candidate is a web/paper-search or RAG answer with citations, DOIs, URLs, or `--sources-file` (no GEE code). | 1. `claims` (`geostars-claims`) → 2. `citations` (`geostars-citations`) → 3. `entailment` (`geostars-citations`) → 4. `formulas` (`geostars-formulas` prose mode) → 5. `litwebreview` (`geostars-litwebreview`) → *(optional `oracle`)* → 6. `calibration` (`geostars-claims`). |
 | **`conceptual_eo`** | Candidate is a parametric/conceptual EO explanation, methodology design, or DAG-only proposal without code or citations. | *(optional `integrity` if Mermaid DAG provided)* → 1. `physics` (`geostars-claims`) → 2. `formulas` (`geostars-formulas` prose mode) → 3. `compatibility` (`geostars-compatibility` prose mode) → 4. `litwebreview` (`geostars-litwebreview`) → *(optional `oracle`)* → 5. `calibration` (`geostars-claims`). |
 | **`tool_trace`** | Candidate was produced by non-GEE MCP/API tools (`eve_agentic`, GloFAS, CSV/API log via `--tool-trace-file`). | 1. `tool_trace` (`geostars-grounding`) → 2. `claims` (`geostars-claims`) → 3. `formulas` (`geostars-formulas` prose mode) → 4. `litwebreview` (`geostars-litwebreview`) → *(optional `oracle`)* → 5. `calibration` (`geostars-claims`). |
 
 - **Optional Independent GEE Oracle Cross-Check (`--include-oracle`)**: On any non-code mode, pass
   `--include-oracle` when the user asks to empirically cross-check a paper/web/LLM/tool claim against
-  live satellite data (inserts the `oracle` step via `geostars-grounding` + `gee-analysis` right
+  live satellite data (inserts the `oracle` step via `geostars-grounding` + `geostars-gee-analysis` right
   before `calibration`).
 - See [references/non_code_modes.md](references/non_code_modes.md) for exact MCP tool calls, payloads,
   and canonical `CLM`/`CIT`/`ENT`/`PHY`/`CAL`/`TLC`/`ORC` check IDs.
@@ -51,9 +51,12 @@ and announce the selected mode and reason to the user at Step 0):
 
 ## Step 0: Initialize the Output Folder & Live HTML Reports Immediately
 
-**Always run `./scripts/valreport` from the top-level question output folder** (e.g.,
-`cd /path/to/valencia_floods_2024`), **not** from inside `validation_out/`, so top-level `./index.html`
-catalogs all outputs across the folder.
+**Always run the installed wrapper `<skill-dir>/scripts/valreport`** (abbreviated
+`./scripts/valreport` below) **from the top-level question output folder** (e.g.,
+`cd /path/to/valencia_floods_2024`, **never** `cd` into the skill directory or inside
+`validation_out/`), so `${PWD}` mounts at `/workspace` and top-level `./index.html`
+catalogs all outputs across the folder. The wrapper runs as your host UID:GID and
+automatically rewrites absolute paths under `${PWD}` to `/workspace`.
 
 ```bash
 # GEE pipeline validation (default mode):
@@ -87,7 +90,7 @@ For every step `<step>` in the `steps` array returned by `valreport init`:
 
 1. Call `./scripts/valreport start-step --state <state.json> --step <step>` **before** running it.
 2. Execute the backing MCP server tool(s) (or `geostars-litwebreview` skill for `litwebreview`), along
-   with host-agent reasoning, web searches, or `gee-analysis` execution where applicable.
+   with host-agent reasoning, web searches, or `geostars-gee-analysis` execution where applicable.
 3. Persist the returned canonical `ComponentResult` JSON and immediately run
    `./scripts/valreport finish-step --state <state.json> --step <step> --result-file <res.json>`
    (or `./scripts/valreport skip-step --state <state.json> --step <step> --reason "..."`).
@@ -100,16 +103,16 @@ For every step `<step>` in the `steps` array returned by `valreport init`:
 | `sanity` | `geostars-sanity` (MCP) | `prepare_sanity(...)`, `verify_sanity(...)` |
 | `compatibility` | `geostars-compatibility` (MCP) | `prepare_compatibility(question, graph_raw="", response_text=...)`, `evaluate_compatibility(...)` |
 | `formulas` | `geostars-formulas` (MCP) | `check_formulas(question, graph_raw="", code=..., response_text=...)`, `check_arithmetic(...)` |
-| `replication` | `geostars-replication` (MCP) | `prepare_replication(...)`, `gee-analysis`, `evaluate_replication(...)` |
+| `replication` | `geostars-replication` (MCP) | `prepare_replication(...)`, `geostars-gee-analysis`, `evaluate_replication(...)` |
 | `factuality` | `geostars-factuality` (MCP) | `prepare_factuality(...)`, `evaluate_factuality(...)` |
-| `sensitivity` | `geostars-sensitivity` (MCP) | `generate_perturbations(...)`, `gee-analysis`, `evaluate_sensitivity(...)` |
+| `sensitivity` | `geostars-sensitivity` (MCP) | `generate_perturbations(...)`, `geostars-gee-analysis`, `evaluate_sensitivity(...)` |
 | `claims` | `geostars-claims` (MCP) | `check_claims(question, answer_text)` (`CLM-01..04`) |
 | `physics` | `geostars-claims` (MCP) | `check_eo_physics(question, answer_text, findings=...)`, `list_eo_missions(...)` (`PHY-01..04`) |
 | `calibration` | `geostars-claims` (MCP) | `prepare_calibration(...)`, `evaluate_calibration(...)` (`CAL-01..04`) |
 | `citations` | `geostars-citations` (MCP) | `verify_citations(answer_text, sources=..., verify_online=True)` (`CIT-01..04`) |
 | `entailment` | `geostars-citations` (MCP) | `prepare_entailment(...)`, `evaluate_entailment(...)` (`ENT-01..04`) |
 | `tool_trace` | `geostars-grounding` (MCP) | `prepare_tool_trace(...)`, `evaluate_tool_trace(...)` (`TLC-01..04`) |
-| `oracle` | `geostars-grounding` (MCP) | `prepare_oracle(...)`, `gee-analysis`, `evaluate_oracle(...)` (`ORC-00..03`) |
+| `oracle` | `geostars-grounding` (MCP) | `prepare_oracle(...)`, `geostars-gee-analysis`, `evaluate_oracle(...)` (`ORC-00..03`) |
 | `litwebreview` | `geostars-litwebreview` (Skill) | `./scripts/litreview prepare`, `search`, live web search, `evaluate` (`LIT-00..07`) |
 
 ## Finalization: Author Question Brief & Build All Three Cross-Linked HTML Reports

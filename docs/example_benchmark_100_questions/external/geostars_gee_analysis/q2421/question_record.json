@@ -1,0 +1,557 @@
+{
+  "question_id": "q2421",
+  "question": "Across the Western, Central, and Eastern Himalayas during winter (December\u2013March) from 2004 to 2024, what are the mean and extreme snow cover areas, how does the relationship of snow cover with precipitation versus temperature vary regionally, and how do significant snow-cover trends partition by elevation in the Western Himalayas?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _pearson_r_and_p(xs: list[float], ys: list[float]) -> tuple[float, float, float]:\n    \"\"\"Compute Pearson r, OLS slope (dy/dx), and two-tailed p-value.\"\"\"\n    n = len(xs)\n    if n < 4 or len(ys) != n:\n        raise ValueError(\"Insufficient paired samples for correlation analysis.\")\n    mx = sum(xs) / n\n    my = sum(ys) / n\n    sxx = sum((x - mx) ** 2 for x in xs)\n    syy = sum((y - my) ** 2 for y in ys)\n    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))\n    if sxx <= 0 or syy <= 0:\n        return 0.0, 0.0, 1.0\n    r = max(-1.0, min(1.0, sxy / math.sqrt(sxx * syy)))\n    slope = sxy / sxx\n    if abs(r) >= 0.999999:\n        return r, slope, 0.0\n    df = n - 2\n    t_val = abs(r) * math.sqrt(df / (1.0 - r * r))\n    z = t_val * (1.0 - 1.0 / (4.0 * df)) / math.sqrt(1.0 + (t_val * t_val) / (2.0 * df))\n    p_two = math.erfc(z / math.sqrt(2.0))\n    return r, slope, p_two\n\n\ndef _partial_r(y: list[float], x: list[float], z: list[float]) -> float:\n    \"\"\"Compute partial correlation r_{yx.z}.\"\"\"\n    ryx, _, _ = _pearson_r_and_p(x, y)\n    ryz, _, _ = _pearson_r_and_p(z, y)\n    rxz, _, _ = _pearson_r_and_p(z, x)\n    denom = math.sqrt(max(1e-12, (1.0 - ryz * ryz) * (1.0 - rxz * rxz)))\n    return max(-1.0, min(1.0, (ryx - ryz * rxz) / denom))\n\n\ndef gee_main(\n    min_elev_m: float = 500.0,\n    west_central_lon: float = 80.8,\n    central_east_lon: float = 88.1,\n    t_crit: float = 2.093,\n    scale_regional_m: int = 5000,\n    scale_wh_trend_m: int = 2000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify winter (Dec-Mar, 2004-2024) snow cover areas, climate relationships, and elevation trends across the Himalayas.\"\"\"\n    himalaya_corridor = ee.Geometry.Polygon(\n        [\n            [\n                [72.5, 34.0],\n                [74.5, 35.8],\n                [78.5, 34.2],\n                [81.0, 31.2],\n                [85.0, 29.5],\n                [88.2, 28.6],\n                [92.5, 28.8],\n                [97.5, 29.8],\n                [97.5, 26.2],\n                [88.2, 26.4],\n                [80.8, 27.0],\n                [75.0, 30.2],\n                [72.5, 32.5],\n                [72.5, 34.0],\n            ]\n        ]\n    )\n    wh_bbox = ee.Geometry.Rectangle([72.5, 29.5, 81.0, 35.9])\n\n    # Load Himalayan terrestrial ecoregions (avoiding global 1M-vertex Rock & Ice multipolygon via >=3000m nival union)\n    himalaya_ecos = (\n        ee.FeatureCollection(\"RESOLVE/ECOREGIONS/2017\")\n        .filterBounds(himalaya_corridor)\n        .filter(ee.Filter.stringContains(\"ECO_NAME\", \"Himalaya\"))\n    )\n    eco_raster = himalaya_ecos.reduceToImage([\"ECO_ID\"], ee.Reducer.first()).gt(0).unmask(0)\n\n    dem = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    corridor_mask = ee.Image.constant(1).clip(himalaya_corridor)\n    himalaya_mask = (\n        corridor_mask.gt(0)\n        .And(dem.gte(min_elev_m))\n        .And(eco_raster.Or(dem.gte(3000)))\n    )\n\n    lon = ee.Image.pixelLonLat().select(\"longitude\")\n    # 1 = Western Himalayas, 2 = Central Himalayas, 3 = Eastern Himalayas\n    region_id = (\n        ee.Image(0)\n        .where(lon.lt(west_central_lon), 1)\n        .where(lon.gte(west_central_lon).And(lon.lt(central_east_lon)), 2)\n        .where(lon.gte(central_east_lon), 3)\n        .updateMask(himalaya_mask)\n        .rename(\"region_id\")\n    )\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6)\n\n    mod10a2 = (\n        ee.ImageCollection(\"MODIS/061/MOD10A2\")\n        .filterDate(\"2003-11-25\", \"2024-04-05\")\n        .select(\"Maximum_Snow_Extent\")\n    )\n    era5 = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(\"2003-12-01\", \"2024-04-01\")\n        .select([\"temperature_2m\", \"total_precipitation_sum\"])\n    )\n\n    def _prep_modis(img: ee.Image) -> ee.Image:\n        mse = img.select(\"Maximum_Snow_Extent\")\n        snow = mse.eq(200).rename(\"snow\")\n        valid = mse.gte(25).And(mse.neq(50)).And(mse.neq(254)).rename(\"valid\")\n        return snow.addBands(valid)\n\n    py_years = list(range(2004, 2025))\n    regional_bands: list[ee.Image] = [pixel_area_km2.updateMask(himalaya_mask).rename(\"reg_area\")]\n    ols_stat_images: list[ee.Image] = []\n\n    for y in py_years:\n        start = f\"{y - 1}-12-01\"\n        end = f\"{y}-04-01\"\n        w_mod = mod10a2.filterDate(start, end).map(_prep_modis).sum()\n        valid_cnt = w_mod.select(\"valid\")\n        scf = (\n            w_mod.select(\"snow\")\n            .divide(valid_cnt)\n            .updateMask(valid_cnt.gt(0))\n            .updateMask(himalaya_mask)\n        )\n\n        w_era = era5.filterDate(start, end)\n        # Convert Kelvin to degC and meters to mm\n        t2m_c = w_era.select(\"temperature_2m\").mean().subtract(273.15)\n        pr_mm = w_era.select(\"total_precipitation_sum\").sum().multiply(1000.0)\n\n        regional_bands.extend(\n            [\n                scf.multiply(pixel_area_km2).rename(f\"sca_{y}\"),\n                pixel_area_km2.updateMask(scf.mask()).rename(f\"val_{y}\"),\n                t2m_c.multiply(pixel_area_km2).updateMask(himalaya_mask).rename(f\"t_{y}\"),\n                pr_mm.multiply(pixel_area_km2).updateMask(himalaya_mask).rename(f\"p_{y}\"),\n            ]\n        )\n\n        # Single-pass sufficient statistics for pixel-wise OLS over Western Himalayas (x = y - 2014, u = scf_pct - 50)\n        x_val = float(y - 2014)\n        u_img = scf.multiply(100.0).subtract(50.0)\n        m_img = scf.mask()\n        x_img = ee.Image.constant(x_val).toDouble().updateMask(m_img)\n        one_img = ee.Image.constant(1.0).toDouble().updateMask(m_img)\n        ols_stat_images.append(\n            ee.Image.cat(\n                [\n                    one_img.rename(\"n\"),\n                    x_img.rename(\"sx\"),\n                    x_img.multiply(x_img).rename(\"sxx\"),\n                    u_img.toDouble().rename(\"su\"),\n                    u_img.toDouble().multiply(u_img).rename(\"suu\"),\n                    x_img.multiply(u_img).rename(\"sxu\"),\n                ]\n            )\n        )\n\n    num_val_bands = len(regional_bands)\n    regional_stack = ee.Image.cat(regional_bands + [region_id])\n\n    # Aggregation 1 (single reduceRegion call for all 21 winters x 3 regions)\n    reg_raw = regional_stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(num_val_bands).group(\n            groupField=num_val_bands, groupName=\"region_id\"\n        ),\n        geometry=himalaya_corridor,\n        scale=scale_regional_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if not reg_raw or not reg_raw.get(\"groups\"):\n        raise ValueError(\"Empty regional winter snow/climate reduction returned from GEE.\")\n\n    # Pixel-wise OLS slope and two-tailed t-test over Western Himalayas (single pass)\n    wh_mask = region_id.eq(1)\n    ols_sums = ee.ImageCollection(ols_stat_images).sum().updateMask(wh_mask)\n    n_obs = ols_sums.select(\"n\")\n    sx = ols_sums.select(\"sx\")\n    su = ols_sums.select(\"su\")\n    s_xx = ols_sums.select(\"sxx\").subtract(sx.multiply(sx).divide(n_obs))\n    s_yy = ols_sums.select(\"suu\").subtract(su.multiply(su).divide(n_obs))\n    s_xy = ols_sums.select(\"sxu\").subtract(sx.multiply(su).divide(n_obs))\n    y_bar = su.divide(n_obs).add(50.0)\n\n    valid_trend = wh_mask.And(n_obs.gte(15)).And(s_xx.gt(0))\n    slope_pct_yr = s_xy.divide(s_xx).updateMask(valid_trend).rename(\"slope_pct_yr\")\n    rss = s_yy.subtract(slope_pct_yr.multiply(s_xy)).max(0.0)\n    se_slope = rss.divide(n_obs.subtract(2).multiply(s_xx)).sqrt().max(1e-6)\n    t_stat = slope_pct_yr.divide(se_slope).updateMask(valid_trend)\n\n    sig_neg = t_stat.lte(-t_crit).And(slope_pct_yr.lt(-1e-4)).updateMask(valid_trend)\n    sig_pos = t_stat.gte(t_crit).And(slope_pct_yr.gt(1e-4)).updateMask(valid_trend)\n\n    elev_zone = (\n        ee.Image(0)\n        .where(dem.gte(min_elev_m).And(dem.lt(2000)), 1)\n        .where(dem.gte(2000).And(dem.lt(3000)), 2)\n        .where(dem.gte(3000).And(dem.lt(4000)), 3)\n        .where(dem.gte(4000).And(dem.lt(5000)), 4)\n        .where(dem.gte(5000).And(dem.lt(6000)), 5)\n        .where(dem.gte(6000), 6)\n        .updateMask(valid_trend)\n        .rename(\"elev_zone\")\n    )\n\n    wh_stack = ee.Image.cat(\n        [\n            pixel_area_km2.updateMask(valid_trend).rename(\"zone_area\"),\n            y_bar.multiply(pixel_area_km2).updateMask(valid_trend).rename(\"scf_area\"),\n            slope_pct_yr.multiply(pixel_area_km2).updateMask(valid_trend).rename(\"slope_area\"),\n            sig_neg.multiply(pixel_area_km2).rename(\"signeg_area\"),\n            sig_pos.multiply(pixel_area_km2).rename(\"sigpos_area\"),\n            sig_neg.multiply(dem).multiply(pixel_area_km2).rename(\"signeg_elev_area\"),\n            sig_pos.multiply(dem).multiply(pixel_area_km2).rename(\"sigpos_elev_area\"),\n            elev_zone,\n        ]\n    )\n\n    # Aggregation 2 (single reduceRegion call for Western Himalayas elevation zones)\n    wh_raw = wh_stack.reduceRegion(\n        reducer=ee.Reducer.sum().repeat(7).group(groupField=7, groupName=\"elev_zone\"),\n        geometry=wh_bbox,\n        scale=scale_wh_trend_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    ).getInfo()\n\n    if not wh_raw or not wh_raw.get(\"groups\"):\n        raise ValueError(\"Empty Western Himalayas elevation-trend reduction returned from GEE.\")\n\n    reg_names = {1: \"western\", 2: \"central\", 3: \"eastern\"}\n    series = {\n        k: {\"year\": py_years, \"sca_km2\": [], \"scf_pct\": [], \"reg_area_km2\": 0.0, \"t2m_c\": [], \"pr_mm\": []}\n        for k in reg_names.values()\n    }\n\n    for g in reg_raw[\"groups\"]:\n        rid = int(g[\"region_id\"])\n        if rid not in reg_names:\n            continue\n        rname = reg_names[rid]\n        sums = g[\"sum\"]\n        reg_area = sums[0]\n        if reg_area <= 0:\n            raise ValueError(f\"Zero region area for {rname} Himalayas.\")\n        series[rname][\"reg_area_km2\"] = reg_area\n        for idx, y in enumerate(py_years):\n            base = 1 + idx * 4\n            sca_raw = sums[base]\n            val_a = sums[base + 1]\n            t_a = sums[base + 2]\n            p_a = sums[base + 3]\n            if val_a <= 0:\n                raise ValueError(f\"Zero valid snow observations in {rname} Himalayas for {y}.\")\n            scf_frac = sca_raw / val_a\n            series[rname][\"sca_km2\"].append(scf_frac * reg_area)\n            series[rname][\"scf_pct\"].append(scf_frac * 100.0)\n            series[rname][\"t2m_c\"].append(t_a / reg_area)\n            series[rname][\"pr_mm\"].append(p_a / reg_area)\n\n    results_blocks: list[str] = []\n\n    def _emit(name: str, val: float | int, units: str) -> None:\n        v_str = str(val) if isinstance(val, int) else f\"{val:.4f}\"\n        results_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{v_str}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n\n    for rname in [\"western\", \"central\", \"eastern\"]:\n        s = series[rname]\n        scas = s[\"sca_km2\"]\n        scfs = s[\"scf_pct\"]\n        yrs = s[\"year\"]\n        t2ms = s[\"t2m_c\"]\n        prs = s[\"pr_mm\"]\n        if len(scas) != 21:\n            raise ValueError(f\"Incomplete winter series for {rname} Himalayas.\")\n\n        mean_sca = sum(scas) / 21.0\n        mean_scf = sum(scfs) / 21.0\n        max_idx = max(range(21), key=lambda i: scas[i])\n        min_idx = min(range(21), key=lambda i: scas[i])\n\n        r_pr, _, p_pr = _pearson_r_and_p(prs, scas)\n        r_t2m, _, p_t2m = _pearson_r_and_p(t2ms, scas)\n        pr_partial = _partial_r(scas, prs, t2ms)\n        t2m_partial = _partial_r(scas, t2ms, prs)\n\n        _emit(f\"{rname}_himalayas_total_area\", s[\"reg_area_km2\"], \"km^2\")\n        _emit(f\"{rname}_himalayas_winter_mean_sca\", mean_sca, \"km^2\")\n        _emit(f\"{rname}_himalayas_winter_mean_snow_fraction\", mean_scf, \"percentage\")\n        _emit(f\"{rname}_himalayas_winter_max_sca\", scas[max_idx], \"km^2\")\n        _emit(f\"{rname}_himalayas_winter_max_sca_year\", yrs[max_idx], \"year\")\n        _emit(f\"{rname}_himalayas_winter_min_sca\", scas[min_idx], \"km^2\")\n        _emit(f\"{rname}_himalayas_winter_min_sca_year\", yrs[min_idx], \"year\")\n        _emit(f\"{rname}_himalayas_sca_precip_corr_r\", r_pr, \"dimensionless\")\n        _emit(f\"{rname}_himalayas_sca_precip_pvalue\", p_pr, \"dimensionless\")\n        _emit(f\"{rname}_himalayas_sca_precip_partial_r\", pr_partial, \"dimensionless\")\n        _emit(f\"{rname}_himalayas_sca_temp_corr_r\", r_t2m, \"dimensionless\")\n        _emit(f\"{rname}_himalayas_sca_temp_pvalue\", p_t2m, \"dimensionless\")\n        _emit(f\"{rname}_himalayas_sca_temp_partial_r\", t2m_partial, \"dimensionless\")\n\n    tot_scas = [\n        series[\"western\"][\"sca_km2\"][i] + series[\"central\"][\"sca_km2\"][i] + series[\"eastern\"][\"sca_km2\"][i]\n        for i in range(21)\n    ]\n    tot_max_i = max(range(21), key=lambda i: tot_scas[i])\n    tot_min_i = min(range(21), key=lambda i: tot_scas[i])\n    _emit(\"total_himalayas_winter_mean_sca\", sum(tot_scas) / 21.0, \"km^2\")\n    _emit(\"total_himalayas_winter_max_sca\", tot_scas[tot_max_i], \"km^2\")\n    _emit(\"total_himalayas_winter_max_sca_year\", py_years[tot_max_i], \"year\")\n    _emit(\"total_himalayas_winter_min_sca\", tot_scas[tot_min_i], \"km^2\")\n    _emit(\"total_himalayas_winter_min_sca_year\", py_years[tot_min_i], \"year\")\n\n    zone_labels = {\n        1: \"elev_500_2000m\",\n        2: \"elev_2000_3000m\",\n        3: \"elev_3000_4000m\",\n        4: \"elev_4000_5000m\",\n        5: \"elev_5000_6000m\",\n        6: \"elev_gt_6000m\",\n    }\n    total_wh_area = 0.0\n    total_signeg_area = 0.0\n    total_sigpos_area = 0.0\n    total_signeg_elev_w = 0.0\n    total_sigpos_elev_w = 0.0\n\n    zone_parsed: dict[int, list[float]] = {}\n    for g in wh_raw[\"groups\"]:\n        zid = int(g[\"elev_zone\"])\n        if zid not in zone_labels:\n            continue\n        vals = g[\"sum\"]\n        zone_parsed[zid] = vals\n        z_area, _, _, sneg_a, spos_a, sneg_el, spos_el = vals\n        total_wh_area += z_area\n        total_signeg_area += sneg_a\n        total_sigpos_area += spos_a\n        total_signeg_elev_w += sneg_el\n        total_sigpos_elev_w += spos_el\n\n    for zid in sorted(zone_labels.keys()):\n        if zid not in zone_parsed:\n            continue\n        zlabel = zone_labels[zid]\n        z_area, scf_a, slp_a, sneg_a, spos_a, _, _ = zone_parsed[zid]\n        if z_area <= 0:\n            continue\n        _emit(f\"wh_{zlabel}_mean_scf\", scf_a / z_area, \"percentage\")\n        _emit(f\"wh_{zlabel}_mean_trend_slope\", slp_a / z_area, \"pct_per_year\")\n        _emit(f\"wh_{zlabel}_sig_decreasing_area\", sneg_a, \"km^2\")\n        _emit(f\"wh_{zlabel}_sig_decreasing_pct_of_zone\", (sneg_a / z_area) * 100.0, \"percentage\")\n        _emit(\n            f\"wh_{zlabel}_share_of_all_wh_sig_decreasing\",\n            (sneg_a / max(1e-6, total_signeg_area)) * 100.0,\n            \"percentage\",\n        )\n        _emit(f\"wh_{zlabel}_sig_increasing_area\", spos_a, \"km^2\")\n        _emit(f\"wh_{zlabel}_sig_increasing_pct_of_zone\", (spos_a / z_area) * 100.0, \"percentage\")\n        _emit(\n            f\"wh_{zlabel}_share_of_all_wh_sig_increasing\",\n            (spos_a / max(1e-6, total_sigpos_area)) * 100.0,\n            \"percentage\",\n        )\n\n    _emit(\"wh_total_sig_decreasing_area\", total_signeg_area, \"km^2\")\n    _emit(\"wh_total_sig_decreasing_pct\", (total_signeg_area / max(1e-6, total_wh_area)) * 100.0, \"percentage\")\n    _emit(\n        \"wh_sig_decreasing_mean_elevation\",\n        total_signeg_elev_w / max(1e-6, total_signeg_area),\n        \"m\",\n    )\n    _emit(\"wh_total_sig_increasing_area\", total_sigpos_area, \"km^2\")\n    _emit(\"wh_total_sig_increasing_pct\", (total_sigpos_area / max(1e-6, total_wh_area)) * 100.0, \"percentage\")\n    _emit(\n        \"wh_sig_increasing_mean_elevation\",\n        total_sigpos_elev_w / max(1e-6, total_sigpos_area),\n        \"m\",\n    )\n\n    m = geemap.Map()\n    m.setCenter(83.0, 30.0, 5)\n    m.addLayer(region_id, {\"min\": 1, \"max\": 3, \"palette\": [\"#1f77b4\", \"#2ca02c\", \"#ff7f0e\"]}, \"Himalayan Subregions\")\n    m.addLayer(y_bar, {\"min\": 0, \"max\": 100, \"palette\": [\"#2b2b2b\", \"#6baed6\", \"#ffffff\"]}, \"WH Mean Winter SCF (%)\")\n    m.addLayer(\n        slope_pct_yr,\n        {\"min\": -1.5, \"max\": 1.5, \"palette\": [\"#b2182b\", \"#f7f7f7\", \"#2166ac\"]},\n        \"WH Winter SCF Trend (%/yr)\",\n    )\n\n    result_xml = \"\\n\".join(results_blocks)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2421/q2421.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load terrestrial ecoregion polygons for Himalayan mountain belt (RESOLVE/ECOREGIONS/2017)\"]\n    N2[\"Load 30m shuttle radar digital elevation model (USGS/SRTMGL1_003)\"]\n    N3[\"Load Terra MODIS 8-day 500m snow cover composites for winters Dec-Mar 2004-2024 (MODIS/061/MOD10A2)\"]\n    N4[\"Load ERA5-Land monthly 2m air temperature and total precipitation for winters Dec-Mar 2004-2024 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n    N5[\"Delineate Western, Central, and Eastern Himalayan regions above 500m elevation and partition Western Himalayas into elevation bands\"]\n    N6[\"Mask cloud-obscured observations and compute seasonal winter snow cover fraction and snow cover area per region from 2004 to 2024\"]\n    N7[\"Aggregate regional winter mean temperature in degC and cumulative winter precipitation in mm from 2004 to 2024\"]\n    N8[\"Compute regional mean and extreme winter snow cover areas and snow-precipitation versus snow-temperature correlations\"]\n    N9[\"Compute pixel-wise winter snow cover trends and two-tailed t-test significance partitioned across Western Himalayan elevation zones\"]\n\n    N1 --> N5\n    N2 --> N5\n    N3 --> N6\n    N5 --> N6\n    N4 --> N7\n    N5 --> N7\n    N6 --> N8\n    N7 --> N8\n    N5 --> N9\n    N6 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "RESOLVE/ECOREGIONS/2017",
+    "USGS/SRTMGL1_003",
+    "MODIS/061/MOD10A2",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>western_himalayas_total_area</VARIABLE_NAME>\n  <VALUE>258780.9184</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_mean_sca</VARIABLE_NAME>\n  <VALUE>156456.2611</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_mean_snow_fraction</VARIABLE_NAME>\n  <VALUE>60.4590</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_max_sca</VARIABLE_NAME>\n  <VALUE>175438.8270</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_max_sca_year</VARIABLE_NAME>\n  <VALUE>2020</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_min_sca</VARIABLE_NAME>\n  <VALUE>141702.4900</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_winter_min_sca_year</VARIABLE_NAME>\n  <VALUE>2018</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_precip_corr_r</VARIABLE_NAME>\n  <VALUE>0.6022</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_precip_pvalue</VARIABLE_NAME>\n  <VALUE>0.0042</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_precip_partial_r</VARIABLE_NAME>\n  <VALUE>0.4651</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_temp_corr_r</VARIABLE_NAME>\n  <VALUE>-0.7834</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_temp_pvalue</VARIABLE_NAME>\n  <VALUE>0.0001</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>western_himalayas_sca_temp_partial_r</VARIABLE_NAME>\n  <VALUE>-0.7245</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_total_area</VARIABLE_NAME>\n  <VALUE>177707.0561</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_mean_sca</VARIABLE_NAME>\n  <VALUE>65661.4292</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_mean_snow_fraction</VARIABLE_NAME>\n  <VALUE>36.9493</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_max_sca</VARIABLE_NAME>\n  <VALUE>93296.2519</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_max_sca_year</VARIABLE_NAME>\n  <VALUE>2015</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_min_sca</VARIABLE_NAME>\n  <VALUE>46697.0600</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_winter_min_sca_year</VARIABLE_NAME>\n  <VALUE>2009</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_precip_corr_r</VARIABLE_NAME>\n  <VALUE>0.9144</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_precip_pvalue</VARIABLE_NAME>\n  <VALUE>0.0000</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_precip_partial_r</VARIABLE_NAME>\n  <VALUE>0.6051</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_temp_corr_r</VARIABLE_NAME>\n  <VALUE>-0.9309</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_temp_pvalue</VARIABLE_NAME>\n  <VALUE>0.0000</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>central_himalayas_sca_temp_partial_r</VARIABLE_NAME>\n  <VALUE>-0.6955</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_total_area</VARIABLE_NAME>\n  <VALUE>187445.6657</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_mean_sca</VARIABLE_NAME>\n  <VALUE>74203.8887</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_mean_snow_fraction</VARIABLE_NAME>\n  <VALUE>39.5869</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_max_sca</VARIABLE_NAME>\n  <VALUE>88370.5847</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_max_sca_year</VARIABLE_NAME>\n  <VALUE>2019</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_min_sca</VARIABLE_NAME>\n  <VALUE>61559.3456</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_winter_min_sca_year</VARIABLE_NAME>\n  <VALUE>2021</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_precip_corr_r</VARIABLE_NAME>\n  <VALUE>0.1798</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_precip_pvalue</VARIABLE_NAME>\n  <VALUE>0.4355</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_precip_partial_r</VARIABLE_NAME>\n  <VALUE>-0.1793</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_temp_corr_r</VARIABLE_NAME>\n  <VALUE>-0.7500</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_temp_pvalue</VARIABLE_NAME>\n  <VALUE>0.0001</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>eastern_himalayas_sca_temp_partial_r</VARIABLE_NAME>\n  <VALUE>-0.7499</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_himalayas_winter_mean_sca</VARIABLE_NAME>\n  <VALUE>296321.5790</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_himalayas_winter_max_sca</VARIABLE_NAME>\n  <VALUE>340482.3882</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_himalayas_winter_max_sca_year</VARIABLE_NAME>\n  <VALUE>2019</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_himalayas_winter_min_sca</VARIABLE_NAME>\n  <VALUE>258811.2805</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_himalayas_winter_min_sca_year</VARIABLE_NAME>\n  <VALUE>2018</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_mean_scf</VARIABLE_NAME>\n  <VALUE>11.4957</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>0.2706</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>437.0130</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.7277</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>25.8039</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>9475.1508</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>15.7771</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_500_2000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>77.1347</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_mean_scf</VARIABLE_NAME>\n  <VALUE>56.4735</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>0.2218</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>128.8885</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.4462</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>7.6104</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>2449.4097</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>8.4801</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_2000_3000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>19.9400</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_mean_scf</VARIABLE_NAME>\n  <VALUE>84.1902</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>-0.0755</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>385.0665</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>1.0899</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>22.7366</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>156.9055</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.4441</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_3000_4000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>1.2773</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_mean_scf</VARIABLE_NAME>\n  <VALUE>77.5712</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>-0.1057</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>638.6835</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.8068</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>37.7117</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>132.7207</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.1676</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_4000_5000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>1.0804</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_mean_scf</VARIABLE_NAME>\n  <VALUE>89.7637</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>-0.0506</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>100.5291</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.2138</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>5.9358</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>69.7227</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.1483</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_5000_6000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>0.5676</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_mean_scf</VARIABLE_NAME>\n  <VALUE>99.2970</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_mean_trend_slope</VARIABLE_NAME>\n  <VALUE>-0.0143</VALUE>\n  <UNITS>pct_per_year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>3.4134</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_sig_decreasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.4667</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_share_of_all_wh_sig_decreasing</VARIABLE_NAME>\n  <VALUE>0.2015</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>0</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_sig_increasing_pct_of_zone</VARIABLE_NAME>\n  <VALUE>0.0000</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_elev_gt_6000m_share_of_all_wh_sig_increasing</VARIABLE_NAME>\n  <VALUE>0.0000</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_total_sig_decreasing_area</VARIABLE_NAME>\n  <VALUE>1693.5939</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_total_sig_decreasing_pct</VARIABLE_NAME>\n  <VALUE>0.6742</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_sig_decreasing_mean_elevation</VARIABLE_NAME>\n  <VALUE>3302.4037</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_total_sig_increasing_area</VARIABLE_NAME>\n  <VALUE>12283.9094</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_total_sig_increasing_pct</VARIABLE_NAME>\n  <VALUE>4.8902</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wh_sig_increasing_mean_elevation</VARIABLE_NAME>\n  <VALUE>1704.8213</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "western_himalayas_total_area",
+      "value": 258780.9184,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "western_himalayas_winter_mean_sca",
+      "value": 156456.2611,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "western_himalayas_winter_mean_snow_fraction",
+      "value": 60.459,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "western_himalayas_winter_max_sca",
+      "value": 175438.827,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "western_himalayas_winter_max_sca_year",
+      "value": 2020.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "western_himalayas_winter_min_sca",
+      "value": 141702.49,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "western_himalayas_winter_min_sca_year",
+      "value": 2018.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "western_himalayas_sca_precip_corr_r",
+      "value": 0.6022,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "western_himalayas_sca_precip_pvalue",
+      "value": 0.0042,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "western_himalayas_sca_precip_partial_r",
+      "value": 0.4651,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "western_himalayas_sca_temp_corr_r",
+      "value": -0.7834,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "western_himalayas_sca_temp_pvalue",
+      "value": 0.0001,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "western_himalayas_sca_temp_partial_r",
+      "value": -0.7245,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_total_area",
+      "value": 177707.0561,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "central_himalayas_winter_mean_sca",
+      "value": 65661.4292,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "central_himalayas_winter_mean_snow_fraction",
+      "value": 36.9493,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "central_himalayas_winter_max_sca",
+      "value": 93296.2519,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "central_himalayas_winter_max_sca_year",
+      "value": 2015.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "central_himalayas_winter_min_sca",
+      "value": 46697.06,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "central_himalayas_winter_min_sca_year",
+      "value": 2009.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "central_himalayas_sca_precip_corr_r",
+      "value": 0.9144,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_sca_precip_pvalue",
+      "value": 0.0,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_sca_precip_partial_r",
+      "value": 0.6051,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_sca_temp_corr_r",
+      "value": -0.9309,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_sca_temp_pvalue",
+      "value": 0.0,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "central_himalayas_sca_temp_partial_r",
+      "value": -0.6955,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_total_area",
+      "value": 187445.6657,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_mean_sca",
+      "value": 74203.8887,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_mean_snow_fraction",
+      "value": 39.5869,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_max_sca",
+      "value": 88370.5847,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_max_sca_year",
+      "value": 2019.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_min_sca",
+      "value": 61559.3456,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "eastern_himalayas_winter_min_sca_year",
+      "value": 2021.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_precip_corr_r",
+      "value": 0.1798,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_precip_pvalue",
+      "value": 0.4355,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_precip_partial_r",
+      "value": -0.1793,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_temp_corr_r",
+      "value": -0.75,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_temp_pvalue",
+      "value": 0.0001,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "eastern_himalayas_sca_temp_partial_r",
+      "value": -0.7499,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "total_himalayas_winter_mean_sca",
+      "value": 296321.579,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_himalayas_winter_max_sca",
+      "value": 340482.3882,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_himalayas_winter_max_sca_year",
+      "value": 2019.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "total_himalayas_winter_min_sca",
+      "value": 258811.2805,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_himalayas_winter_min_sca_year",
+      "value": 2018.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_mean_scf",
+      "value": 11.4957,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_mean_trend_slope",
+      "value": 0.2706,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_sig_decreasing_area",
+      "value": 437.013,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_sig_decreasing_pct_of_zone",
+      "value": 0.7277,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_share_of_all_wh_sig_decreasing",
+      "value": 25.8039,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_sig_increasing_area",
+      "value": 9475.1508,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_sig_increasing_pct_of_zone",
+      "value": 15.7771,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_500_2000m_share_of_all_wh_sig_increasing",
+      "value": 77.1347,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_mean_scf",
+      "value": 56.4735,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_mean_trend_slope",
+      "value": 0.2218,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_sig_decreasing_area",
+      "value": 128.8885,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_sig_decreasing_pct_of_zone",
+      "value": 0.4462,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_share_of_all_wh_sig_decreasing",
+      "value": 7.6104,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_sig_increasing_area",
+      "value": 2449.4097,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_sig_increasing_pct_of_zone",
+      "value": 8.4801,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_2000_3000m_share_of_all_wh_sig_increasing",
+      "value": 19.94,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_mean_scf",
+      "value": 84.1902,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_mean_trend_slope",
+      "value": -0.0755,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_sig_decreasing_area",
+      "value": 385.0665,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_sig_decreasing_pct_of_zone",
+      "value": 1.0899,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_share_of_all_wh_sig_decreasing",
+      "value": 22.7366,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_sig_increasing_area",
+      "value": 156.9055,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_sig_increasing_pct_of_zone",
+      "value": 0.4441,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_3000_4000m_share_of_all_wh_sig_increasing",
+      "value": 1.2773,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_mean_scf",
+      "value": 77.5712,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_mean_trend_slope",
+      "value": -0.1057,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_sig_decreasing_area",
+      "value": 638.6835,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_sig_decreasing_pct_of_zone",
+      "value": 0.8068,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_share_of_all_wh_sig_decreasing",
+      "value": 37.7117,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_sig_increasing_area",
+      "value": 132.7207,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_sig_increasing_pct_of_zone",
+      "value": 0.1676,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_4000_5000m_share_of_all_wh_sig_increasing",
+      "value": 1.0804,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_mean_scf",
+      "value": 89.7637,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_mean_trend_slope",
+      "value": -0.0506,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_sig_decreasing_area",
+      "value": 100.5291,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_sig_decreasing_pct_of_zone",
+      "value": 0.2138,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_share_of_all_wh_sig_decreasing",
+      "value": 5.9358,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_sig_increasing_area",
+      "value": 69.7227,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_sig_increasing_pct_of_zone",
+      "value": 0.1483,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_5000_6000m_share_of_all_wh_sig_increasing",
+      "value": 0.5676,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_mean_scf",
+      "value": 99.297,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_mean_trend_slope",
+      "value": -0.0143,
+      "units": "pct_per_year"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_sig_decreasing_area",
+      "value": 3.4134,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_sig_decreasing_pct_of_zone",
+      "value": 0.4667,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_share_of_all_wh_sig_decreasing",
+      "value": 0.2015,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_sig_increasing_area",
+      "value": 0.0,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_sig_increasing_pct_of_zone",
+      "value": 0.0,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_elev_gt_6000m_share_of_all_wh_sig_increasing",
+      "value": 0.0,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_total_sig_decreasing_area",
+      "value": 1693.5939,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_total_sig_decreasing_pct",
+      "value": 0.6742,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_sig_decreasing_mean_elevation",
+      "value": 3302.4037,
+      "units": "m"
+    },
+    {
+      "variable_name": "wh_total_sig_increasing_area",
+      "value": 12283.9094,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wh_total_sig_increasing_pct",
+      "value": 4.8902,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wh_sig_increasing_mean_elevation",
+      "value": 1704.8213,
+      "units": "m"
+    }
+  ],
+  "latency_s": 87.0,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 59.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 28.0,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded RESOLVE/ECOREGIONS/2017, USGS/SRTMGL1_003, MODIS/061/MOD10A2, and ECMWF/ERA5_LAND/MONTHLY_AGGR via gee catalogue metadata/info. Delineated Western (<80.8E), Central (80.8-88.1E), and Eastern (>=88.1E) Himalayan mountain subregions (>=500m elevation, excluding plains and Tibetan Plateau interior). Masked cloud (50) and saturation (254) classes in MOD10A2 to compute cloud-adjusted winter (Dec-Mar, 2004-2024) snow cover fraction and area, paired with ERA5-Land winter 2m air temperature (K to degC) and cumulative precipitation (m to mm). Attempt 1 triggered GEE HTTP 429 'Too many concurrent aggregations' due to mapping reduceRegion across 21 winters; fixed in Attempt 2 by stacking all 21 winters into bands of a single multi-band image for 1 regional reduceRegion call plus 1 single-pass algebraic OLS + two-tailed t-test (|t|>=2.093, df=19) elevation-zone reduceRegion over the Western Himalayas.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD10A2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "RESOLVE_ECOREGIONS_2017"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "USGS_SRTMGL1_003"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2421.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2421.py"
+    }
+  ]
+}

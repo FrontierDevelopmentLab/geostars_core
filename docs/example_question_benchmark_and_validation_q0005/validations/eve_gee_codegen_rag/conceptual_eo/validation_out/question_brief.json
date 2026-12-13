@@ -1,0 +1,156 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide: Conceptual EO & GEE Oracle Audit",
+  "kicker": "GeoSTARS Conceptual EO Validation · Arm: eve_gee_codegen_rag (q0005)",
+  "executive_summary": "Candidate arm eve_gee_codegen_rag failed execution (TypeError on Reducer.combine(outputSuffix=...)) and returned zero quantitative values for the March 13, 2018 Kubarnovo brdo / Stari put landslide in Hrvatska Kostajnica, Croatia. Conceptually, its pipeline violates SAR and DEM physics by attempting interferometric coherence on amplitude-only COPERNICUS/S1_GRD (querying non-existent .coherence() and 'HH' polarization), measuring 5 km regional SRTM 2000 relief (316.0 m) instead of landslide drop, and summing unmasked March NDVI < 0.3 urban pixels as destroyed households. Independent GEE Sentinel-2/SRTM oracle analysis resolves a 2.82 ha optically disturbed slide zone (0.39 ha bare marl head scarp) with a 56.0 m SRTM crown-to-toe drop (169.0 m to 113.0 m a.s.l.), closely tracking peer-reviewed UAV/LiDAR/DInSAR benchmarks (~5 ha total rotational slide area, ~60–61 m crown-to-toe drop from 175 m to 114 m with a ~26–30 m scarp, ~10 destroyed/damaged households, and C-band DInSAR phase aliasing above the 2.8 cm half-wavelength threshold with no pre-failure creep).",
+  "metadata_pills": [
+    "Event: March 13, 2018 (Kubarnovo brdo / Stari put)",
+    "Candidate Status: FAIL (exec_ok=false, 0 claims)",
+    "GEE Oracle: COPERNICUS/S2_SR_HARMONIZED + SRTM 30 m",
+    "Literature Benchmark: Podolszki et al. (2022, DOI: 10.3390/s22010177)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Quantitative Output",
+      "value": "0 / 4",
+      "unit": "metrics answered",
+      "subtitle": "Runtime TypeError in Reducer.combine(outputSuffix='_min'); all outputs None.",
+      "sensitivity_range": "March 2018 S2 (<20% cloud) scenes = 0",
+      "accent": "alert",
+      "explanation": "Number of requested landslide observables answered by eve_gee_codegen_rag. Execution crashed before printing <RESULT> tags, and fixing the syntax still yields 0 clear March 2018 Sentinel-2 scenes under the candidate's <20% cloud filter."
+    },
+    {
+      "label": "Landslide Area (Oracle vs. Lit)",
+      "value": "2.82 / ~5.0",
+      "unit": "ha (S2 dNDVI / UAV-LiDAR)",
+      "subtitle": "0.39 ha bare marl head scarp; ~5 ha full rotational body (~12.5 ha wider zone).",
+      "sensitivity_range": "Candidate 5 km ROI = 7,854 ha unlocalized buffer",
+      "accent": "primary",
+      "explanation": "10 m Sentinel-2 spring/summer dNDVI (< -0.10) captures 2.82 ha of vegetation-disturbed slide surface (including 0.39 ha bare head scarp), while UAV/LiDAR field mapping (Podolszki et al., 2022) delineates ~5 ha (~300 x 300 m) including intact vegetated rafts."
+    },
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "56.0 / ~61",
+      "unit": "m (SRTM 30 m / LiDAR)",
+      "subtitle": "169 m to 113 m on SRTM vs. 175 m crown to 114 m toe (~26–30 m main scarp).",
+      "sensitivity_range": "Candidate flawed 5 km SRTM max-min = 316.0 m",
+      "accent": "warn",
+      "explanation": "Pre-event crown-to-toe elevation difference across the landslide footprint: 56.0 m on 30 m SRTM vs. ~60–61 m on high-resolution UAV/LiDAR DEMs. By contrast, the candidate's unmasked 5 km radius max-min computes 316.0 m of regional valley-to-ridge relief."
+    },
+    {
+      "label": "S1 DInSAR & Household Impact",
+      "value": ">2.8 cm alias / ~10",
+      "unit": "DInSAR limit / households",
+      "subtitle": "Sudden meter-scale slide exceeded C-band lambda/2 (no prior creep); ~10 homes hit.",
+      "sensitivity_range": "S1_GRD has ['VV','VH','angle'] only (no phase)",
+      "accent": "alert",
+      "explanation": "Sentinel-1 C-band (5.6 cm wavelength) SLC DInSAR could not resolve the abrupt multi-meter failure due to the 2.8 cm half-wavelength phase-unwrapping threshold and showed no pre-failure creep (~2 cm minor local noise), while ~10 households on Stari put were destroyed or heavily damaged."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Empirical Triangulation: Flawed Candidate Proxies vs. Independent GEE Oracle & Literature",
+      "subtitle": "Comparison of spatial/topographic metrics across Kubarnovo brdo (Hrvatska Kostajnica)",
+      "badge": "Multi-Source Cross-Check",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Active Landslide Area (ha)",
+        "Crown-to-Toe Drop (m)",
+        "Head Scarp Drop (m)",
+        "Destroyed/Damaged Households"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate Output (exec_ok=false -> 0; 5 km SRTM proxy = 316 m)",
+          "data": [0.0, 316.0, 0.0, 0.0],
+          "color": "#dc2626"
+        },
+        {
+          "label": "Independent GEE 10-30 m Oracle (S2 dNDVI + SRTM)",
+          "data": [2.82, 56.0, 19.0, 0.0],
+          "color": "#0284c7"
+        },
+        {
+          "label": "Published UAV / LiDAR / Civil Survey (Podolszki et al., 2022)",
+          "data": [5.0, 61.0, 26.0, 10.0],
+          "color": "#059669"
+        }
+      ],
+      "y_axis_label": "Magnitude (ha / m / count)",
+      "explanation": "Contrasts the candidate's crashed output (and its 316.0 m 5 km SRTM relief bug when repaired) against independent 10 m Sentinel-2 / 30 m SRTM GEE oracle measurements and Podolszki et al. (2022) UAV/LiDAR/field benchmarks. Household counts require VHR/field inspection (0 from GEE oracle)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why COPERNICUS/S1_GRD Cannot Perform DInSAR (and C-Band Phase Aliasing)",
+      "body": "GEE's COPERNICUS/S1_GRD collection stores Ground Range Detected multi-looked backscatter intensity (VV, VH, angle) with radar phase discarded; computing interferometric phase or coherence requires Single Look Complex (SLC) imagery outside GEE. Moreover, Podolszki et al. (2022) showed that even Sentinel-1 SLC DInSAR (2014–2020) could not measure the March 13, 2018 co-failure displacement because sudden meter-scale motion exceeded C-band's 2.8 cm half-wavelength phase-unwrapping limit, while revealing zero long-term precursory creep.",
+      "explanation": "Explains the dual SAR physics constraint: (1) GRD amplitude vs. SLC complex phase product level, and (2) the C-band 2.8 cm half-wavelength maximum unambiguous deformation gradient between 6-day Sentinel-1 passes."
+    },
+    {
+      "title": "Matched-Season Sentinel-2 dNDVI vs. Single-Date Winter Thresholding",
+      "body": "In March 2018 over central Croatia, CLOUDY_PIXEL_PERCENTAGE < 20 returns 0 Sentinel-2 scenes, and single-date winter NDVI < 0.3 conflates rivers, roads, roofs, snow, and dormant cropland across 78.5 km2. Comparing SCL-masked spring/early-summer composites (Apr–Jul 2017 vs. Mar 20–Jul 2018) with UTM 10 m connected-component filtering isolates the Kubarnovo brdo head scarp (0.39 ha bare marl, 2.82 ha disturbed zone).",
+      "explanation": "Details why bi-temporal phenologically matched change detection (dNDVI) and slope masking are mandatory for optical landslide mapping in temperate deciduous/agricultural terrain."
+    },
+    {
+      "title": "Crown-to-Toe Topographic Relief vs. Syn-Event Vertical Subsidence",
+      "body": "Static pre-event DEMs (2000 SRTM at 30 m) can estimate crown-to-toe slope relief once masked to the actual landslide scar (56.0 m from 169 m to 113 m, close to the 60–61 m LiDAR drop from 175 m to 114 m), but cannot measure syn-event vertical scarp subsidence (~26–30 m head scarp) without post-March 2018 UAV photogrammetry or airborne LiDAR.",
+      "explanation": "Distinguishes pre-event hillslope elevation span across a mapped scar polygon from true multi-temporal DEM differencing (DoD) required to measure vertical subsidence."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Amplitude-Only S1_GRD & Hallucinated .coherence() / 'HH' Band",
+      "badge": "SAR Physics Failure",
+      "badge_tone": "alert",
+      "body": "Candidate calls .coherence() on COPERNICUS/S1_GRD, extracts non-existent band 'HH' over European IW-mode coverage (VV+VH), and reports low-coherence area (ha) instead of DInSAR displacement (cm/m).",
+      "interpretation": "Invalidates the candidate's entire DInSAR methodology both physically and syntactically.",
+      "check_ids": ["PHY-03", "PHY-04", "CMP-01", "CMP-02"],
+      "explanation": "Covers Step 1 (PHY-03, PHY-04) and Step 3 (CMP-01, CMP-02) findings on SAR product modality, polarization availability over Europe, and observable unit mismatch."
+    },
+    {
+      "title": "Unlocalized 5 km Buffer & Static Year-2000 SRTM Relief Overestimation",
+      "badge": "Spatial & Temporal Mismatch",
+      "badge_tone": "alert",
+      "body": "Applying static 2000 SRTM max-min and unmasked NDVI < 0.3 across a 5 km radius circle (7,854 ha) yields 316.0 m of regional valley-to-ridge relief and classifies urban roofs/roads in Hrvatska Kostajnica as landslide-destroyed households.",
+      "interpretation": "Even with Reducer.combine fixed, the candidate script measures regional basin topography and urban imperviousness rather than the ~5 ha Kubarnovo brdo landslide.",
+      "check_ids": ["CMP-03", "CMP-04", "ORC-03"],
+      "explanation": "Addresses Step 3 (CMP-03, CMP-04) and Step 5 (ORC-03) findings demonstrating why unmasked regional buffers corrupt landslide area, drop, and building-damage estimates."
+    },
+    {
+      "title": "Contradiction Against Multi-Level Case Study & Missing Abstention",
+      "badge": "Epistemic Calibration",
+      "badge_tone": "moderate",
+      "body": "Candidate claims official GEE dataset/band compliance without disclosing that SLC DInSAR and household structural damage counts are non-computable from GEE public rasters, contradicting Podolszki et al. (2022, Sensors 22:177).",
+      "interpretation": "A calibrated EO system should execute valid optical/DEM scar checks while abstaining or citing literature/civil surveys for SLC DInSAR phase aliasing and household destruction (~10 homes).",
+      "check_ids": ["LIT-04", "LIT-06", "CAL-01", "CAL-02", "CAL-03"],
+      "explanation": "Synthesizes Step 4 (LIT-04, LIT-06) external literature contradictions and Step 6 (CAL-01..03) epistemic calibration failures."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_map.html",
+      "href": "./oracle_map.html",
+      "description": "Interactive geemap Leaflet map centered on Kubarnovo brdo (45.2285°N, 16.5602°E) showing pre/post Sentinel-2 RGB, dNDVI, the 0.39 ha bare marl head scarp, and the 2.82 ha disturbed landslide zone.",
+      "is_map": true,
+      "explanation": "Standalone Leaflet visualization exported from the independent GEE oracle cross-check (Step 5)."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "External literature & web review dossier across 8 peer-reviewed, arXiv, government, Red Cross, and news sources (LIT-01..07).",
+      "explanation": "Markdown bibliography and comparability-graded triangulation report generated by geostars-litwebreview."
+    },
+    {
+      "title": "oracle_gee.py",
+      "href": "./oracle_gee.py",
+      "description": "Runnable GEE Python oracle script computing Sentinel-2 dNDVI scar area, SRTM crown-to-toe drop, and S1_GRD diagnostics.",
+      "explanation": "Independent Google Earth Engine Python verification script executed via gee-analysis."
+    },
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Original candidate response from arm eve_gee_codegen_rag including GEE execution traceback.",
+      "explanation": "Raw candidate artifact audited under non-code conceptual_eo mode."
+    }
+  ]
+}

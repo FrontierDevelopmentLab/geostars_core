@@ -1,0 +1,159 @@
+{
+  "title": "Audit of Candidate GEE Pipeline: March 2018 Hrvatska Kostajnica Landslide (q0005)",
+  "kicker": "GeoSTARS GEE Pipeline Validation — eve_gee_codegen_rag",
+  "executive_summary": "Candidate arm eve_gee_codegen_rag failed execution (TypeError on ee.Reducer.combine outputSuffix; zero numeric outputs) and designed a GEE pipeline whose four branches cannot answer the question due to a hallucinated asset ID (WSF/WSF_2015/v1), hallucinated SAR interferometric coherence on amplitude-only COPERNICUS/S1_GRD (band HH), zero March 2018 COPERNICUS/S2_SR scenes with <20% cloud cover, and unmasked 5 km regional reductions. External multi-sensor investigations by the Croatian Geological Survey (Podolszki et al., 2022) and official records establish ~5 ha active slide area (~300 x 300 m footprint), ~61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.), only ~2 cm LOS displacement captured by Sentinel-1 SLC SBAS-DInSAR (due to >2.8 cm C-band phase aliasing), and ~10 destroyed or heavily damaged households.",
+  "metadata_pills": [
+    "Mode: gee_pipeline (Overall: FAIL)",
+    "Candidate Execution: exec_ok=false (0 numeric outputs)",
+    "COPERNICUS/S2_SR + USGS/SRTMGL1_003 + COPERNICUS/S1_GRD + WSF/WSF_2015/v1 (404)",
+    "Literature Benchmark: Podolszki et al. (2022, Sensors)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Landslide Area",
+      "value": "None (Failed)",
+      "unit": "vs. ~5 ha (~9 ha box) lit.",
+      "subtitle": "0 scenes in March 2018 S2_SR (<20% cloud); unmasked 5 km NDVI < 0.3.",
+      "accent": "alert",
+      "explanation": "Candidate script thresholds single-month March 2018 COPERNICUS/S2_SR NDVI < 0.3 over a 5 km radius circle (~7,854 ha), which yields 0 scenes under <20% cloud cover and lacks pre/post change detection; HGI-CGS LiDAR/UAV mapping reports ~5 ha active area (~300 x 300 m bounding footprint)."
+    },
+    {
+      "label": "Candidate Elevation Drop",
+      "value": "None (TypeError)",
+      "unit": "vs. ~61 m (175->114 m) lit.",
+      "subtitle": "Crashed on Reducer.combine(outputSuffix='_min') over 5 km ROI.",
+      "accent": "alert",
+      "explanation": "Candidate script crashes at line 56 with TypeError on outputSuffix and computes unmasked SRTM max-min across the entire 78.5 km2 circular ROI rather than the landslide crown-to-toe relief (~61 m, with a 26 m head scarp)."
+    },
+    {
+      "label": "Candidate S1 DInSAR Motion",
+      "value": "None (Invalid API)",
+      "unit": "vs. ~2 cm LOS (SLC aliased)",
+      "subtitle": "Hallucinated S1_GRD.coherence() & band HH; outputs ha instead of cm.",
+      "accent": "alert",
+      "explanation": "GEE's COPERNICUS/S1_GRD strips interferometric phase (SLC required) and lacks HH polarization over European land. Even with 150-scene Sentinel-1 SLC SBAS-DInSAR, Podolszki et al. (2022) measured only ~2 cm LOS motion because rapid multi-meter collapse exceeded the 2.8 cm C-band half-wavelength limit."
+    },
+    {
+      "label": "Candidate Damaged Households",
+      "value": "None (404 Asset)",
+      "unit": "vs. ~10 households lit.",
+      "subtitle": "WSF/WSF_2015/v1 missing in STAC; sums 10 m pixels under NDVI < 0.3.",
+      "accent": "alert",
+      "explanation": "Asset WSF/WSF_2015/v1 does not exist in GEE (official is DLR/WSF/WSF2015/v1 band settlement), and summing 10 m impervious pixels cannot count individual damaged residences (~10 households on Stari put Street; 7 families permanently rehoused by MPGI)."
+    }
+  ],
+  "charts": [
+    {
+      "title": "GeoSTARS 8-Step Validation Outcome Profile",
+      "subtitle": "Finding counts by validation component across passed, skipped, and failed checks",
+      "badge": "Audit Breakdown",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "1. Integrity",
+        "2. Sanity",
+        "3. Compatibility",
+        "4. Formulas",
+        "5. Replication",
+        "6. Factuality",
+        "7. Sensitivity",
+        "8. Lit/Web Review"
+      ],
+      "datasets": [
+        {
+          "label": "Pass / Info Checks",
+          "data": [8, 10, 0, 2, 0, 0, 0, 4],
+          "color": "#0284c7"
+        },
+        {
+          "label": "Critical / Failed Checks",
+          "data": [0, 1, 4, 0, 1, 3, 0, 2],
+          "color": "#dc2626"
+        }
+      ],
+      "y_axis_label": "Number of Checks",
+      "explanation": "Shows how structural syntax checks (Integrity INT-01..08 and NDVI Formula FRM-01) pass while catalog existence (SAN-03), EO physics/methodology (CMP-01..04), live GEE execution (REP-01), code inspection (FAC-01..02), and external literature alignment (LIT-04, LIT-06) fail."
+    },
+    {
+      "title": "Published Multi-Sensor Reference Metrics (Podolszki et al., 2022 & MPGI, 2019)",
+      "subtitle": "Authoritative ground/UAV/LiDAR/SLC-DInSAR values vs. candidate numeric output (0 produced)",
+      "badge": "External Evidence",
+      "badge_tone": "ice",
+      "chart_type": "bar",
+      "labels": [
+        "Active Area (ha)",
+        "Endangered Zone (ha)",
+        "Elevation Drop (m)",
+        "Main Scarp (m)",
+        "S1 DInSAR LOS (cm)",
+        "Damaged Households (#)"
+      ],
+      "datasets": [
+        {
+          "label": "External Published Value",
+          "data": [5.0, 12.5, 61.0, 26.0, 2.0, 10.0],
+          "color": "#0f766e"
+        },
+        {
+          "label": "Candidate Produced Value (None -> 0)",
+          "data": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          "color": "#94a3b8"
+        }
+      ],
+      "y_axis_label": "Reported Magnitude (native units)",
+      "explanation": "Compares authoritative Croatian Geological Survey (Podolszki et al., 2022; Grizelj et al., 2020) and government/media metrics for the 13 March 2018 Hrvatska Kostajnica landslide against the candidate script, which crashed before emitting any numeric result."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why GEE Cannot Compute Sentinel-1 C-Band DInSAR from S1_GRD",
+      "body": "Google Earth Engine hosts Sentinel-1 Ground Range Detected (COPERNICUS/S1_GRD) intensity imagery in which radar phase has been discarded during detection and multi-looking. Differential InSAR requires complex Single Look Complex (SLC) phase pairs, and rapid meter-scale collapse on 13 March 2018 exceeded Sentinel-1's 2.8 cm C-band half-wavelength ambiguity limit.",
+      "explanation": "Explains both the GEE catalog limitation (GRD lacks phase and ImageCollection.coherence() does not exist) and the physical radar interferometry limit documented by Podolszki et al. (2022)."
+    },
+    {
+      "title": "Optical & Ancillary Resolution Limits for Small Urban-Margin Landslides",
+      "body": "Because rapid snowmelt (~80 cm snow) and persistent rain triggered the 13 March 2018 failure, March 2018 Sentinel-2 L2A scenes over Hrvatska Kostajnica were cloud/snow-covered (0 scenes <20% cloud), requiring 5 cm emergency UAV orthophotos, 0.5 m airborne LiDAR DEMs, and parcel-level orthophoto inspection to measure the ~5 ha scar, 61 m drop, and ~10 damaged homes.",
+      "explanation": "Contrasts the candidate's unmasked 5 km radius 10-30 m satellite proxy pipeline against the multi-sensor engineering-geological workflow required in continental winter/snowmelt conditions."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Fatal GEE API, Band, and STAC Asset Hallucinations",
+      "badge": "Execution Blocker",
+      "badge_tone": "alert",
+      "body": "analysis.py raises TypeError on Reducer.combine(outputSuffix='_min'), calls a non-existent ImageCollection.coherence() method, queries missing band 'HH' over Croatia (VV/VH only), loads non-existent STAC asset WSF/WSF_2015/v1 ('built'), and wraps getInfo() in bare exception handlers returning None.",
+      "interpretation": "Neither the raw candidate script nor its faithful abstract DAG can execute to completion on Google Earth Engine; Step 7 sensitivity perturbation was cleanly skipped.",
+      "check_ids": ["SAN-03", "REP-01", "FAC-01", "FAC-02"],
+      "explanation": "Summarizes the concrete API, band, and catalog errors verified by STAC lookup, AST inspection, and containerized GEE execution."
+    },
+    {
+      "title": "Spatial Scope, Change-Detection, and Physical Variable Mismatches",
+      "badge": "Scientific Validity",
+      "badge_tone": "alert",
+      "body": "Even if syntax errors were repaired, single-month leaf-off NDVI < 0.3 across a 78.5 km2 circle misclassifies the flooded Una River, urban rooftops, and dormant winter fields as landslide; unmasked SRTM max-min measures regional valley-to-ridge relief rather than slide drop; coherence area (ha) is not DInSAR displacement (cm/m); and 10 m WSF pixel sums do not count damaged households.",
+      "interpretation": "All four pipeline branches measure physically or geometrically wrong quantities relative to the benchmark question.",
+      "check_ids": ["CMP-01", "CMP-02", "CMP-03", "CMP-04", "LIT-04", "LIT-06"],
+      "explanation": "Details why the candidate's algorithmic design fails scientifically independent of its Python/GEE syntax errors."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "analysis.py",
+      "href": "../analysis.py",
+      "description": "Candidate GEE Python script generated by arm eve_gee_codegen_rag.",
+      "explanation": "Original unmodified candidate GEE script audited across Steps 1-8."
+    },
+    {
+      "title": "graph.mmd",
+      "href": "../graph.mmd",
+      "description": "Faithful 17-node abstract Mermaid DAG representing the candidate GEE pipeline.",
+      "explanation": "Abstract Mermaid representation of the exact datasets, filters, and operations coded in analysis.py."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 Literature & Web Review citation dossier across 10 verified external sources.",
+      "explanation": "Full bibliography, comparability classifications (LIT-01), and Steps 1-7 triangulation notes."
+    }
+  ]
+}

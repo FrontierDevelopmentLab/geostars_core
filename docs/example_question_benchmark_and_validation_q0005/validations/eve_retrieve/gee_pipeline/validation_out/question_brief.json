@@ -1,0 +1,138 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide: GEE Pipeline Audit of EVE Retrieval Passages",
+  "kicker": "GeoSTARS GEE Pipeline Validation · Arm: eve_retrieve (q0005)",
+  "executive_summary": "Under the gee_pipeline audit profile, arm eve_retrieve fails structural pipeline integrity (INT-01) because it returns five raw, unsynthesized text passages retrieved from Podolszki et al. (2022, Sensors, DOI 10.3390/s22010177) with no Mermaid DAG or runnable Google Earth Engine script. Cross-checking against the complete published case study, Croatian Geological Survey (HGI-CGS) records, and news archives confirms that the retrieved chunks faithfully preserve the ~60 m elevation drop (~61 m crown-to-toe), ~10 destroyed/heavily damaged households, and Sentinel-1 C-band DInSAR phase-aliasing failure (>2.8 cm half-wavelength limit), but omit unretrieved sections specifying the ~5 ha modeled landslide polygon area (leaving only '~300 x 300 m' bounding dimensions) and the 2 cm residual LOS displacement detected at the landslide center.",
+  "metadata_pills": [
+    "Event: 13 March 2018 (Kubarnovo brdo, Hrvatska Kostajnica)",
+    "Candidate Arm: eve_retrieve (5 Raw Chunks, No GEE Code)",
+    "Primary Source: Podolszki et al., 2022 (DOI: 10.3390/s22010177)",
+    "Sentinel-1 C-Band SBAS-DInSAR + UAV + 2021 LiDAR + ERT"
+  ],
+  "kpis": [
+    {
+      "label": "Retrieved Footprint vs. Modeled Area",
+      "value": "~300 × 300 m",
+      "unit": "(~5 ha modeled)",
+      "subtitle": "Chunk 5 cites ~300 × 300 m dimensions; unretrieved Sec. 4.6 gives ~5 ha body (~12.5 ha hazard zone).",
+      "sensitivity_range": "Bounding box: ~9.0 ha vs. polygon: ~5.0 ha",
+      "accent": "warn",
+      "explanation": "Section 5 of Podolszki et al. (2022) retrieved by eve_retrieve reports approximate planar dimensions of ~300 x 300 m, whereas unretrieved Section 4.6 specifies an irregular modeled landslide area of ~5 ha (~50,000 m2) inside a ~12.5 ha endangered zone."
+    },
+    {
+      "label": "Maximum Elevation Drop",
+      "value": "~60",
+      "unit": "m (~61 m exact)",
+      "subtitle": "Crown at 175 m a.s.l. to toe at 114 m a.s.l.; ~26–30 m main scarp.",
+      "sensitivity_range": "Literature range: 60 – 61 m",
+      "accent": "robust",
+      "explanation": "Total vertical relief from the landslide crown on Kubarnovo brdo (175 m above sea level) to the toe near Kostajničica stream / Una River floodplain (114 m a.s.l.), reported as ~60 m in Section 5 Conclusions and ~61 m in Section 2.1."
+    },
+    {
+      "label": "Sentinel-1 DInSAR Displacement",
+      "value": "Undetected (>2.8 cm)",
+      "unit": "2 cm center LOS",
+      "subtitle": "Chunk 4 notes >2.8 cm λ/2 aliasing failure; omits Sec. 3.1's 2 cm detected LOS value.",
+      "sensitivity_range": "2.0 cm detected vs. >several m actual slip",
+      "accent": "warn",
+      "explanation": "Sentinel-1 C-band radar (wavelength ~5.55 cm) loses interferometric phase coherence when rapid surface motion between acquisitions exceeds λ/2 = 2.8 cm. Across 150 scenes (2014–2020), SBAS-DInSAR captured only 2 cm LOS motion at the slide center (unretrieved Sec. 3.1) despite multi-meter collapse."
+    },
+    {
+      "label": "Households Destroyed / Damaged",
+      "value": "~10",
+      "unit": "households",
+      "subtitle": "Stari put houses 11–19 demolished/removed, 7 & 9 damaged; 0 fatalities.",
+      "sensitivity_range": "Initial news: 6–10; post-event survey: ~10",
+      "accent": "primary",
+      "explanation": "Number of residential households completely destroyed or heavily damaged along Stari put Street during the 13 March 2018 activation; prompt evacuation during a concurrent civil-protection meeting prevented casualties."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Retrieved Values vs. Complete Published Benchmarks",
+      "subtitle": "Comparison of metrics surfaced in eve_retrieve's 5 chunks against full-text Podolszki et al. (2022) & agency/news records",
+      "badge": "Step 8 Triangulation",
+      "badge_tone": "moderate",
+      "chart_type": "bar",
+      "labels": [
+        "Area / Footprint (ha)",
+        "Elevation Drop (m)",
+        "S1 DInSAR Metric (cm)",
+        "Destroyed/Damaged Homes"
+      ],
+      "datasets": [
+        {
+          "label": "eve_retrieve Surfaced Value (or Implied Bounding Box / Limit)",
+          "data": [9.0, 60.0, 2.8, 10.0],
+          "color": "#d97706",
+          "y_axis_id": "y"
+        },
+        {
+          "label": "Full-Text Authoritative Value (Podolszki et al., 2022)",
+          "data": [5.0, 61.0, 2.0, 10.0],
+          "color": "#0369a1",
+          "y_axis_id": "y"
+        }
+      ],
+      "y_axis_label": "Numeric Magnitude (Native Units per Metric)",
+      "explanation": "Contrasts the values explicitly present or implied in eve_retrieve's top-5 chunks (9.0 ha from 300x300 m bounding box, 60 m relief, 2.8 cm C-band λ/2 limit, ~10 homes) against the exact values across the complete paper (5.0 ha modeled polygon, 61 m crown-to-toe drop, 2.0 cm detected LOS motion, ~10 homes)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why gee_pipeline Flags Non-Code Retrieval Arms",
+      "body": "Under mode gee_pipeline, GeoSTARS audits structural Mermaid DAG integrity (Step 1) and executable Earth Engine code replication/factuality/sensitivity (Steps 5–7). Because eve_retrieve is a pure vector-retrieval baseline returning five raw document passages with no DAG or Python script, Step 1 records INT-01 (critical) and Steps 5–7 are cleanly skipped without fabricating code.",
+      "explanation": "Preserves strict cross-arm benchmark comparability under the gee_pipeline rubric: non-code retrieval outputs cannot pass executable DAG/code gates, while Steps 2–4 and Step 8 still evaluate their EO sensor validity and factual concordance."
+    },
+    {
+      "title": "Sentinel-1 C-Band DInSAR Physics vs. GEE Catalog Scope",
+      "body": "GEE's COPERNICUS/S1_GRD collection confirmed 191 Sentinel-1 acquisitions over Hrvatska Kostajnica (Mar 2017 – Mar 2018), but contains only Ground Range Detected amplitude/backscatter—not Single Look Complex (SLC) radar phase required for SBAS-DInSAR. Moreover, catastrophic multi-meter slip on 13 March 2018 exceeded Sentinel-1's 2.8 cm half-wavelength ambiguity limit, causing phase aliasing.",
+      "explanation": "Explains both why Sentinel-1 DInSAR could not resolve the co-event meter-scale displacement and why interferometric phase processing must be run on SLC data outside standard GEE GRD workflows."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "No Mermaid DAG or Executable GEE Script in Candidate Output",
+      "badge": "Pipeline Absent",
+      "badge_tone": "alert",
+      "body": "Arm eve_retrieve outputs concatenated Markdown excerpts from EVE open access (DOI 10.3390/s22010177) with anonymized author tokens ([PERSON], [EMAIL_ADDRESS]) and no computational graph or Earth Engine Python code.",
+      "interpretation": "Overall gee_pipeline status is FAIL driven by INT-01 (empty DAG), while replication, factuality, and sensitivity are skipped.",
+      "check_ids": ["INT-01", "CMP-02"],
+      "explanation": "Without a Mermaid workflow graph or runnable GEE script, the response cannot be independently executed or perturbed as a geospatial pipeline."
+    },
+    {
+      "title": "Top-5 Chunk Retrieval Omits Modeled 5 ha Area & 2 cm Detected LOS Motion",
+      "badge": "Incomplete Retrieval",
+      "badge_tone": "moderate",
+      "body": "Retrieving k=5 passages captured Sections 2.2–2.4, Abstract, 4.2–4.3, and 5 of Podolszki et al. (2022), but missed Section 2.1 (175 m crown to 114 m toe = 61 m), Section 3.1 (only 2 cm LOS displacement detected at the slide center across 150 Sentinel-1 scenes), and Section 4.6 (~5 ha modeled landslide polygon area within a ~12.5 ha endangered zone).",
+      "interpretation": "A reader relying solely on answer.txt sees '~300 x 300 m' and the 2.8 cm DInSAR detection limit, missing the refined ~5 ha polygon area and the exact 2 cm measured LOS value.",
+      "check_ids": ["CMP-03", "LIT-05"],
+      "explanation": "Highlights a classic retrieval-only (non-RAG/full-text) limitation: relevant quantitative details split across mid-paper Results and Discussion sections fall outside the top-5 chunks."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Raw 5-chunk eve_retrieve candidate passage output from Podolszki et al. (2022, Sensors).",
+      "explanation": "Exact candidate text evaluated across Steps 1–8 without modification."
+    },
+    {
+      "title": "sources.json",
+      "href": "../sources.json",
+      "description": "Retrieved EVE open-access chunk payloads, reranking scores, and DOI metadata (10.3390/s22010177).",
+      "explanation": "Provenance metadata for the five retrieved passages from the EVE open access collection."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "Recorded POST /retrieve invocation log (k=5) for arm eve_retrieve.",
+      "explanation": "Raw retrieval API trace recorded when generating the candidate arm output."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 8 external literature and web review dossier across 7 sources in 5 categories.",
+      "explanation": "Detailed Markdown bibliography, comparability classifications (LIT-01), and quantitative concordance audit."
+    }
+  ]
+}

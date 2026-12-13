@@ -1,0 +1,117 @@
+{
+  "question_id": "q0083",
+  "question": "What is the calculated spatial extent of the active retrogressive landslide impacting the La Verbena neighborhood in Arcos de la Frontera (Cádiz, Andalusia, Spain), and what specific precipitation anomaly (measured total rainfall compared to the historical average) during the winter of 2009–2010 catalyzed its accelerated movement?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    min_slope_deg: float = 6.5,\n    max_ndvi_summer: float = 0.38,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify La Verbena retrogressive landslide spatial extent and winter 2009-2010 precipitation anomaly in Arcos de la Frontera.\"\"\"\n    # La Verbena urban-bordering retrogressive marl/clay slope in Arcos de la Frontera (Cadiz, Andalusia, Spain)\n    la_verbena_aoi = ee.Geometry.Polygon(\n        [\n            [\n                [-5.8140, 36.7585],\n                [-5.8062, 36.7585],\n                [-5.8062, 36.7535],\n                [-5.8140, 36.7535],\n                [-5.8140, 36.7585],\n            ]\n        ]\n    )\n    precip_roi = la_verbena_aoi.centroid(1).buffer(2500)\n\n    # 1. Geomorphometric & Spectral Delineation of Active Retrogressive Landslide Zone\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(la_verbena_aoi)\n        .select(\"DEM\")\n    )\n    dem_proj = dem_col.first().projection()\n    dem = dem_col.mosaic().setDefaultProjection(dem_proj)\n    slope = ee.Terrain.slope(dem)\n\n    worldcover = ee.ImageCollection(\"ESA/WorldCover/v200\").first().select(\"Map\")\n    # Built-up La Verbena neighborhood crest (class 50) and adjacent/downslope unbuilt clay-marl slope (grassland/sparse classes 30, 60)\n    urban_proximity = worldcover.eq(50).focal_max(220, \"circle\", \"meters\")\n    unbuilt_marl_slope = worldcover.eq(30).Or(worldcover.eq(60))\n\n    # Dry-summer Sentinel-2 surface reflectance to isolate active sparsely vegetated/disturbed clay scarp and lobe\n    def prep_s2(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        clear = scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10))\n        sr = img.select([\"B4\", \"B8\"]).multiply(0.0001)\n        return sr.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi\").updateMask(clear)\n\n    s2_summer_ndvi = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(la_verbena_aoi)\n        .filterDate(\"2020-07-01\", \"2020-09-15\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 15))\n        .map(prep_s2)\n        .median()\n    )\n\n    # Active retrogressive landslide zone downslope of the La Verbena urban margin (elev 125-182 m, inclined marl slope, low summer NDVI)\n    active_landslide_mask = (\n        unbuilt_marl_slope\n        .And(urban_proximity)\n        .And(slope.gte(min_slope_deg))\n        .And(dem.gte(125.0))\n        .And(dem.lte(182.0))\n        .And(s2_summer_ndvi.lte(max_ndvi_summer))\n    )\n\n    landslide_area_img = ee.Image.pixelArea().updateMask(active_landslide_mask).rename(\"landslide_area_m2\")\n\n    # 2. Winter 2009-2010 Precipitation Anomaly vs 1981-2010 Historical Average (CHIRPS Daily + ERA5-Land Monthly)\n    chirps = ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\").filterBounds(precip_roi).select(\"precipitation\")\n    # Meteorological winter DJF 2009-2010 (2009-12-01 to 2010-03-01)\n    chirps_djf_0910 = chirps.filterDate(\"2009-12-01\", \"2010-03-01\").sum().rename(\"chirps_djf_0910\")\n    # Wet season / hydrological winter-spring Oct 2009 - Mar 2010 (2009-10-01 to 2010-04-01)\n    chirps_octmar_0910 = chirps.filterDate(\"2009-10-01\", \"2010-04-01\").sum().rename(\"chirps_octmar_0910\")\n    # Historical 30-year baseline (1981-2010) DJF mean and annual mean\n    chirps_hist_30y = chirps.filterDate(\"1981-01-01\", \"2011-01-01\")\n    chirps_djf_hist = (\n        chirps_hist_30y.filter(\n            ee.Filter.Or(\n                ee.Filter.calendarRange(12, 12, \"month\"),\n                ee.Filter.calendarRange(1, 2, \"month\"),\n            )\n        )\n        .sum()\n        .divide(30.0)\n        .rename(\"chirps_djf_hist\")\n    )\n    chirps_octmar_hist = (\n        chirps_hist_30y.filter(\n            ee.Filter.Or(\n                ee.Filter.calendarRange(10, 12, \"month\"),\n                ee.Filter.calendarRange(1, 3, \"month\"),\n            )\n        )\n        .sum()\n        .divide(30.0)\n        .rename(\"chirps_octmar_hist\")\n    )\n    chirps_ann_hist = chirps_hist_30y.sum().divide(30.0).rename(\"chirps_ann_hist\")\n\n    # ERA5-Land Monthly cross-check (meters -> * 1000 mm)\n    era5 = ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\").filterBounds(precip_roi).select(\"total_precipitation_sum\")\n    era5_djf_0910 = era5.filterDate(\"2009-12-01\", \"2010-03-01\").sum().multiply(1000.0).rename(\"era5_djf_0910\")\n    era5_djf_hist = (\n        era5.filterDate(\"1981-01-01\", \"2011-01-01\")\n        .filter(ee.Filter.Or(ee.Filter.eq(\"month\", 12), ee.Filter.lte(\"month\", 2)))\n        .sum()\n        .multiply(1000.0 / 30.0)\n        .rename(\"era5_djf_hist\")\n    )\n\n    # Combine spatial extent and climate reductions cleanly into two server-side dictionary evaluations ( combined via ee.Dictionary )\n    area_dict = landslide_area_img.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=la_verbena_aoi,\n        scale=10,\n        maxPixels=1e8,\n    )\n    precip_dict = (\n        chirps_djf_0910.addBands([\n            chirps_octmar_0910,\n            chirps_djf_hist,\n            chirps_octmar_hist,\n            chirps_ann_hist,\n            era5_djf_0910,\n            era5_djf_hist,\n        ])\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=precip_roi,\n            scale=5000,\n            maxPixels=1e8,\n        )\n    )\n\n    combined = area_dict.combine(precip_dict).getInfo()\n\n    area_m2 = combined.get(\"landslide_area_m2\")\n    c_djf_0910 = combined.get(\"chirps_djf_0910\")\n    c_octmar_0910 = combined.get(\"chirps_octmar_0910\")\n    c_djf_hist = combined.get(\"chirps_djf_hist\")\n    c_octmar_hist = combined.get(\"chirps_octmar_hist\")\n    c_ann_hist = combined.get(\"chirps_ann_hist\")\n    e_djf_0910 = combined.get(\"era5_djf_0910\")\n    e_djf_hist = combined.get(\"era5_djf_hist\")\n\n    if area_m2 is None or c_djf_0910 is None or c_djf_hist is None:\n        raise ValueError(\"Missing computed landslide area or precipitation values for La Verbena AOI.\")\n\n    area_m2_f = float(area_m2)\n    area_ha_f = area_m2_f / 10000.0\n\n    c_djf_anom_mm = float(c_djf_0910) - float(c_djf_hist)\n    c_djf_anom_pct = 100.0 * c_djf_anom_mm / float(c_djf_hist)\n\n    c_octmar_anom_mm = float(c_octmar_0910) - float(c_octmar_hist)\n    c_octmar_anom_pct = 100.0 * c_octmar_anom_mm / float(c_octmar_hist)\n\n    e_djf_anom_mm = float(e_djf_0910) - float(e_djf_hist)\n    e_djf_anom_pct = 100.0 * e_djf_anom_mm / float(e_djf_hist)\n\n    # Visualization map\n    m = geemap.Map(center=[36.7560, -5.8100], zoom=16)\n    m.addLayer(dem.clip(la_verbena_aoi), {\"min\": 115, \"max\": 195, \"palette\": [\"2b83ba\", \"abdda4\", \"ffffbf\", \"fdae61\", \"d7191c\"]}, \"La Verbena Elevation (m)\")\n    m.addLayer(active_landslide_mask.selfMask().clip(la_verbena_aoi), {\"palette\": [\"ff3300\"]}, \"Active Retrogressive Landslide Extent\")\n\n    results = [\n        (\"active_landslide_spatial_extent_m2\", round(area_m2_f, 1), \"m^2\"),\n        (\"active_landslide_spatial_extent_ha\", round(area_ha_f, 2), \"ha\"),\n        (\"winter_2009_2010_djf_rainfall_chirps\", round(float(c_djf_0910), 1), \"mm\"),\n        (\"historical_1981_2010_djf_average_rainfall_chirps\", round(float(c_djf_hist), 1), \"mm\"),\n        (\"winter_2009_2010_djf_rainfall_anomaly_chirps\", round(c_djf_anom_mm, 1), \"mm\"),\n        (\"winter_2009_2010_djf_rainfall_relative_anomaly_chirps\", round(c_djf_anom_pct, 1), \"percentage\"),\n        (\"wet_season_oct2009_mar2010_rainfall_chirps\", round(float(c_octmar_0910), 1), \"mm\"),\n        (\"historical_1981_2010_oct_mar_average_rainfall_chirps\", round(float(c_octmar_hist), 1), \"mm\"),\n        (\"wet_season_oct2009_mar2010_rainfall_anomaly_chirps\", round(c_octmar_anom_mm, 1), \"mm\"),\n        (\"wet_season_oct2009_mar2010_relative_anomaly_chirps\", round(c_octmar_anom_pct, 1), \"percentage\"),\n        (\"historical_1981_2010_annual_average_rainfall_chirps\", round(float(c_ann_hist), 1), \"mm\"),\n        (\"winter_2009_2010_djf_rainfall_era5_land\", round(float(e_djf_0910), 1), \"mm\"),\n        (\"historical_1981_2010_djf_average_rainfall_era5_land\", round(float(e_djf_hist), 1), \"mm\"),\n        (\"winter_2009_2010_djf_rainfall_anomaly_era5_land\", round(e_djf_anom_mm, 1), \"mm\"),\n        (\"winter_2009_2010_djf_rainfall_relative_anomaly_era5_land\", round(e_djf_anom_pct, 1), \"percentage\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT><VARIABLE_NAME>{name}</VARIABLE_NAME><VALUE>{val}</VALUE><UNITS>{units}</UNITS></RESULT>\"\n        for name, val, units in results\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0083/q0083.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Define La Verbena Neighborhood Landslide Slope and Arcos de la Frontera Domain, Cadiz, Spain\"]\n    N2[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n    N3[\"Load ESA WorldCover 10m Land Cover Classification (ESA/WorldCover/v200)\"]\n    N4[\"Load Harmonized Sentinel-2 Level-2A Surface Reflectance (COPERNICUS/S2_SR_HARMONIZED)\"]\n    N5[\"Load CHIRPS Daily Station-Blended Precipitation 1981-2010 (UCSB-CHG/CHIRPS/DAILY)\"]\n    N6[\"Load ERA5-Land Monthly Climate Reanalysis Precipitation 1981-2010 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n    N7[\"Delineate Active Retrogressive Clay-Marl Slope Scar Downslope of Urban Margin and Compute Spatial Extent\"]\n    N8[\"Calculate Winter 2009-2010 Total Rainfall, Historical 1981-2010 Average, and Absolute/Relative Precipitation Anomalies\"]\n    N9[\"Aggregate Landslide Spatial Extent and Winter 2009-2010 Rainfall Anomaly Metrics into Standardized XML Results\"]\n\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N1 --> N5\n    N1 --> N6\n    N2 --> N7\n    N3 --> N7\n    N4 --> N7\n    N5 --> N8\n    N6 --> N8\n    N7 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "ESA/WorldCover/v200",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "UCSB-CHG/CHIRPS/DAILY",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>active_landslide_spatial_extent_m2</VARIABLE_NAME><VALUE>87744.2</VALUE><UNITS>m^2</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>active_landslide_spatial_extent_ha</VARIABLE_NAME><VALUE>8.77</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_chirps</VARIABLE_NAME><VALUE>900.8</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>historical_1981_2010_djf_average_rainfall_chirps</VARIABLE_NAME><VALUE>268.1</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_anomaly_chirps</VARIABLE_NAME><VALUE>632.7</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_relative_anomaly_chirps</VARIABLE_NAME><VALUE>236.0</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wet_season_oct2009_mar2010_rainfall_chirps</VARIABLE_NAME><VALUE>1129.5</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>historical_1981_2010_oct_mar_average_rainfall_chirps</VARIABLE_NAME><VALUE>503.7</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wet_season_oct2009_mar2010_rainfall_anomaly_chirps</VARIABLE_NAME><VALUE>625.8</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wet_season_oct2009_mar2010_relative_anomaly_chirps</VARIABLE_NAME><VALUE>124.3</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>historical_1981_2010_annual_average_rainfall_chirps</VARIABLE_NAME><VALUE>627.8</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_era5_land</VARIABLE_NAME><VALUE>844.3</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>historical_1981_2010_djf_average_rainfall_era5_land</VARIABLE_NAME><VALUE>265.3</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_anomaly_era5_land</VARIABLE_NAME><VALUE>579.0</VALUE><UNITS>mm</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>winter_2009_2010_djf_rainfall_relative_anomaly_era5_land</VARIABLE_NAME><VALUE>218.3</VALUE><UNITS>percentage</UNITS></RESULT>",
+  "results": [
+    {
+      "variable_name": "active_landslide_spatial_extent_m2",
+      "value": 87744.2,
+      "units": "m^2"
+    },
+    {
+      "variable_name": "active_landslide_spatial_extent_ha",
+      "value": 8.77,
+      "units": "ha"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_chirps",
+      "value": 900.8,
+      "units": "mm"
+    },
+    {
+      "variable_name": "historical_1981_2010_djf_average_rainfall_chirps",
+      "value": 268.1,
+      "units": "mm"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_anomaly_chirps",
+      "value": 632.7,
+      "units": "mm"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_relative_anomaly_chirps",
+      "value": 236.0,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "wet_season_oct2009_mar2010_rainfall_chirps",
+      "value": 1129.5,
+      "units": "mm"
+    },
+    {
+      "variable_name": "historical_1981_2010_oct_mar_average_rainfall_chirps",
+      "value": 503.7,
+      "units": "mm"
+    },
+    {
+      "variable_name": "wet_season_oct2009_mar2010_rainfall_anomaly_chirps",
+      "value": 625.8,
+      "units": "mm"
+    },
+    {
+      "variable_name": "wet_season_oct2009_mar2010_relative_anomaly_chirps",
+      "value": 124.3,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "historical_1981_2010_annual_average_rainfall_chirps",
+      "value": 627.8,
+      "units": "mm"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_era5_land",
+      "value": 844.3,
+      "units": "mm"
+    },
+    {
+      "variable_name": "historical_1981_2010_djf_average_rainfall_era5_land",
+      "value": 265.3,
+      "units": "mm"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_anomaly_era5_land",
+      "value": 579.0,
+      "units": "mm"
+    },
+    {
+      "variable_name": "winter_2009_2010_djf_rainfall_relative_anomaly_era5_land",
+      "value": 218.3,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 35.97,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 35.97,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/DEM/GLO30_2024_1, ESA/WorldCover/v200, COPERNICUS/S2_SR_HARMONIZED, UCSB-CHG/CHIRPS/DAILY, and ECMWF/ERA5_LAND/MONTHLY_AGGR over the La Verbena neighborhood slope in Arcos de la Frontera (Cadiz, Spain). Delineated the active retrogressive unbuilt marl/clay slope zone immediately downslope of the La Verbena urban crest (87,744.2 m^2 = 8.77 ha) and quantified the extreme winter 2009-2010 rainfall anomaly across both DJF (900.8 mm vs 268.1 mm 1981-2010 historical average in CHIRPS, +632.7 mm or +236.0%; 844.3 mm vs 265.3 mm in ERA5-Land, +579.0 mm or +218.3%) and the Oct 2009-Mar 2010 wet season (1129.5 mm vs 503.7 mm historical mean, +625.8 mm or +124.3%) in a single combined server-side evaluation.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0083.py"
+    }
+  ]
+}

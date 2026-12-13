@@ -1,0 +1,29 @@
+flowchart TD
+  POLY["Define hardcoded rectangular landslide polygon (16.52-16.54 E, 45.20-45.22 N) and 5 km ROI around (16.5333 E, 45.2167 N)"]
+  S1["Load Sentinel-1 GRD collection (COPERNICUS/S1_GRD) for 2018-03-01 to 2018-03-31 in IW mode with VV and VH polarizations"]
+  SRTM["Load SRTM 30 m Digital Elevation Model (USGS/SRTMGL1_003) elevation band"]
+  OSM["Load OpenStreetMap building footprints collection (OSM/building_footprints)"]
+
+  AREA["Compute geometric area of hardcoded landslide polygon in square meters and divide by 10,000 for hectares"]
+  ELEV_MEAN["Compute spatial mean of SRTM elevation band within hardcoded landslide polygon at 30 m scale"]
+  ELEV_DROP["Subtract hardcoded reference elevation of 100 m from polygon mean elevation to estimate elevation drop (m)"]
+  S1_MEAN["Compute temporal mean of VV band over filtered Sentinel-1 scenes and multiply raster by 0.0 placeholder"]
+  DISP_MEAN["Compute spatial mean of zeroed VV raster within hardcoded landslide polygon at 10 m scale and multiply by 100 for cm"]
+  BLDG_FILT["Filter building footprints collection spatially to hardcoded landslide polygon and count intersecting features"]
+  OUT["Compile final summary outputs: landslide_area (ha), elevation_drop (m), mean_displacement (cm), and destroyed_households"]
+
+  POLY --> AREA
+  POLY --> ELEV_MEAN
+  SRTM --> ELEV_MEAN
+  ELEV_MEAN --> ELEV_DROP
+  POLY --> S1_MEAN
+  S1 --> S1_MEAN
+  S1_MEAN --> DISP_MEAN
+  POLY --> DISP_MEAN
+  OSM --> BLDG_FILT
+  POLY --> BLDG_FILT
+
+  AREA --> OUT
+  ELEV_DROP --> OUT
+  DISP_MEAN --> OUT
+  BLDG_FILT --> OUT

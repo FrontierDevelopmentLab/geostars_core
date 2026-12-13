@@ -286,7 +286,7 @@ def _sniff_json_summary(path: Path) -> tuple[str | None, str | None]:
         qid = str(parsed.get("question_id", path.stem))
         return (
             "EO Question Record",
-            f"gee-analysis QuestionRecordModel artifact for '{qid}'.",
+            f"geostars-gee-analysis QuestionRecordModel artifact for '{qid}'.",
         )
     if "open_caveats_to_triangulate" in parsed and "suggested_queries" in parsed:
         return (

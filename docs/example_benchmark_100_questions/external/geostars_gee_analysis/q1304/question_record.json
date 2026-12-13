@@ -1,0 +1,138 @@
+{
+  "question_id": "q1304",
+  "question": "For Lake Bolmen in southern Sweden from 2002 to 2019, how do nearshore median Chlorophyll-a and Turbidity values compare to those in open pelagic water?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    cloud_cover_max: float = 35.0,\n    nearshore_min_m: float = 60.0,\n    nearshore_max_m: float = 300.0,\n    pelagic_min_m: float = 600.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compare 2002-2019 nearshore vs open pelagic median Chlorophyll-a and Turbidity in Lake Bolmen.\"\"\"\n    # Polygon tightly bounding Lake Bolmen in southern Sweden (excluding adjacent smaller lakes)\n    bolmen_aoi = ee.Geometry.Polygon(\n        [\n            [\n                [13.635, 56.762],\n                [13.745, 56.762],\n                [13.805, 56.865],\n                [13.810, 57.032],\n                [13.665, 57.036],\n                [13.592, 56.925],\n                [13.598, 56.815],\n                [13.635, 56.762],\n            ]\n        ],\n        None,\n        False,\n    )\n\n    # Delineate permanent Lake Bolmen water and Euclidean distance to shoreline using JRC GSW v1.4\n    gsw = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\").clip(bolmen_aoi)\n    bolmen_water = gsw.select(\"occurrence\").gte(85).unmask(0)\n\n    # Linear-time Euclidean distance transform (in meters) from land/island shorelines at 30 m scale\n    land_binary = bolmen_water.Not().reproject(crs=\"EPSG:32633\", scale=30)\n    dist_to_shore_m = (\n        land_binary.fastDistanceTransform(64)\n        .sqrt()\n        .multiply(30.0)\n        .updateMask(bolmen_water)\n    )\n\n    # Nearshore pure-water zone (60-300 m from shore, avoiding 0-60 m mixed land-water edge pixels)\n    nearshore_mask = dist_to_shore_m.gte(nearshore_min_m).And(dist_to_shore_m.lte(nearshore_max_m))\n    # Open pelagic water zone (>= 600 m from any mainland or Bolmso island shoreline)\n    pelagic_mask = dist_to_shore_m.gte(pelagic_min_m)\n\n    # Harmonize Landsat 5 TM, Landsat 7 ETM+, and Landsat 8 OLI Collection 2 Level-2 Surface Reflectance\n    def prep_landsat(img: ee.Image, blue_b: str, green_b: str, red_b: str, nir_b: str, swir1_b: str) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        # Mask fill (0), dilated cloud (1), cirrus (2), cloud (3), cloud shadow (4), and snow/ice (5)\n        qa_clear = qa.bitwiseAnd(0b111111).eq(0)\n        radsat_clear = img.select(\"QA_RADSAT\").eq(0)\n\n        blue = img.select(blue_b).multiply(0.0000275).add(-0.2)\n        green = img.select(green_b).multiply(0.0000275).add(-0.2)\n        red = img.select(red_b).multiply(0.0000275).add(-0.2)\n        nir = img.select(nir_b).multiply(0.0000275).add(-0.2)\n        swir1 = img.select(swir1_b).multiply(0.0000275).add(-0.2)\n\n        # Open-water radiometric sanity mask (reject haze, ice slush, foam, and strong specular sunglint)\n        water_valid = (\n            swir1.gt(-0.02)\n            .And(swir1.lt(0.03))\n            .And(green.gt(0.001))\n            .And(red.gt(0.0005))\n            .And(blue.gt(0.0005))\n            .And(nir.lt(green.multiply(1.5)))\n        )\n        mask = qa_clear.And(radsat_clear).And(water_valid)\n\n        # Residual glint/aerosol correction via SWIR1 dark-pixel subtraction\n        glint = swir1.max(0.0)\n        rho_blue = blue.subtract(glint).clamp(0.0005, 0.15)\n        rho_green = green.subtract(glint).clamp(0.0005, 0.15)\n        rho_red = red.subtract(glint).clamp(0.0005, 0.12)\n\n        # 1. Chlorophyll-a (ug/L) via NASA OC2 4th-order log10 Blue/Green polynomial (O'Reilly & Werdell 2019)\n        bg_ratio = rho_blue.divide(rho_green).clamp(0.15, 5.0)\n        x = bg_ratio.log10()\n        poly = (\n            x.multiply(-0.7218)\n            .add(-2.5635)\n            .multiply(x)\n            .add(1.9743)\n            .multiply(x)\n            .add(-1.8117)\n            .multiply(x)\n            .add(0.1977)\n        )\n        chla = ee.Image(10.0).pow(poly).clamp(0.2, 80.0).rename(\"chla\")\n\n        # 2. Turbidity (FNU) via Nechad et al. (2009) generic single-band Red (660 nm) semi-analytical algorithm\n        turbidity = (\n            rho_red.multiply(289.29)\n            .divide(ee.Image(1.0).subtract(rho_red.divide(0.1686)))\n            .clamp(0.1, 100.0)\n            .rename(\"turbidity\")\n        )\n\n        return ee.Image.cat([chla, turbidity]).updateMask(mask).copyProperties(img, [\"system:time_start\"])\n\n    season_filter = ee.Filter.calendarRange(4, 10, \"month\")\n    cloud_filter = ee.Filter.lt(\"CLOUD_COVER\", cloud_cover_max)\n\n    l5 = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(bolmen_aoi)\n        .filterDate(\"2002-01-01\", \"2012-05-05\")\n        .filter(season_filter)\n        .filter(cloud_filter)\n        .map(lambda img: prep_landsat(img, \"SR_B1\", \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\"))\n    )\n    l7 = (\n        ee.ImageCollection(\"LANDSAT/LE07/C02/T1_L2\")\n        .filterBounds(bolmen_aoi)\n        .filterDate(\"2002-01-01\", \"2020-01-01\")\n        .filter(season_filter)\n        .filter(cloud_filter)\n        .map(lambda img: prep_landsat(img, \"SR_B1\", \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\"))\n    )\n    l8 = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(bolmen_aoi)\n        .filterDate(\"2013-03-18\", \"2020-01-01\")\n        .filter(season_filter)\n        .filter(cloud_filter)\n        .map(lambda img: prep_landsat(img, \"SR_B2\", \"SR_B3\", \"SR_B4\", \"SR_B5\", \"SR_B6\"))\n    )\n\n    merged = l5.merge(l7).merge(l8)\n\n    # Multi-annual 2002-2019 pixel-wise median composite of Chlorophyll-a and Turbidity\n    median_wq = merged.median()\n\n    payload = ee.Dictionary(\n        {\n            \"scene_count\": merged.size(),\n            \"nearshore_stats\": median_wq.updateMask(nearshore_mask).reduceRegion(\n                reducer=ee.Reducer.median(),\n                geometry=bolmen_aoi,\n                scale=60,\n                tileScale=4,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"pelagic_stats\": median_wq.updateMask(pelagic_mask).reduceRegion(\n                reducer=ee.Reducer.median(),\n                geometry=bolmen_aoi,\n                scale=60,\n                tileScale=4,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"zone_areas\": ee.Image.cat(\n                [\n                    nearshore_mask.selfMask().multiply(ee.Image.pixelArea()).divide(1e6).rename(\"near_km2\"),\n                    pelagic_mask.selfMask().multiply(ee.Image.pixelArea()).divide(1e6).rename(\"pel_km2\"),\n                ]\n            ).reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=bolmen_aoi,\n                scale=60,\n                tileScale=4,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n        }\n    ).getInfo()\n\n    scene_count = payload.get(\"scene_count\", 0)\n    if not scene_count or scene_count == 0:\n        raise ValueError(\"No valid Landsat scenes found over Lake Bolmen for 2002-2019.\")\n\n    nearshore_stats = payload.get(\"nearshore_stats\", {})\n    pelagic_stats = payload.get(\"pelagic_stats\", {})\n    zone_areas = payload.get(\"zone_areas\", {})\n\n    if nearshore_stats.get(\"chla\") is None or pelagic_stats.get(\"chla\") is None:\n        raise ValueError(f\"Missing zonal water quality medians: nearshore={nearshore_stats}, pelagic={pelagic_stats}\")\n\n    near_chla = float(nearshore_stats[\"chla\"])\n    pel_chla = float(pelagic_stats[\"chla\"])\n    chla_diff = near_chla - pel_chla\n    chla_ratio = near_chla / pel_chla\n    chla_pct_diff = ((near_chla - pel_chla) / pel_chla) * 100.0\n\n    near_turb = float(nearshore_stats[\"turbidity\"])\n    pel_turb = float(pelagic_stats[\"turbidity\"])\n    turb_diff = near_turb - pel_turb\n    turb_ratio = near_turb / pel_turb\n    turb_pct_diff = ((near_turb - pel_turb) / pel_turb) * 100.0\n\n    near_area_km2 = float(zone_areas[\"near_km2\"])\n    pel_area_km2 = float(zone_areas[\"pel_km2\"])\n\n    results = [\n        (\"nearshore_median_chlorophyll_a\", round(near_chla, 3), \"ug/L\"),\n        (\"open_pelagic_median_chlorophyll_a\", round(pel_chla, 3), \"ug/L\"),\n        (\"nearshore_minus_pelagic_chlorophyll_a_diff\", round(chla_diff, 3), \"ug/L\"),\n        (\"nearshore_to_pelagic_chlorophyll_a_ratio\", round(chla_ratio, 3), \"dimensionless\"),\n        (\"nearshore_vs_pelagic_chlorophyll_a_pct_difference\", round(chla_pct_diff, 2), \"percentage\"),\n        (\"nearshore_median_turbidity\", round(near_turb, 3), \"FNU\"),\n        (\"open_pelagic_median_turbidity\", round(pel_turb, 3), \"FNU\"),\n        (\"nearshore_minus_pelagic_turbidity_diff\", round(turb_diff, 3), \"FNU\"),\n        (\"nearshore_to_pelagic_turbidity_ratio\", round(turb_ratio, 3), \"dimensionless\"),\n        (\"nearshore_vs_pelagic_turbidity_pct_difference\", round(turb_pct_diff, 2), \"percentage\"),\n        (\"nearshore_zone_area\", round(near_area_km2, 2), \"km^2\"),\n        (\"open_pelagic_zone_area\", round(pel_area_km2, 2), \"km^2\"),\n        (\"landsat_open_water_scene_count_2002_2019\", int(scene_count), \"scenes\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{unit}</UNITS>\\n</RESULT>\"\n        for name, val, unit in results\n    )\n\n    m = geemap.Map(center=[56.92, 13.70], zoom=10)\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q1304/q1304.py",
+  "dag_mermaid": "flowchart TD\n    GSW[\"Load JRC Global Surface Water occurrence map (JRC/GSW1_4/GlobalSurfaceWater) over Lake Bolmen in southern Sweden\"]\n    ZONES[\"Delineate shoreline-buffered pure water mask and partition Lake Bolmen into nearshore littoral zone (60-300 m from shore) and open pelagic water (>600 m from shore)\"]\n    L5[\"Load Landsat 5 TM Collection 2 Surface Reflectance (LANDSAT/LT05/C02/T1_L2) for ice-free months (April-October) from 2002 to 2011\"]\n    L7[\"Load Landsat 7 ETM+ Collection 2 Surface Reflectance (LANDSAT/LE07/C02/T1_L2) for ice-free months (April-October) from 2002 to 2019\"]\n    L8[\"Load Landsat 8 OLI Collection 2 Surface Reflectance (LANDSAT/LC08/C02/T1_L2) for ice-free months (April-October) from 2013 to 2019\"]\n    MASK[\"Mask clouds, cloud shadows, snow-ice, and high-SWIR glint via QA_PIXEL, scale surface reflectance by 0.0000275 with -0.2 offset, and apply SWIR1 residual glint correction\"]\n    BIO[\"Retrieve multi-temporal Chlorophyll-a concentration and Nechad red-band Turbidity across valid 2002-2019 open-water observations\"]\n    COMP[\"Compute 2002-2019 temporal median and spatial median Chlorophyll-a and Turbidity in nearshore versus open pelagic zones and quantify differences and ratios\"]\n\n    GSW --> ZONES\n    L5 --> MASK\n    L7 --> MASK\n    L8 --> MASK\n    MASK --> BIO\n    ZONES --> COMP\n    BIO --> COMP\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "LANDSAT/LT05/C02/T1_L2",
+    "LANDSAT/LE07/C02/T1_L2",
+    "LANDSAT/LC08/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>nearshore_median_chlorophyll_a</VARIABLE_NAME>\n  <VALUE>1.698</VALUE>\n  <UNITS>ug/L</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_pelagic_median_chlorophyll_a</VARIABLE_NAME>\n  <VALUE>1.684</VALUE>\n  <UNITS>ug/L</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_minus_pelagic_chlorophyll_a_diff</VARIABLE_NAME>\n  <VALUE>0.015</VALUE>\n  <UNITS>ug/L</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_to_pelagic_chlorophyll_a_ratio</VARIABLE_NAME>\n  <VALUE>1.009</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_vs_pelagic_chlorophyll_a_pct_difference</VARIABLE_NAME>\n  <VALUE>0.87</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_median_turbidity</VARIABLE_NAME>\n  <VALUE>1.591</VALUE>\n  <UNITS>FNU</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_pelagic_median_turbidity</VARIABLE_NAME>\n  <VALUE>1.566</VALUE>\n  <UNITS>FNU</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_minus_pelagic_turbidity_diff</VARIABLE_NAME>\n  <VALUE>0.024</VALUE>\n  <UNITS>FNU</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_to_pelagic_turbidity_ratio</VARIABLE_NAME>\n  <VALUE>1.016</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_vs_pelagic_turbidity_pct_difference</VARIABLE_NAME>\n  <VALUE>1.55</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>nearshore_zone_area</VARIABLE_NAME>\n  <VALUE>84.02</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>open_pelagic_zone_area</VARIABLE_NAME>\n  <VALUE>6.85</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_open_water_scene_count_2002_2019</VARIABLE_NAME>\n  <VALUE>442</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "nearshore_median_chlorophyll_a",
+      "value": 1.698,
+      "units": "ug/L"
+    },
+    {
+      "variable_name": "open_pelagic_median_chlorophyll_a",
+      "value": 1.684,
+      "units": "ug/L"
+    },
+    {
+      "variable_name": "nearshore_minus_pelagic_chlorophyll_a_diff",
+      "value": 0.015,
+      "units": "ug/L"
+    },
+    {
+      "variable_name": "nearshore_to_pelagic_chlorophyll_a_ratio",
+      "value": 1.009,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "nearshore_vs_pelagic_chlorophyll_a_pct_difference",
+      "value": 0.87,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "nearshore_median_turbidity",
+      "value": 1.591,
+      "units": "FNU"
+    },
+    {
+      "variable_name": "open_pelagic_median_turbidity",
+      "value": 1.566,
+      "units": "FNU"
+    },
+    {
+      "variable_name": "nearshore_minus_pelagic_turbidity_diff",
+      "value": 0.024,
+      "units": "FNU"
+    },
+    {
+      "variable_name": "nearshore_to_pelagic_turbidity_ratio",
+      "value": 1.016,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "nearshore_vs_pelagic_turbidity_pct_difference",
+      "value": 1.55,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "nearshore_zone_area",
+      "value": 84.02,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "open_pelagic_zone_area",
+      "value": 6.85,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "landsat_open_water_scene_count_2002_2019",
+      "value": 442.0,
+      "units": "scenes"
+    }
+  ],
+  "latency_s": 15.17,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 68.85,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 57.16,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 15.17,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded JRC/GSW1_4/GlobalSurfaceWater and Landsat Collection 2 Level-2 Surface Reflectance (LANDSAT/LT05/C02/T1_L2, LANDSAT/LE07/C02/T1_L2, LANDSAT/LC08/C02/T1_L2) across the full 2002-2019 period (April-October open-water season, 442 scenes). Computed Euclidean shoreline distance via fastDistanceTransform at 30 m over permanent Lake Bolmen water (occurrence >= 85%) to buffer 60 m inward from land/island mixed pixels and separate nearshore littoral water (60-300 m from shore) from open pelagic water (>= 600 m from shore). Masked clouds, shadows, snow/ice, saturation, and high-SWIR glint via QA_PIXEL/QA_RADSAT, applied SWIR1 dark-pixel residual glint subtraction, and retrieved per-scene Chlorophyll-a (NASA OC2 4th-order log10 Blue/Green polynomial) and Turbidity (Nechad et al. 2009 Red-band semi-analytical model) before computing 2002-2019 pixel-wise and zonal medians. Resolved initial GEE memory limit by replacing multi-pass focal kernels inside the per-image map with post-composite Euclidean distance masking and tileScale=4 reduction at 60 m scale.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC/GSW1_4/GlobalSurfaceWater"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LT05/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LE07/C02/T1_L2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LANDSAT/LC08/C02/T1_L2"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q1304.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q1304.py"
+    }
+  ]
+}

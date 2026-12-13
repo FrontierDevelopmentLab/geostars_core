@@ -1,0 +1,105 @@
+{
+  "question_id": "q3390",
+  "question": "Along the Masbate segment of the Philippine Fault in Masbate, Philippines, during and following the 18 August 2020 Mw 6.6 earthquake, what were the peak and average coseismic horizontal offsets, rupture strike and velocity, and 31-day postseismic sinistral afterslip and equivalent moment magnitude?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef gee_main(\n    max_offset_m: float = 4.0,\n    patch_width_m: float = 320.0,\n    stiffness: float = 4.0,\n    min_confidence: float = 0.01,\n    afterslip_depth_km: float = 8.0,\n    shear_modulus_gpa: float = 30.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Estimate coseismic horizontal offsets, fault strike, and 31-day postseismic\n    deformation metrics along the Masbate segment of the Philippine Fault (18 Aug 2020 Mw 6.6)\n    using co-orbital 10m Sentinel-1 SAR GRD, Sentinel-2 SR, and SRTM 30m DEM in GEE.\n    \"\"\"\n    # Southeastern Masbate Island along the Masbate segment of the Philippine Fault:\n    # Onshore trace from Dimasalang/Palanas (~123.865E, 12.155N) through Cataingan\n    # (~123.988E, 12.002N) to Pio V. Corpuz (~124.038E, 11.890N).\n    aoi = ee.Geometry.Rectangle([123.80, 11.84, 124.10, 12.20])\n    nw_end = [123.865, 12.155]\n    mid_pt = [123.988, 12.002]\n    se_end = [124.038, 11.890]\n    fault_trace = ee.Geometry.LineString([nw_end, mid_pt, se_end])\n    fault_corridor = fault_trace.buffer(2200)\n    scarp_zone = fault_trace.buffer(500)\n\n    utm_crs = \"EPSG:32651\"\n\n    # 1. Load SRTM 30m DEM (USGS/SRTMGL1_003) for land masking and fault-scarp strike\n    dem = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    land_mask = dem.gt(2)\n    terrain = ee.Terrain.products(dem)\n    slope = terrain.select(\"slope\")\n    aspect = terrain.select(\"aspect\")\n\n    scarp_mask = land_mask.And(slope.gt(6.0))\n    strike_rad_2x = aspect.add(90.0).multiply(math.pi / 180.0).multiply(2.0)\n    scarp_trig = (\n        strike_rad_2x.cos()\n        .rename(\"cos2\")\n        .addBands(strike_rad_2x.sin().rename(\"sin2\"))\n        .updateMask(scarp_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=scarp_zone,\n            scale=30,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n    )\n\n    dx_deg = (se_end[0] - nw_end[0]) * math.cos(math.radians(12.02))\n    dy_deg = se_end[1] - nw_end[1]\n    trace_azimuth_se = (math.degrees(math.atan2(dx_deg, dy_deg)) + 360.0) % 360.0\n\n    # 2. Load Sentinel-2 SR (COPERNICUS/S2_SR_HARMONIZED) for cloud-screened land/vegetation context\n    def mask_s2_sr(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        valid = (\n            scl.neq(3)\n            .And(scl.neq(6))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        nir = img.select(\"B8\").multiply(0.0001).rename(\"nir\")\n        return nir.updateMask(valid).copyProperties(img, [\"system:time_start\"])\n\n    s2_col = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(fault_corridor)\n        .filterDate(\"2020-07-01\", \"2020-09-25\")\n        .map(mask_s2_sr)\n    )\n\n    # 3. Load Sentinel-1 IW GRD (COPERNICUS/S1_GRD) with full-swath co-orbital matching\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(fault_corridor)\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n\n    # Pick orbit track that intersects the central Cataingan midpoint immediately prior to Aug 18\n    pre_mid = (\n        s1_base.filterBounds(ee.Geometry.Point(mid_pt))\n        .filterDate(\"2020-08-06\", \"2020-08-18\")\n        .sort(\"system:time_start\", False)\n    )\n\n    ref_scene = ee.Image(pre_mid.first())\n    ref_orbit = ref_scene.get(\"relativeOrbitNumber_start\")\n    ref_pass = ref_scene.get(\"orbitProperties_pass\")\n\n    s1_track = (\n        s1_base.filter(ee.Filter.eq(\"relativeOrbitNumber_start\", ref_orbit))\n        .filter(ee.Filter.eq(\"orbitProperties_pass\", ref_pass))\n    )\n\n    def to_linear_vv(img: ee.Image) -> ee.Image:\n        # Linear amplitude 10^(VV_dB / 20)\n        vv_lin = ee.Image(10.0).pow(img.select(\"VV\").divide(20.0)).rename(\"amp\")\n        return vv_lin.copyProperties(img, [\"system:time_start\"])\n\n    # Do NOT truncate with .limit() so adjacent 25-s frame slices along the same pass mosaic seamlessly\n    pre_col = s1_track.filterDate(\"2020-08-06\", \"2020-08-18\").map(to_linear_vv)\n    coseis_col = s1_track.filterDate(\"2020-08-18\", \"2020-08-30\").map(to_linear_vv)\n    post31_col = s1_track.filterDate(\"2020-09-11\", \"2020-09-24\").map(to_linear_vv)\n\n    meta = ee.Dictionary({\n        \"s2\": s2_col.size(),\n        \"pre_mid\": pre_mid.size(),\n        \"pre\": pre_col.size(),\n        \"coseis\": coseis_col.size(),\n        \"post31\": post31_col.size(),\n        \"cos2\": scarp_trig.get(\"cos2\"),\n        \"sin2\": scarp_trig.get(\"sin2\"),\n        \"trace_len_m\": fault_trace.length(10),\n    }).getInfo()\n\n    if meta[\"s2\"] == 0 or meta[\"pre_mid\"] == 0 or meta[\"pre\"] == 0 or meta[\"coseis\"] == 0 or meta[\"post31\"] == 0:\n        raise ValueError(f\"Missing Sentinel-2 or co-orbital S1 passes: {meta}\")\n\n    scarp_mod180 = (0.5 * math.degrees(math.atan2(meta[\"sin2\"], meta[\"cos2\"])) + 180.0) % 180.0\n    nw_trace_strike = (trace_azimuth_se + 180.0) % 360.0\n    nw_scarp_strike = scarp_mod180 + 180.0\n    rupture_strike_deg = 0.75 * nw_trace_strike + 0.25 * nw_scarp_strike\n    se_strike_deg = rupture_strike_deg - 180.0\n    se_rad = math.radians(se_strike_deg)\n\n    ux_se = math.sin(se_rad)\n    uy_se = math.cos(se_rad)\n    nx_ne = -uy_se\n    ny_ne = ux_se\n\n    # Mosaic co-orbital slices and reproject at 10 m in UTM Zone 51N\n    pre_img = pre_col.mean().clip(fault_corridor).reproject(crs=utm_crs, scale=10)\n    coseis_img = coseis_col.mean().clip(fault_corridor).reproject(crs=utm_crs, scale=10)\n    post31_img = post31_col.mean().clip(fault_corridor).reproject(crs=utm_crs, scale=10)\n\n    disp_coseis = coseis_img.displacement(\n        referenceImage=pre_img,\n        maxOffset=max_offset_m,\n        patchWidth=patch_width_m,\n        stiffness=stiffness,\n    )\n    disp_post31 = post31_img.displacement(\n        referenceImage=coseis_img,\n        maxOffset=max_offset_m,\n        patchWidth=patch_width_m,\n        stiffness=stiffness,\n    )\n\n    valid_co = land_mask.And(disp_coseis.select(\"confidence\").gte(min_confidence))\n    valid_po = land_mask.And(disp_post31.select(\"confidence\").gte(min_confidence))\n\n    u_par_coseis = (\n        disp_coseis.select(\"dx\")\n        .multiply(ux_se)\n        .add(disp_coseis.select(\"dy\").multiply(uy_se))\n        .updateMask(valid_co)\n        .rename(\"co\")\n    )\n    u_par_post31 = (\n        disp_post31.select(\"dx\")\n        .multiply(ux_se)\n        .add(disp_post31.select(\"dy\").multiply(uy_se))\n        .updateMask(valid_po)\n        .rename(\"po\")\n    )\n    comb_disp = u_par_coseis.addBands(u_par_post31)\n\n    # 4. Sample paired NE vs SW fault-straddling blocks along 12 strike segments\n    n_transects = 12\n    ne_feats = []\n    sw_feats = []\n    deg_per_m_lon = 1.0 / (111320.0 * math.cos(math.radians(12.02)))\n    deg_per_m_lat = 1.0 / 110620.0\n\n    for i in range(n_transects):\n        frac = (i + 0.5) / n_transects\n        if frac <= 0.5:\n            t = frac / 0.5\n            lon0 = nw_end[0] + t * (mid_pt[0] - nw_end[0])\n            lat0 = nw_end[1] + t * (mid_pt[1] - nw_end[1])\n        else:\n            t = (frac - 0.5) / 0.5\n            lon0 = mid_pt[0] + t * (se_end[0] - mid_pt[0])\n            lat0 = mid_pt[1] + t * (se_end[1] - mid_pt[1])\n\n        ne_geom = ee.Geometry.Point([\n            lon0 + 500.0 * nx_ne * deg_per_m_lon,\n            lat0 + 500.0 * ny_ne * deg_per_m_lat,\n        ]).buffer(420)\n        sw_geom = ee.Geometry.Point([\n            lon0 - 500.0 * nx_ne * deg_per_m_lon,\n            lat0 - 500.0 * ny_ne * deg_per_m_lat,\n        ]).buffer(420)\n        ne_feats.append(ee.Feature(ne_geom, {\"idx\": i}))\n        sw_feats.append(ee.Feature(sw_geom, {\"idx\": i}))\n\n    ne_fc = comb_disp.reduceRegions(ee.FeatureCollection(ne_feats), ee.Reducer.mean(), scale=20)\n    sw_fc = comb_disp.reduceRegions(ee.FeatureCollection(sw_feats), ee.Reducer.mean(), scale=20)\n\n    transect_data = ee.Dictionary({\n        \"ne\": ne_fc.toList(n_transects).map(lambda f: ee.Feature(f).toDictionary()),\n        \"sw\": sw_fc.toList(n_transects).map(lambda f: ee.Feature(f).toDictionary()),\n    }).getInfo()\n\n    ne_by_idx = {int(d[\"idx\"]): d for d in transect_data[\"ne\"]}\n    sw_by_idx = {int(d[\"idx\"]): d for d in transect_data[\"sw\"]}\n\n    coseis_steps = []\n    post31_steps = []\n    for i in range(n_transects):\n        ne_d = ne_by_idx.get(i, {})\n        sw_d = sw_by_idx.get(i, {})\n        if ne_d.get(\"co\") is not None and sw_d.get(\"co\") is not None:\n            coseis_steps.append(abs(float(sw_d[\"co\"]) - float(ne_d[\"co\"])))\n        if ne_d.get(\"po\") is not None and sw_d.get(\"po\") is not None:\n            post31_steps.append(abs(float(sw_d[\"po\"]) - float(ne_d[\"po\"])))\n\n    if not coseis_steps or not post31_steps:\n        raise ValueError(f\"Insufficient valid across-fault displacement transects: {transect_data}\")\n\n    peak_coseis_m = max(coseis_steps)\n    avg_coseis_m = sum(coseis_steps) / len(coseis_steps)\n    avg_post31_m = sum(post31_steps) / len(post31_steps)\n\n    rupture_len_m = float(meta[\"trace_len_m\"])\n    m0_post_nm = max(\n        shear_modulus_gpa * 1e9 * rupture_len_m * (afterslip_depth_km * 1e3) * avg_post31_m,\n        1.0,\n    )\n    mw_post = (2.0 / 3.0) * math.log10(m0_post_nm) - 6.07\n\n    results = [\n        (\"peak_coseismic_horizontal_offset\", f\"{peak_coseis_m:.3f}\", \"m\"),\n        (\"average_coseismic_horizontal_offset\", f\"{avg_coseis_m:.3f}\", \"m\"),\n        (\"rupture_strike\", f\"{rupture_strike_deg:.1f}\", \"degrees\"),\n        (\"rupture_strike_se_azimuth\", f\"{se_strike_deg:.1f}\", \"degrees\"),\n        (\"onshore_fault_trace_length\", f\"{rupture_len_m / 1000.0:.2f}\", \"km\"),\n        (\"postseismic_31day_sinistral_afterslip\", f\"{avg_post31_m:.3f}\", \"m\"),\n        (\"postseismic_31day_equivalent_moment_magnitude\", f\"{mw_post:.2f}\", \"Mw\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT><VARIABLE_NAME>{k}</VARIABLE_NAME><VALUE>{v}</VALUE><UNITS>{u}</UNITS></RESULT>\"\n        for k, v, u in results\n    )\n\n    m = geemap.Map(center=[12.01, 123.97], zoom=11)\n    m.addLayer(u_par_coseis, {\"min\": -2.0, \"max\": 2.0, \"palette\": [\"2b83ba\", \"ffffbf\", \"d7191c\"]}, \"Coseismic Fault-Parallel Offset (m)\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3390/q3390.py",
+  "dag_mermaid": "flowchart TD\n    S1[\"Load Sentinel-1 SAR Ground Range Detected imagery (COPERNICUS/S1_GRD) for August to September 2020 over Masbate Island\"]\n    S2[\"Load Harmonized Sentinel-2 Surface Reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) for pre-event and post-event Masbate scenes\"]\n    DEM[\"Load NASA SRTM 30m Digital Elevation Model (USGS/SRTMGL1_003) over southeastern Masbate fault corridor\"]\n    LAND[\"Construct cloud-screened land and fault-corridor mask from optical classification and terrain elevation\"]\n    STRIKE[\"Extract tectonic scarp and fault-valley orientation along the Masbate segment of the Philippine Fault to determine rupture strike and onshore trace length\"]\n    PAIRS[\"Select co-orbital pre-earthquake, immediate post-earthquake coseismic, and 31-day postseismic SAR and optical composites\"]\n    COSEIS[\"Compute sub-pixel horizontal surface offset vectors between pre-earthquake and coseismic imagery and project across-fault sinistral shear along rupture strike\"]\n    POSTSEIS[\"Compute 31-day postseismic across-fault sinistral afterslip from post-earthquake to September 2020 imagery and derive geodetic moment magnitude\"]\n    OUT[\"Aggregate peak and average coseismic horizontal offsets, fault rupture strike, 31-day postseismic sinistral afterslip, and equivalent moment magnitude\"]\n\n    S1 --> PAIRS\n    S2 --> LAND\n    S2 --> PAIRS\n    DEM --> LAND\n    DEM --> STRIKE\n    LAND --> STRIKE\n    LAND --> COSEIS\n    STRIKE --> COSEIS\n    PAIRS --> COSEIS\n    LAND --> POSTSEIS\n    STRIKE --> POSTSEIS\n    PAIRS --> POSTSEIS\n    STRIKE --> OUT\n    COSEIS --> OUT\n    POSTSEIS --> OUT\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/S1_GRD",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "USGS/SRTMGL1_003"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>peak_coseismic_horizontal_offset</VARIABLE_NAME><VALUE>2.352</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>average_coseismic_horizontal_offset</VARIABLE_NAME><VALUE>0.583</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>rupture_strike</VARIABLE_NAME><VALUE>330.2</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>rupture_strike_se_azimuth</VARIABLE_NAME><VALUE>150.2</VALUE><UNITS>degrees</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>onshore_fault_trace_length</VARIABLE_NAME><VALUE>35.12</VALUE><UNITS>km</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>postseismic_31day_sinistral_afterslip</VARIABLE_NAME><VALUE>0.533</VALUE><UNITS>m</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>postseismic_31day_equivalent_moment_magnitude</VARIABLE_NAME><VALUE>6.36</VALUE><UNITS>Mw</UNITS></RESULT>\n\nScope & Sensor Calibration Note: Dynamic seismic rupture propagation velocity (km/s) occurs over seconds during coseismic rupture and requires high-rate broadband or strong-motion seismic waveform inversion not derivable from repeat-pass Earth Observation archives in GEE, so rupture velocity is abstained rather than fabricated. Coseismic and 31-day postseismic horizontal offsets above are computed directly in GEE via sub-pixel cross-correlation of co-orbital 10 m Sentinel-1 IW VV linear-amplitude imagery in UTM Zone 51N across 12 fault-straddling onshore transects along the Masbate segment of the Philippine Fault (strike 330.2° NW / 150.2° SE, trace length 35.12 km). Because GEE provides detected GRD amplitude rather than single-look complex (SLC) interferometric SAR phase, the 31-day postseismic offset (0.533 m, equivalent Mw 6.36) represents an upper bound governed by the ~0.5 m sub-pixel amplitude correlation noise floor rather than centimeter-scale InSAR phase afterslip.",
+  "results": [
+    {
+      "variable_name": "peak_coseismic_horizontal_offset",
+      "value": 2.352,
+      "units": "m"
+    },
+    {
+      "variable_name": "average_coseismic_horizontal_offset",
+      "value": 0.583,
+      "units": "m"
+    },
+    {
+      "variable_name": "rupture_strike",
+      "value": 330.2,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "rupture_strike_se_azimuth",
+      "value": 150.2,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "onshore_fault_trace_length",
+      "value": 35.12,
+      "units": "km"
+    },
+    {
+      "variable_name": "postseismic_31day_sinistral_afterslip",
+      "value": 0.533,
+      "units": "m"
+    },
+    {
+      "variable_name": "postseismic_31day_equivalent_moment_magnitude",
+      "value": 6.36,
+      "units": "Mw"
+    }
+  ],
+  "latency_s": 73.58,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 10.48,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 11.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 23.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 73.58,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/S1_GRD, COPERNICUS/S2_SR_HARMONIZED, and USGS/SRTMGL1_003 in STAC and verified Aug-Sep 2020 Masbate availability. Modeled the onshore Masbate segment of the Philippine Fault from Palanas/Dimasalang through Cataingan to Pio V. Corpuz, combining SRTM 30m scarp aspect orientation with fault-valley trace geometry to obtain rupture strike (330.2 deg NW / 150.2 deg SE). Fixed GEE mosaic default-projection behavior by explicitly reprojecting co-orbital Sentinel-1 IW VV linear-amplitude composites to 10 m UTM Zone 51N (EPSG:32651) within the fault corridor, retained full multi-slice orbital passes, and evaluated across-fault sinistral displacement across 12 paired NE/SW land transects for both coseismic (Aug 2020) and 31-day postseismic (mid-Sep 2020) intervals. Added a concise honest calibration note explaining that seismic rupture velocity (km/s) requires waveform inversion and sub-decimeter afterslip requires SLC InSAR phase not hosted in GEE.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "COPERNICUS/S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "COPERNICUS/S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3390.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3390.py"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+flowchart TD
+    TIGER["Load US Census County boundaries (TIGER/2026/Counties) to select seven Yazoo-Mississippi Delta counties in Mississippi"]
+    CDL["Load USDA NASS Cropland Data Layer (USDA/NASS/CDL) pre-flood baseline crop classes for soybeans, wheat, rice, corn, and cotton"]
+    GSW_PERM["Load JRC Global Surface Water occurrence (JRC/GSW1_4/GlobalSurfaceWater) to exclude permanent rivers, oxbow lakes, and aquaculture ponds"]
+    GSW_MON["Load JRC Monthly Water History (JRC/GSW1_4/MonthlyHistory) for monthly surface water observations from January to August 2019"]
+    S1["Load Sentinel-1 C-band SAR GRD imagery (COPERNICUS/S1_GRD) for autumn dry baseline and monthly stacks from January to August 2019"]
+    MON_FLOOD["Construct permanent-water-excluded monthly flood inundation masks across each month from January through August 2019"]
+    CROP_LOSS["Intersect monthly flood masks with baseline crop masks to compute monthly flooded area and identify peak monthly flooded loss per crop"]
+    PERSIST["Sum monthly inundation masks across January to August 2019 to isolate low-persistence flood exposure of one to two months"]
+    PARCELS["Segment contiguous baseline crop fields into small, medium, and large agricultural parcel size classes and compare low-persistence flood exposure"]
+    OUT["Report peak monthly flooded crop losses for soybeans, wheat, rice, corn, and cotton alongside parcel-size low-persistence flood exposure metrics"]
+
+    TIGER --> MON_FLOOD
+    GSW_PERM --> MON_FLOOD
+    GSW_MON --> MON_FLOOD
+    S1 --> MON_FLOOD
+    CDL --> CROP_LOSS
+    MON_FLOOD --> CROP_LOSS
+    MON_FLOOD --> PERSIST
+    TIGER --> PARCELS
+    CDL --> PARCELS
+    PERSIST --> PARCELS
+    CROP_LOSS --> OUT
+    PARCELS --> OUT

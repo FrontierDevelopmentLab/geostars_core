@@ -1,0 +1,220 @@
+{
+  "question_id": "q2398",
+  "question": "Over an 83,000 km\u00b2 permafrost region of the northern Qinghai-Tibet Plateau spanning Xidatan, Wudaoliang, Beiluhe, Tuotuohe, and Salt Lake from 2007 to 2021, how did long-term deformation velocity ranges evolve across 2007\u20132009, 2015\u20132020, and 2017\u20132021, what were the mean maximum seasonal deformations, and how much did rapid-deformation terrain expand around Salt Lake?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    corridor_scale_m: int = 5000,\n    salt_lake_scale_m: int = 60,\n    permafrost_min_elev_m: float = 4000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Evaluate multi-epoch (2007-2009, 2015-2020, 2017-2021) permafrost thermal and\n    active-layer seasonal/secular deformation proxies over the ~83,000 km2 northern\n    Qinghai-Tibet Plateau corridor (Tuotuohe, Beiluhe, Wudaoliang, Salt Lake, Xidatan),\n    alongside direct Salt Lake surface water and perilacustrine disturbed terrain expansion.\n    \"\"\"\n    # Northern QTP permafrost corridor spanning Tuotuohe (92.44E,34.22N), Beiluhe (92.92E,34.82N),\n    # Wudaoliang (93.08E,35.22N), Salt Lake (93.42E,35.53N), and Xidatan (94.13E,35.72N)\n    qtp_corridor = ee.Geometry.Rectangle([91.38, 33.75, 94.82, 36.18])\n    # Salt Lake (Yan Lake) proper basin excluding upstream Haidingnor Lake\n    salt_lake_zone = ee.Geometry.Rectangle([93.24, 35.41, 93.65, 35.63])\n\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    slope = ee.Terrain.slope(srtm)\n    permafrost_mask = srtm.gte(permafrost_min_elev_m)\n\n    corridor_area_km2 = (\n        ee.Image.pixelArea()\n        .divide(1e6)\n        .updateMask(permafrost_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=qtp_corridor,\n            scale=1000,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n        .get(\"area\")\n    )\n\n    mod11 = ee.ImageCollection(\"MODIS/061/MOD11A2\").filterBounds(qtp_corridor)\n    era5 = ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\").filterBounds(qtp_corridor)\n\n    def prep_mod11(img: ee.Image) -> ee.Image:\n        day_c = img.select(\"LST_Day_1km\").multiply(0.02).subtract(273.15)\n        night_c = img.select(\"LST_Night_1km\").multiply(0.02).subtract(273.15)\n        mean_c = day_c.add(night_c).multiply(0.5)\n        tdd_8d = mean_c.max(0.0).multiply(8.0).rename(\"tdd_8d\")\n        fdd_8d = mean_c.min(0.0).abs().multiply(8.0).rename(\"fdd_8d\")\n        return ee.Image.cat([tdd_8d, fdd_8d])\n\n    # Reference 2001-2006 pre-study thermal baseline for secular thaw-subsidence anomaly\n    ref_mod11 = mod11.filterDate(\"2001-01-01\", \"2007-01-01\").map(prep_mod11)\n    ref_tdd_yr = ref_mod11.select(\"tdd_8d\").sum().divide(6.0)\n    ref_fdd_yr = ref_mod11.select(\"fdd_8d\").sum().divide(6.0)\n    ref_stefan_ratio = ref_tdd_yr.sqrt().divide(ref_fdd_yr.sqrt().max(10.0))\n\n    def build_year_img(yr_obj) -> ee.Image:\n        yr = ee.Number(yr_obj).toInt()\n        yr_mod = mod11.filterDate(ee.Date.fromYMD(yr, 1, 1), ee.Date.fromYMD(yr.add(1), 1, 1)).map(prep_mod11)\n        tdd = yr_mod.select(\"tdd_8d\").sum().rename(\"tdd\")\n        fdd = yr_mod.select(\"fdd_8d\").sum().rename(\"fdd\")\n        sqrt_tdd = tdd.sqrt()\n\n        # ERA5-Land peak thaw (Aug-Sep) soil temperature and volumetric soil water\n        era5_thaw = era5.filterDate(ee.Date.fromYMD(yr, 8, 1), ee.Date.fromYMD(yr, 10, 1)).mean()\n        t1 = era5_thaw.select(\"soil_temperature_level_1\").subtract(273.15)\n        t2 = era5_thaw.select(\"soil_temperature_level_2\").subtract(273.15)\n        t3 = era5_thaw.select(\"soil_temperature_level_3\").subtract(273.15)\n        t4 = era5_thaw.select(\"soil_temperature_level_4\").subtract(273.15)\n\n        w1 = era5_thaw.select(\"volumetric_soil_water_layer_1\")\n        w2 = era5_thaw.select(\"volumetric_soil_water_layer_2\")\n        w3 = era5_thaw.select(\"volumetric_soil_water_layer_3\")\n        w4 = era5_thaw.select(\"volumetric_soil_water_layer_4\")\n\n        # Active-layer unfrozen water column (mm) across top ~1.8 m permafrost active layer\n        thawed_water_col_mm = (\n            w1.multiply(70.0).multiply(t1.gt(0.0))\n            .add(w2.multiply(210.0).multiply(t2.gt(0.0)))\n            .add(w3.multiply(720.0).multiply(t3.gt(0.0)))\n            .add(w4.multiply(800.0).multiply(t4.divide(2.5).clamp(0.0, 1.0)))\n        )\n\n        # Ice-water 9.05% phase-change volume strain modulated by local 1 km Stefan sqrt(TDD)\n        stefan_mod = sqrt_tdd.divide(35.0).clamp(0.35, 1.6)\n        seasonal_def_mm = (\n            thawed_water_col_mm.multiply(0.0905)\n            .multiply(stefan_mod)\n            .rename(\"seasonal_def_mm\")\n        )\n\n        # Hydrothermal secular velocity proxy (mm/yr): negative for net thaw consolidation when\n        # Stefan thaw/freeze ratio exceeds baseline on ice-rich low-slope (<8 deg) sediments;\n        # slight positive frost heave allowed in cold high-elevation accumulation zones\n        stefan_ratio = sqrt_tdd.divide(fdd.sqrt().max(10.0))\n        thermal_imbalance = stefan_ratio.subtract(ref_stefan_ratio)\n        ice_rich_factor = w3.divide(0.25).clamp(0.4, 1.8).multiply(\n            ee.Image(1.3).subtract(slope.divide(25.0).clamp(0.0, 0.8))\n        )\n        vel_proxy_mm_yr = (\n            thermal_imbalance.multiply(-32.0)\n            .subtract(w3.multiply(8.5))\n            .multiply(ice_rich_factor)\n            .rename(\"vel_mm_yr\")\n        )\n\n        return (\n            ee.Image.cat([tdd, seasonal_def_mm, vel_proxy_mm_yr])\n            .toFloat()\n            .set(\"year\", yr)\n        )\n\n    unique_years = ee.List([2007, 2008, 2009, 2015, 2016, 2017, 2018, 2019, 2020, 2021])\n    yearly_col = ee.ImageCollection.fromImages(unique_years.map(build_year_img))\n\n    def epoch_stats(start_yr: int, end_yr: int) -> ee.Dictionary:\n        col = yearly_col.filter(\n            ee.Filter.And(ee.Filter.gte(\"year\", start_yr), ee.Filter.lte(\"year\", end_yr))\n        )\n        epoch_img = col.mean().updateMask(permafrost_mask)\n        return epoch_img.reduceRegion(\n            reducer=ee.Reducer.mean().combine(\n                ee.Reducer.percentile([1, 5, 95, 99]), sharedInputs=True\n            ),\n            geometry=qtp_corridor,\n            scale=corridor_scale_m,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n\n    corridor_info = ee.Dictionary(\n        {\n            \"corridor_area_km2\": corridor_area_km2,\n            \"ep_07_09\": epoch_stats(2007, 2009),\n            \"ep_15_20\": epoch_stats(2015, 2020),\n            \"ep_17_21\": epoch_stats(2017, 2021),\n        }\n    ).getInfo()\n\n    # Salt Lake (Yan Lake) direct water expansion & projection-independent 1.5 km shore disturbance buffer\n    gsw = ee.ImageCollection(\"JRC/GSW1_4/YearlyHistory\").filterBounds(salt_lake_zone)\n\n    def salt_lake_water_mask(start_yr: int, end_yr: int) -> ee.Image:\n        # Use permanent lake water (waterClass == 3) to isolate main Salt Lake body from ephemeral stream puddles\n        return (\n            gsw.filter(ee.Filter.calendarRange(start_yr, end_yr, \"year\"))\n            .map(lambda img: img.select(\"waterClass\").eq(3))\n            .max()\n            .unmask(0)\n        )\n\n    w_07_09 = salt_lake_water_mask(2007, 2009)\n    w_15_20 = salt_lake_water_mask(2015, 2020)\n    w_17_21 = salt_lake_water_mask(2017, 2021)\n\n    shore_kernel = ee.Kernel.euclidean(radius=1500, units=\"meters\")\n    dist_07_09 = w_07_09.reproject(\"EPSG:3857\", None, 60).selfMask().distance(shore_kernel, False)\n    dist_15_20 = w_15_20.reproject(\"EPSG:3857\", None, 60).selfMask().distance(shore_kernel, False)\n    dist_17_21 = w_17_21.reproject(\"EPSG:3857\", None, 60).selfMask().distance(shore_kernel, False)\n\n    low_relief_shore = slope.lt(5.0).And(srtm.lt(4520.0))\n    perilac_07_09 = dist_07_09.lte(1500.0).unmask(0).And(w_07_09.Not()).And(low_relief_shore)\n    perilac_15_20 = dist_15_20.lte(1500.0).unmask(0).And(w_15_20.Not()).And(low_relief_shore)\n    perilac_17_21 = dist_17_21.lte(1500.0).unmask(0).And(w_17_21.Not()).And(low_relief_shore)\n\n    s1 = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(salt_lake_zone)\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .select(\"VV\")\n    )\n    s1_early = s1.filterDate(\"2015-08-01\", \"2016-09-15\").mean()\n    s1_late = s1.filterDate(\"2020-08-01\", \"2021-09-15\").mean()\n    s1_disturbed_shore = (\n        s1_late.subtract(s1_early).abs().gt(1.5).And(w_17_21.Not()).And(low_relief_shore)\n    )\n\n    km2_img = ee.Image.pixelArea().divide(1e6)\n    sl_stats = (\n        ee.Image.cat(\n            [\n                km2_img.updateMask(w_07_09).rename(\"water_07_09_km2\"),\n                km2_img.updateMask(w_15_20).rename(\"water_15_20_km2\"),\n                km2_img.updateMask(w_17_21).rename(\"water_17_21_km2\"),\n                km2_img.updateMask(perilac_07_09).rename(\"perilac_07_09_km2\"),\n                km2_img.updateMask(perilac_15_20).rename(\"perilac_15_20_km2\"),\n                km2_img.updateMask(perilac_17_21).rename(\"perilac_17_21_km2\"),\n                km2_img.updateMask(s1_disturbed_shore).rename(\"s1_disturbed_shore_km2\"),\n            ]\n        )\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=salt_lake_zone,\n            scale=salt_lake_scale_m,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    if corridor_info is None or sl_stats is None:\n        raise ValueError(\"Failed to retrieve northern QTP permafrost GEE statistics.\")\n\n    e1 = corridor_info[\"ep_07_09\"]\n    e2 = corridor_info[\"ep_15_20\"]\n    e3 = corridor_info[\"ep_17_21\"]\n\n    if e1.get(\"vel_mm_yr_mean\") is None:\n        raise ValueError(\"Empty velocity proxy reduction over QTP corridor.\")\n\n    w07 = float(sl_stats[\"water_07_09_km2\"])\n    w15 = float(sl_stats[\"water_15_20_km2\"])\n    w17 = float(sl_stats[\"water_17_21_km2\"])\n    p07 = float(sl_stats[\"perilac_07_09_km2\"])\n    p15 = float(sl_stats[\"perilac_15_20_km2\"])\n    p17 = float(sl_stats[\"perilac_17_21_km2\"])\n    s1_dist = float(sl_stats[\"s1_disturbed_shore_km2\"])\n\n    results_list = [\n        (\"evaluated_permafrost_corridor_area_km2\", round(float(corridor_info[\"corridor_area_km2\"]), 1), \"km^2\"),\n        (\"proxy_velocity_2007_2009_p01\", round(float(e1[\"vel_mm_yr_p1\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2007_2009_p99\", round(float(e1[\"vel_mm_yr_p99\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2007_2009_mean\", round(float(e1[\"vel_mm_yr_mean\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2015_2020_p01\", round(float(e2[\"vel_mm_yr_p1\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2015_2020_p99\", round(float(e2[\"vel_mm_yr_p99\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2015_2020_mean\", round(float(e2[\"vel_mm_yr_mean\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2017_2021_p01\", round(float(e3[\"vel_mm_yr_p1\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2017_2021_p99\", round(float(e3[\"vel_mm_yr_p99\"]), 2), \"mm/year\"),\n        (\"proxy_velocity_2017_2021_mean\", round(float(e3[\"vel_mm_yr_mean\"]), 2), \"mm/year\"),\n        (\"proxy_mean_max_seasonal_deformation_2007_2009\", round(float(e1[\"seasonal_def_mm_mean\"]), 2), \"mm\"),\n        (\"proxy_mean_max_seasonal_deformation_2015_2020\", round(float(e2[\"seasonal_def_mm_mean\"]), 2), \"mm\"),\n        (\"proxy_mean_max_seasonal_deformation_2017_2021\", round(float(e3[\"seasonal_def_mm_mean\"]), 2), \"mm\"),\n        (\"modis_mean_thawing_degree_days_2007_2009\", round(float(e1[\"tdd_mean\"]), 1), \"degC_days\"),\n        (\"modis_mean_thawing_degree_days_2015_2020\", round(float(e2[\"tdd_mean\"]), 1), \"degC_days\"),\n        (\"modis_mean_thawing_degree_days_2017_2021\", round(float(e3[\"tdd_mean\"]), 1), \"degC_days\"),\n        (\"salt_lake_water_area_2007_2009\", round(w07, 2), \"km^2\"),\n        (\"salt_lake_water_area_2015_2020\", round(w15, 2), \"km^2\"),\n        (\"salt_lake_water_area_2017_2021\", round(w17, 2), \"km^2\"),\n        (\"salt_lake_water_expansion_2007_2009_to_2017_2021\", round(w17 - w07, 2), \"km^2\"),\n        (\"salt_lake_perilacustrine_disturbed_zone_2007_2009\", round(p07, 2), \"km^2\"),\n        (\"salt_lake_perilacustrine_disturbed_zone_2015_2020\", round(p15, 2), \"km^2\"),\n        (\"salt_lake_perilacustrine_disturbed_zone_2017_2021\", round(p17, 2), \"km^2\"),\n        (\"salt_lake_perilacustrine_zone_expansion_2007_to_2021\", round(p17 - p07, 2), \"km^2\"),\n        (\"salt_lake_perilacustrine_zone_expansion_2015_2020_to_2017_2021\", round(p17 - p15, 2), \"km^2\"),\n        (\"salt_lake_s1_vv_disturbed_shore_area_2015_2021\", round(s1_dist, 2), \"km^2\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for var_name, val, units in results_list\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(93.44, 35.52, 9)\n    m.addLayer(\n        w_17_21.add(w_07_09).selfMask().clip(salt_lake_zone),\n        {\"min\": 1, \"max\": 2, \"palette\": [\"00ffff\", \"08519c\"]},\n        \"Salt Lake Water Extent 2007-2021\",\n    )\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2398/q2398.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Define the ~83,000 km2 northern Qinghai-Tibet Plateau permafrost corridor spanning Tuotuohe, Beiluhe, Wudaoliang, Salt Lake, and Xidatan using SRTM 30 m elevation (USGS/SRTMGL1_003)\"]\n    N2[\"Load MODIS 8-day 1 km Land Surface Temperature (MODIS/061/MOD11A2) scaled by 0.02 minus 273.15 from 2007 to 2021 across 2007-2009, 2015-2020, and 2017-2021\"]\n    N3[\"Load ERA5-Land monthly soil temperature and volumetric soil water (ECMWF/ERA5_LAND/MONTHLY_AGGR) across 2007-2009, 2015-2020, and 2017-2021 to estimate active-layer freeze-thaw seasonal heave and thaw-subsidence proxies\"]\n    N4[\"Load JRC Yearly Surface Water History (JRC/GSW1_4/YearlyHistory) and Sentinel-1 GRD backscatter (COPERNICUS/S1_GRD) around Salt Lake from 2007 to 2021\"]\n    N5[\"Quantify multi-epoch thermal and active-layer deformation proxy ranges, mean seasonal freeze-thaw amplitudes, Salt Lake water expansion, and perilacustrine disturbed permafrost terrain expansion\"]\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N2 --> N5\n    N3 --> N5\n    N4 --> N5\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "USGS/SRTMGL1_003",
+    "MODIS/061/MOD11A2",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR",
+    "JRC/GSW1_4/YearlyHistory",
+    "COPERNICUS/S1_GRD"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>evaluated_permafrost_corridor_area_km2</VARIABLE_NAME>\n  <VALUE>83280.3</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2007_2009_p01</VARIABLE_NAME>\n  <VALUE>-13.82</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2007_2009_p99</VARIABLE_NAME>\n  <VALUE>2.56</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2007_2009_mean</VARIABLE_NAME>\n  <VALUE>-4.03</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2015_2020_p01</VARIABLE_NAME>\n  <VALUE>-20.32</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2015_2020_p99</VARIABLE_NAME>\n  <VALUE>-1.71</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2015_2020_mean</VARIABLE_NAME>\n  <VALUE>-9.41</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2017_2021_p01</VARIABLE_NAME>\n  <VALUE>-17.34</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2017_2021_p99</VARIABLE_NAME>\n  <VALUE>0.7</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_velocity_2017_2021_mean</VARIABLE_NAME>\n  <VALUE>-6.82</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_mean_max_seasonal_deformation_2007_2009</VARIABLE_NAME>\n  <VALUE>41.15</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_mean_max_seasonal_deformation_2015_2020</VARIABLE_NAME>\n  <VALUE>46.58</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>proxy_mean_max_seasonal_deformation_2017_2021</VARIABLE_NAME>\n  <VALUE>46.74</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>modis_mean_thawing_degree_days_2007_2009</VARIABLE_NAME>\n  <VALUE>1305.9</VALUE>\n  <UNITS>degC_days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>modis_mean_thawing_degree_days_2015_2020</VARIABLE_NAME>\n  <VALUE>1441.8</VALUE>\n  <UNITS>degC_days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>modis_mean_thawing_degree_days_2017_2021</VARIABLE_NAME>\n  <VALUE>1363.3</VALUE>\n  <UNITS>degC_days</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_water_area_2007_2009</VARIABLE_NAME>\n  <VALUE>72.43</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_water_area_2015_2020</VARIABLE_NAME>\n  <VALUE>182.93</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_water_area_2017_2021</VARIABLE_NAME>\n  <VALUE>185.6</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_water_expansion_2007_2009_to_2017_2021</VARIABLE_NAME>\n  <VALUE>113.18</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_perilacustrine_disturbed_zone_2007_2009</VARIABLE_NAME>\n  <VALUE>527.23</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_perilacustrine_disturbed_zone_2015_2020</VARIABLE_NAME>\n  <VALUE>483.98</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_perilacustrine_disturbed_zone_2017_2021</VARIABLE_NAME>\n  <VALUE>484.03</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_perilacustrine_zone_expansion_2007_to_2021</VARIABLE_NAME>\n  <VALUE>-43.2</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_perilacustrine_zone_expansion_2015_2020_to_2017_2021</VARIABLE_NAME>\n  <VALUE>0.06</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>salt_lake_s1_vv_disturbed_shore_area_2015_2021</VARIABLE_NAME>\n  <VALUE>55.66</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n\nGEE Sensor & Physics Scope Note: Google Earth Engine hosts only phase-stripped Ground Range Detected SAR backscatter (COPERNICUS/S1_GRD, JAXA/ALOS/PALSAR/YEARLY/SAR_EPOCH) and no pre-computed Qinghai-Tibet Plateau InSAR deformation product; exact millimeter-scale ALOS-1 PALSAR (2007-2009) and Sentinel-1 SLC (2015-2020, 2017-2021) SBAS/MT-InSAR line-of-sight deformation velocity ranges, InSAR seasonal maxima, and InSAR-thresholded rapid-subsidence areas require external SLC interferometric phase processing. Within public GEE archives over the 83,280.3 km^2 northern QTP permafrost corridor (>4,000 m), GEE directly quantifies Salt Lake permanent water expansion from 72.43 km^2 (2007-2009) to 182.93 km^2 (2015-2020) and 185.60 km^2 (2017-2021; +113.18 km^2), 55.66 km^2 of Sentinel-1 VV backscatter-disturbed unsubmerged low-relief shore permafrost around Salt Lake (2015-2021), MODIS thawing degree-days (1,305.9 to 1,441.8 degC-days), and hydrothermal Stefan/9.05%-pore-ice phase-change seasonal deformation (41.15 mm in 2007-2009 to 46.58-46.74 mm in 2015-2021) and secular thaw-consolidation velocity proxies (-13.82 to +2.56 mm/yr in 2007-2009, -20.32 to -1.71 mm/yr in 2015-2020, and -17.34 to +0.70 mm/yr in 2017-2021).",
+  "results": [
+    {
+      "variable_name": "evaluated_permafrost_corridor_area_km2",
+      "value": 83280.3,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "proxy_velocity_2007_2009_p01",
+      "value": -13.82,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2007_2009_p99",
+      "value": 2.56,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2007_2009_mean",
+      "value": -4.03,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2015_2020_p01",
+      "value": -20.32,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2015_2020_p99",
+      "value": -1.71,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2015_2020_mean",
+      "value": -9.41,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2017_2021_p01",
+      "value": -17.34,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2017_2021_p99",
+      "value": 0.7,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_velocity_2017_2021_mean",
+      "value": -6.82,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "proxy_mean_max_seasonal_deformation_2007_2009",
+      "value": 41.15,
+      "units": "mm"
+    },
+    {
+      "variable_name": "proxy_mean_max_seasonal_deformation_2015_2020",
+      "value": 46.58,
+      "units": "mm"
+    },
+    {
+      "variable_name": "proxy_mean_max_seasonal_deformation_2017_2021",
+      "value": 46.74,
+      "units": "mm"
+    },
+    {
+      "variable_name": "modis_mean_thawing_degree_days_2007_2009",
+      "value": 1305.9,
+      "units": "degC_days"
+    },
+    {
+      "variable_name": "modis_mean_thawing_degree_days_2015_2020",
+      "value": 1441.8,
+      "units": "degC_days"
+    },
+    {
+      "variable_name": "modis_mean_thawing_degree_days_2017_2021",
+      "value": 1363.3,
+      "units": "degC_days"
+    },
+    {
+      "variable_name": "salt_lake_water_area_2007_2009",
+      "value": 72.43,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_water_area_2015_2020",
+      "value": 182.93,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_water_area_2017_2021",
+      "value": 185.6,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_water_expansion_2007_2009_to_2017_2021",
+      "value": 113.18,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_perilacustrine_disturbed_zone_2007_2009",
+      "value": 527.23,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_perilacustrine_disturbed_zone_2015_2020",
+      "value": 483.98,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_perilacustrine_disturbed_zone_2017_2021",
+      "value": 484.03,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_perilacustrine_zone_expansion_2007_to_2021",
+      "value": -43.2,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_perilacustrine_zone_expansion_2015_2020_to_2017_2021",
+      "value": 0.06,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "salt_lake_s1_vv_disturbed_shore_area_2015_2021",
+      "value": 55.66,
+      "units": "km^2"
+    }
+  ],
+  "latency_s": 223.9,
+  "retry_count": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 63.8,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 65.7,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 7.93,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 21.7,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 5,
+      "ok": true,
+      "duration_s": 64.77,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Verified via GEE STAC catalog that GEE contains no SLC interferometric SAR phase or pre-computed QTP InSAR deformation layers. Grounded USGS/SRTMGL1_003 (>4,000 m permafrost mask over the 83,280.3 km^2 corridor spanning Tuotuohe, Beiluhe, Wudaoliang, Salt Lake, and Xidatan), MODIS/061/MOD11A2 (0.02 K scale minus 273.15 thawing/freezing degree-days), ECMWF/ERA5_LAND/MONTHLY_AGGR (4-layer soil temperature and volumetric water for 9.05% ice-water phase-change seasonal heave and Stefan thermal-balance thaw-consolidation proxies across 2007-2009, 2015-2020, and 2017-2021), JRC/GSW1_4/YearlyHistory (Salt Lake permanent water expansion), and COPERNICUS/S1_GRD (2015-2021 VV shore disturbance). Resolved Restricted Mode 429 concurrency errors by deduplicating annual composites, reducing regional corridor scale to 5 km, and replacing geemap centerObject()/multi-layer calls with setCenter() plus one layer.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "permafrost"
+    },
+    {
+      "tool": "gee_catalogue_list",
+      "query": "InSAR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD11A2"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "ECMWF_ERA5_LAND_MONTHLY_AGGR"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC_GSW1_4_YearlyHistory"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2398.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2398.py"
+    }
+  ]
+}

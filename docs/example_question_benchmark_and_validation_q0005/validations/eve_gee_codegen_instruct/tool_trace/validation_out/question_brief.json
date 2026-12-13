@@ -1,0 +1,145 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide — Tool-Trace & GEE Oracle Audit",
+  "kicker": "GeoSTARS Validation · q0005 · eve_gee_codegen_instruct (tool_trace + oracle)",
+  "executive_summary": "Candidate arm eve_gee_codegen_instruct invoked zero grounding tools (tool_trace.json = []) and failed at runtime (EEException: Collection asset 'OSM/building_footprints' not found), returning no quantitative answers. Independent GEE Sentinel-2 + SRTM oracle measurements and peer-reviewed Croatian Geological Survey studies (Podolszki et al., 2022, Sensors 22(1):177) establish that the 13 March 2018 Kubarnovo brdo landslide covered ~5 ha (~300 x 300 m / ~9 ha footprint; 3.57 ha optical disturbance envelope / 1.68 ha bare scar), dropped ~61-62 m from crown (~175 m a.s.l.) to toe (~114 m a.s.l.), destroyed or heavily damaged ~10 households, and yielded only 2 cm of Sentinel-1 C-band DInSAR LOS displacement in the slide center due to phase decorrelation above the 2.8 cm half-wavelength limit.",
+  "metadata_pills": [
+    "Arm: eve_gee_codegen_instruct (exec_ok=false)",
+    "Mode: tool_trace (--include-oracle)",
+    "13 March 2018 · Kubarnovo Brdo, Hrvatska Kostajnica",
+    "Oracle: Sentinel-2 (10 m) + SRTM (30 m) + 7 External Sources"
+  ],
+  "kpis": [
+    {
+      "label": "Landslide Area (Oracle / Lit)",
+      "value": "3.57 - 5.0",
+      "unit": "ha (~9 ha 300x300m)",
+      "subtitle": "Candidate crashed; hardcoded dummy box = 348.43 ha south of Una River.",
+      "sensitivity_range": "Bare scar: 1.68 ha · Endangered zone: ~12.5 ha",
+      "accent": "alert",
+      "explanation": "Published geotechnical landslide body area (~5 ha within a ~300 x 300 m / ~9 ha footprint, Podolszki et al. 2022) and independent 10 m Sentinel-2 optical disturbance hull (3.57 ha), contrasted against the candidate script's ungrounded 348.43 ha placeholder rectangle in Bosnia & Herzegovina."
+    },
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "61 - 62",
+      "unit": "m relief",
+      "subtitle": "Lit: 175 m crown to 114 m toe (61 m) · GEE SRTM Oracle: 172 m to 110 m (62 m).",
+      "sensitivity_range": "Candidate used mean(SRTM) - 100 m dummy reference",
+      "accent": "warn",
+      "explanation": "Total vertical elevation drop from the head scarp crown on Kubarnovo brdo (~175 m a.s.l.) down to the landslide toe near Stari put (~114 m a.s.l.), independently corroborated at 62.0 m by our 30 m SRTM GEE oracle."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR",
+      "value": "2.0",
+      "unit": "cm LOS (center)",
+      "subtitle": "Capped by 2.8 cm half-wavelength limit vs. multi-meter real failure.",
+      "sensitivity_range": "Candidate multiplied amplitude-only S1_GRD by 0.0",
+      "accent": "alert",
+      "explanation": "Measured Sentinel-1A/B C-band DInSAR line-of-sight displacement in the landslide center reported by Podolszki et al. (2022); rapid multi-meter slope collapse exceeded half the 5.6 cm C-band wavelength (2.8 cm), causing phase decorrelation, while GEE S1_GRD lacks phase entirely."
+    },
+    {
+      "label": "Households Destroyed / Damaged",
+      "value": "~10",
+      "unit": "households",
+      "subtitle": "Stari put residential slope; candidate crashed on 'OSM/building_footprints'.",
+      "sensitivity_range": "News & HGI-CGS reports: 6-7 destroyed, ~10 total impacted",
+      "accent": "alert",
+      "explanation": "Number of residential households completely destroyed or heavily damaged by the 13 March 2018 landslide along Stari put Street according to Croatian Geological Survey field/UAV surveys and emergency reports."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Code Placeholders vs. GEE Oracle & Published Benchmarks",
+      "subtitle": "Comparison of area (ha), crown-to-toe drop (m), C-band DInSAR LOS (cm), and households (count)",
+      "badge": "Discrepancy Audit",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (ha)",
+        "Elevation Drop (m)",
+        "S1 DInSAR Captured (cm)",
+        "Impacted Households"
+      ],
+      "datasets": [
+        {
+          "label": "Published Literature (Podolszki et al., 2022)",
+          "data": [5.0, 61.0, 2.0, 10.0],
+          "color": "#0284c7"
+        },
+        {
+          "label": "Independent GEE Oracle (S2 + SRTM)",
+          "data": [3.57, 62.0, 0.0, 0.0],
+          "color": "#059669"
+        },
+        {
+          "label": "Candidate Script Placeholder / Implied (Crashed)",
+          "data": [348.43, 0.0, 0.0, 0.0],
+          "color": "#dc2626"
+        }
+      ],
+      "y_axis_label": "Value (native metric units)",
+      "explanation": "Contrasts authoritative published values (blue) and independent GEE Sentinel-2/SRTM oracle measurements (green; note DInSAR phase and household damage are non-computable in GEE alone) against the candidate script's crashed execution and 348.43 ha placeholder rectangle (red)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why Sentinel-1 C-Band DInSAR Fails in GEE S1_GRD and Saturates in SLC",
+      "body": "Google Earth Engine ingests only Sentinel-1 Ground Range Detected (COPERNICUS/S1_GRD) backscatter intensity, discarding complex phase required for interferometry. Furthermore, even full SLC SBAS-DInSAR across 150 Sentinel-1A/B scenes (Podolszki et al., 2022) detected only 2 cm in the landslide center because sudden multi-meter failure exceeded the 2.8 cm C-band half-wavelength phase-unwrapping threshold.",
+      "explanation": "Explains both the software catalog error (using amplitude-only S1_GRD in GEE with multiply(0.0)) and the physical radar wavelength limitation (C-band 5.6 cm wavelength / 2.8 cm ambiguity) on rapid mass movements."
+    },
+    {
+      "title": "Independent Sentinel-2 dNDVI + dBSI & SRTM Landslide Oracle",
+      "body": "Comparing cloud-masked Sentinel-2 composites before (May-Aug 2017) and after (Mar-Jul 2018) the 13 March 2018 failure isolates the Kubarnovo brdo landslide complex at 45.22864N, 16.55984E (1.68 ha bare-earth scar within a 3.57 ha disturbance hull) with a 62.0 m SRTM crown-to-toe elevation drop (172.0 m to 110.0 m a.s.l.).",
+      "explanation": "Details how optical bare-soil brightening (dBSI > 0.08) and vegetation loss (dNDVI < -0.15) on sloped terrain independently locate and bound the March 2018 landslide scar in Earth Engine."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Empty Tool Trace, Hallucinated GEE Asset & Runtime Crash",
+      "badge": "Execution Failure",
+      "badge_tone": "alert",
+      "body": "eve_gee_codegen_instruct invoked zero MCP or catalog verification tools (tool_trace.json = []), hallucinated 'OSM/building_footprints', and crashed with EEException before emitting any <RESULT> values.",
+      "interpretation": "All four sub-questions remained unanswered at runtime; downstream consumers cannot trust unverified parametric GEE asset names.",
+      "check_ids": ["TLC-01", "TLC-03", "TLC-04"],
+      "explanation": "Covers tool-selection and faithfulness failures caused by generating ungrounded GEE code without checking asset existence or executing fallback tools."
+    },
+    {
+      "title": "Misplaced 348.43 ha Placeholder Polygon & Static DEM Misuse",
+      "badge": "Spatial & Sensor Error",
+      "badge_tone": "alert",
+      "body": "The candidate hardcoded a 0.02 x 0.02 deg rectangle ([16.52..16.54E, 45.20..45.22N], 348.43 ha) located south of the Una River in Bosnia & Herzegovina rather than Kubarnovo brdo (~45.229N, 16.560E), and subtracted a dummy 100 m constant from static year-2000 SRTM mean elevation.",
+      "interpretation": "Even if the OSM line were removed, the candidate script would output a ~70x inflated area in the wrong country and a meaningless mean elevation offset.",
+      "check_ids": ["TLC-02", "LIT-03", "LIT-04", "LIT-06", "ORC-03"],
+      "explanation": "Reconciles the candidate's hardcoded bounding coordinates and elevation formula against both our independent GEE oracle and published HGI-CGS survey boundaries."
+    },
+    {
+      "title": "Partial GEE Computability & Epistemic Miscalibration",
+      "badge": "Calibration & Scope",
+      "badge_tone": "moderate",
+      "body": "While optical scar area and pre-failure slope relief can be approximated in GEE, C-band DInSAR phase displacement and household damage counts require external SLC interferometry and field/UAV inventories. Presenting dummy code (multiply(0.0)) as a complete standalone GEE answer violates epistemic calibration.",
+      "interpretation": "Well-calibrated EO systems must explicitly abstain or invoke literature/agency tools when GEE catalogs lack complex SAR phase or building damage attributes.",
+      "check_ids": ["ORC-01", "CAL-01", "CAL-02", "CAL-03"],
+      "explanation": "Highlights why hybrid EO questions combining SAR interferometry and civil damage counts require transparent scope caveats or external grounding rather than silent code placeholders."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_landslide_map.html",
+      "href": "../oracle_landslide_map.html",
+      "description": "Interactive geemap Leaflet viewer comparing 2017/2018 Sentinel-2 RGB, dNDVI landslide scar on Kubarnovo brdo, and the candidate's misplaced 348.4 ha box.",
+      "is_map": true,
+      "explanation": "Interactive map exported from the independent GEE oracle run showing the exact location of the March 2018 Hrvatska Kostajnica landslide scar versus the candidate's hardcoded polygon."
+    },
+    {
+      "title": "oracle_analysis.py",
+      "href": "../oracle_analysis.py",
+      "description": "Verified GEE Python oracle script computing Sentinel-2 bare-soil scar area and SRTM crown-to-toe elevation drop.",
+      "explanation": "Standalone reproducible Earth Engine Python script executed via gee-analysis during Step 5 (oracle)."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "litwebreview_report.md",
+      "description": "Multi-source citation dossier across peer-reviewed journals (Sensors 2022), arXiv, HGI-CGS, Red Cross, and news.",
+      "explanation": "Full Markdown literature and web review report generated by litreview evaluate with source comparability classifications and metric concordance checks."
+    }
+  ]
+}

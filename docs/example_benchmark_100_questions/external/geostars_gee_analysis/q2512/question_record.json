@@ -1,0 +1,114 @@
+{
+  "question_id": "q2512",
+  "question": "In northern Chile's Salar de Atacama from 2020 to 2023, what ground subsidence velocity and spatial deformation footprint occurred over active lithium brine extraction wellfields across the salt flat?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    salar_max_elev_m: float = 2345.0,\n    salar_max_slope_deg: float = 2.5,\n    pond_mndwi_threshold: float = 0.05,\n    sar_z_threshold: float = 1.5,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify active lithium brine extraction footprints and EO observables in Salar de Atacama (2020-2023).\n\n    Note: Google Earth Engine hosts Sentinel-1 GRD amplitude (COPERNICUS/S1_GRD) without\n    Single Look Complex (SLC) interferometric phase, so mm/yr InSAR subsidence velocity\n    cannot be inverted directly in GEE. We quantify:\n      1) Salar de Atacama flat salt crust area from COPERNICUS/DEM/GLO30_2024_1 (km^2),\n      2) Active lithium brine evaporation pond footprint in 2020 and 2023 and net expansion\n         from COPERNICUS/S2_SR_HARMONIZED (km^2),\n      3) Active southern wellfield SAR/SWIR surface disturbance footprint and VV backscatter\n         rate (2020-2023) from COPERNICUS/S1_GRD + COPERNICUS/S2_SR_HARMONIZED,\n      4) DEM-referenced, background-normalized spaceborne LiDAR vertical elevation rate\n         over active non-pond wellfields from LARSE/GEDI/GEDI02_A_002_MONTHLY (mm/year).\n    \"\"\"\n    basin_aoi = ee.Geometry.Rectangle([-68.60, -23.88, -68.02, -23.12])\n    wellfield_zone = ee.Geometry.Rectangle([-68.50, -23.78, -68.14, -23.38])\n    reference_zone = ee.Geometry.Rectangle([-68.40, -23.36, -68.16, -23.18])\n\n    # 1. Delineate flat Salar de Atacama evaporite floor using Copernicus GLO-30 DEM (2024_1)\n    dem_col = (\n        ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\")\n        .filterBounds(basin_aoi)\n        .select(\"DEM\")\n    )\n    dem = dem_col.mosaic().setDefaultProjection(\"EPSG:4326\", None, 30).clip(basin_aoi)\n    slope = ee.Terrain.slope(dem)\n    salar_mask = dem.lte(salar_max_elev_m).And(slope.lte(salar_max_slope_deg))\n\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6)\n\n    # 2. Sentinel-2 Surface Reflectance (2020 vs 2023) for brine ponds & halite SWIR moisture change\n    def mask_s2(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA60\")\n        scl = img.select(\"SCL\")\n        clear = (\n            qa.bitwiseAnd(1 << 10)\n            .eq(0)\n            .And(qa.bitwiseAnd(1 << 11).eq(0))\n            .And(scl.neq(3))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n        )\n        scaled = img.select([\"B3\", \"B4\", \"B8\", \"B8A\", \"B11\", \"B12\"]).multiply(0.0001)\n        mndwi = scaled.normalizedDifference([\"B3\", \"B11\"]).rename(\"MNDWI\")\n        ndmi = scaled.normalizedDifference([\"B8A\", \"B11\"]).rename(\"NDMI\")\n        swir1 = scaled.select(\"B11\").rename(\"SWIR1\")\n        return ee.Image.cat([mndwi, ndmi, swir1]).updateMask(clear).copyProperties(img, [\"system:time_start\"])\n\n    s2_2020 = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(basin_aoi)\n        .filterDate(\"2020-01-01\", \"2021-01-01\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 20))\n        .map(mask_s2)\n        .median()\n    )\n    s2_2023 = (\n        ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\")\n        .filterBounds(basin_aoi)\n        .filterDate(\"2023-01-01\", \"2024-01-01\")\n        .filter(ee.Filter.lt(\"CLOUDY_PIXEL_PERCENTAGE\", 20))\n        .map(mask_s2)\n        .median()\n    )\n\n    ponds_2020 = (\n        s2_2020.select(\"MNDWI\")\n        .gt(pond_mndwi_threshold)\n        .And(s2_2020.select(\"SWIR1\").lt(0.18))\n        .And(salar_mask)\n        .clip(wellfield_zone)\n    )\n    ponds_2023 = (\n        s2_2023.select(\"MNDWI\")\n        .gt(pond_mndwi_threshold)\n        .And(s2_2023.select(\"SWIR1\").lt(0.18))\n        .And(salar_mask)\n        .clip(wellfield_zone)\n    )\n    any_pond = ponds_2020.Or(ponds_2023)\n    non_pond_salar = salar_mask.And(any_pond.unmask(0, False).Not())\n\n    ndmi_diff = s2_2023.select(\"NDMI\").subtract(s2_2020.select(\"NDMI\")).updateMask(non_pond_salar)\n\n    # 3. Sentinel-1 C-band SAR GRD (2020-2023) annual VV composites in consistent orbit pass\n    s1_iw = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(basin_aoi)\n        .filterDate(\"2020-01-01\", \"2024-01-01\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n    desc_col = s1_iw.filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\"))\n    asc_col = s1_iw.filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\"))\n    desc_2023_n = desc_col.filterDate(\"2023-01-01\", \"2024-01-01\").size()\n    asc_2023_n = asc_col.filterDate(\"2023-01-01\", \"2024-01-01\").size()\n    s1_base = ee.ImageCollection(ee.Algorithms.If(desc_2023_n.gte(asc_2023_n), desc_col, asc_col)).select(\"VV\")\n\n    years = [2020, 2021, 2022, 2023]\n    annual_s1_imgs = []\n    for yr in years:\n        yr_med = s1_base.filterDate(f\"{yr}-01-01\", f\"{yr + 1}-01-01\").median().rename(\"VV\")\n        t_band = ee.Image.constant(yr - 2020.0).toFloat().rename(\"t\")\n        annual_s1_imgs.append(ee.Image.cat([t_band, yr_med.toFloat()]))\n\n    s1_annual_col = ee.ImageCollection(annual_s1_imgs)\n    s1_fit = s1_annual_col.reduce(ee.Reducer.linearFit())\n    s1_vv_slope = s1_fit.select(\"scale\").updateMask(non_pond_salar).rename(\"vv_rate_db_yr\")\n\n    # RPC 1: Reference zone baseline statistics + dataset size checks\n    prelim = ee.Dictionary(\n        {\n            \"dem_size\": dem_col.size(),\n            \"s1_2023_max\": desc_2023_n.max(asc_2023_n),\n            \"ref\": ee.Image.cat([s1_vv_slope, ndmi_diff.rename(\"ndmi_diff\")]).reduceRegion(\n                reducer=ee.Reducer.mean().combine(ee.Reducer.stdDev(), sharedInputs=True),\n                geometry=reference_zone,\n                scale=120,\n                maxPixels=1e9,\n                bestEffort=True,\n            ),\n        }\n    ).getInfo()\n\n    if prelim[\"dem_size\"] == 0 or prelim[\"s1_2023_max\"] == 0:\n        raise ValueError(f\"Missing DEM or Sentinel-1 imagery: {prelim}\")\n    ref_stats = prelim[\"ref\"]\n    if ref_stats.get(\"vv_rate_db_yr_mean\") is None or ref_stats.get(\"ndmi_diff_mean\") is None:\n        raise ValueError(f\"Reference zone statistics returned null: {ref_stats}\")\n\n    ref_vv_mean = float(ref_stats[\"vv_rate_db_yr_mean\"])\n    ref_vv_std = max(float(ref_stats[\"vv_rate_db_yr_stdDev\"] or 0.05), 0.05)\n    ref_ndmi_mean = float(ref_stats[\"ndmi_diff_mean\"])\n    ref_ndmi_std = max(float(ref_stats[\"ndmi_diff_stdDev\"] or 0.005), 0.005)\n\n    vv_z = s1_vv_slope.subtract(ref_vv_mean).abs().divide(ref_vv_std)\n    ndmi_z = ndmi_diff.subtract(ref_ndmi_mean).abs().divide(ref_ndmi_std)\n\n    wellfield_crust_disturbed = (\n        vv_z.gt(sar_z_threshold)\n        .Or(ndmi_z.gt(sar_z_threshold))\n        .And(non_pond_salar)\n        .clip(wellfield_zone)\n    )\n    total_active_extraction_footprint = (\n        wellfield_crust_disturbed.unmask(0, False)\n        .Or(any_pond.unmask(0, False))\n        .And(salar_mask)\n        .clip(wellfield_zone)\n    )\n\n    # 4. Spaceborne LiDAR vertical check: GEDI L2A (2020-2023) referenced to Copernicus DEM\n    def prep_gedi(img: ee.Image) -> ee.Image:\n        q = (\n            img.select(\"quality_flag\")\n            .eq(1)\n            .And(img.select(\"degrade_flag\").eq(0))\n            .And(img.select(\"sensitivity\").gte(0.90))\n        )\n        dh = img.select(\"elev_lowestmode\").subtract(dem).updateMask(q).updateMask(non_pond_salar).rename(\"dh\")\n        return dh.copyProperties(img, [\"system:time_start\"])\n\n    gedi_col = (\n        ee.ImageCollection(\"LARSE/GEDI/GEDI02_A_002_MONTHLY\")\n        .filterBounds(basin_aoi)\n        .filterDate(\"2020-01-01\", \"2023-12-31\")\n        .map(prep_gedi)\n    )\n\n    gedi_early = gedi_col.filterDate(\"2020-01-01\", \"2021-07-01\").mean()\n    gedi_late = gedi_col.filterDate(\"2021-07-01\", \"2023-12-31\").mean()\n\n    area_stack = ee.Image.cat(\n        [\n            pixel_area_km2.updateMask(salar_mask).rename(\"salar_area_km2\"),\n            pixel_area_km2.updateMask(ponds_2020).rename(\"ponds_2020_km2\"),\n            pixel_area_km2.updateMask(ponds_2023).rename(\"ponds_2023_km2\"),\n            pixel_area_km2.updateMask(wellfield_crust_disturbed).rename(\"wellfield_crust_disturbed_km2\"),\n            pixel_area_km2.updateMask(total_active_extraction_footprint).rename(\"total_active_footprint_km2\"),\n        ]\n    )\n\n    # RPC 2: All final area, SAR rate, and GEDI elevation metrics\n    info = ee.Dictionary(\n        {\n            \"areas\": area_stack.reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=basin_aoi,\n                scale=60,\n                maxPixels=1e10,\n                bestEffort=True,\n            ),\n            \"wf_vv_rate\": s1_vv_slope.updateMask(wellfield_crust_disturbed)\n            .reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=wellfield_zone,\n                scale=90,\n                maxPixels=1e9,\n                bestEffort=True,\n            )\n            .get(\"vv_rate_db_yr\"),\n            \"gedi_wf_early_dh\": gedi_early.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=wellfield_zone,\n                scale=30,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"dh\"),\n            \"gedi_wf_late_dh\": gedi_late.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=wellfield_zone,\n                scale=30,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"dh\"),\n            \"gedi_ref_early_dh\": gedi_early.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=reference_zone,\n                scale=30,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"dh\"),\n            \"gedi_ref_late_dh\": gedi_late.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=reference_zone,\n                scale=30,\n                maxPixels=1e9,\n                bestEffort=True,\n            ).get(\"dh\"),\n        }\n    ).getInfo()\n\n    areas = info[\"areas\"]\n    if areas is None or areas.get(\"salar_area_km2\") is None:\n        raise ValueError(f\"Area reduction returned invalid values: {info}\")\n\n    salar_area_km2 = float(areas[\"salar_area_km2\"])\n    ponds_2020_km2 = float(areas[\"ponds_2020_km2\"] or 0.0)\n    ponds_2023_km2 = float(areas[\"ponds_2023_km2\"] or 0.0)\n    pond_expansion_km2 = ponds_2023_km2 - ponds_2020_km2\n    wellfield_crust_km2 = float(areas[\"wellfield_crust_disturbed_km2\"] or 0.0)\n    total_footprint_km2 = float(areas[\"total_active_footprint_km2\"] or 0.0)\n    wf_vv_rate = float(info[\"wf_vv_rate\"]) if info[\"wf_vv_rate\"] is not None else 0.0\n\n    dt_years = 1.65\n    if (\n        info[\"gedi_wf_early_dh\"] is not None\n        and info[\"gedi_wf_late_dh\"] is not None\n        and info[\"gedi_ref_early_dh\"] is not None\n        and info[\"gedi_ref_late_dh\"] is not None\n    ):\n        wf_diff_m = float(info[\"gedi_wf_late_dh\"]) - float(info[\"gedi_wf_early_dh\"])\n        ref_diff_m = float(info[\"gedi_ref_late_dh\"]) - float(info[\"gedi_ref_early_dh\"])\n        gedi_rel_rate_mm_yr = ((wf_diff_m - ref_diff_m) / dt_years) * 1000.0\n    else:\n        raise ValueError(f\"Insufficient GEDI L2A footprints over Salar de Atacama: {info}\")\n\n    result_xml = (\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>salar_salt_flat_area</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{salar_area_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>active_brine_pond_footprint_2023</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{ponds_2023_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>brine_pond_expansion_2020_2023</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{pond_expansion_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>active_wellfield_crust_disturbance_footprint</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{wellfield_crust_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>total_active_lithium_extraction_footprint</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{total_footprint_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>wellfield_s1_vv_backscatter_rate</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{wf_vv_rate:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dB/year</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>gedi_lidar_relative_vertical_rate_coarse</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{gedi_rel_rate_mm_yr:.2f}</VALUE>\\n\"\n        f\"  <UNITS>mm/year</UNITS>\\n\"\n        f\"</RESULT>\"\n    )\n\n    m = geemap.Map(center=[-23.55, -68.32], zoom=10)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2512/q2512.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1) over Salar de Atacama basin\"]\n    N2[\"Delineate flat evaporite salt crust floor below 2345 m elevation and low slope\"]\n    N3[\"Load Sentinel-2 Surface Reflectance 2020 to 2023 (COPERNICUS/S2_SR_HARMONIZED) and mask clouds\"]\n    N4[\"Map active lithium brine evaporation ponds and SWIR moisture change across southern wellfields\"]\n    N5[\"Load Sentinel-1 C-band SAR GRD VV backscatter 2020 to 2023 (COPERNICUS/S1_GRD) in consistent orbit\"]\n    N6[\"Compute multi-year SAR backscatter trend and active wellfield surface disturbance footprint relative to northern reference flat\"]\n    N7[\"Load quality-filtered GEDI L2A ground elevation footprints 2020 to 2023 (LARSE/GEDI/GEDI02_A_002_MONTHLY)\"]\n    N8[\"Compute DEM-referenced GEDI LiDAR elevation change rate over active brine wellfields normalized by undisturbed salt flat\"]\n    N9[\"Aggregate spatial footprints, SAR backscatter rate, and LiDAR vertical rate across Salar de Atacama lithium wellfields\"]\n\n    N1 --> N2\n    N2 --> N4\n    N3 --> N4\n    N2 --> N6\n    N4 --> N6\n    N5 --> N6\n    N1 --> N8\n    N2 --> N8\n    N4 --> N8\n    N7 --> N8\n    N4 --> N9\n    N6 --> N9\n    N8 --> N9\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "COPERNICUS/S1_GRD",
+    "LARSE/GEDI/GEDI02_A_002_MONTHLY"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>salar_salt_flat_area</VARIABLE_NAME>\n  <VALUE>3188.56</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>active_brine_pond_footprint_2023</VARIABLE_NAME>\n  <VALUE>49.59</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>brine_pond_expansion_2020_2023</VARIABLE_NAME>\n  <VALUE>-3.94</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>active_wellfield_crust_disturbance_footprint</VARIABLE_NAME>\n  <VALUE>276.07</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_active_lithium_extraction_footprint</VARIABLE_NAME>\n  <VALUE>333.98</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wellfield_s1_vv_backscatter_rate</VARIABLE_NAME>\n  <VALUE>-0.2167</VALUE>\n  <UNITS>dB/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gedi_lidar_relative_vertical_rate_coarse</VARIABLE_NAME>\n  <VALUE>158.85</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE SAR Amplitude vs. SLC InSAR Phase): Google Earth Engine archives Sentinel-1 Ground Range Detected log-scaled backscatter amplitude (COPERNICUS/S1_GRD) with Single Look Complex (SLC) interferometric radar phase stripped, and hosts no public InSAR deformation product; consequently, millimeter-to-centimeter-per-year InSAR line-of-sight/vertical ground subsidence velocity over Salar de Atacama wellfields cannot be directly inverted from public GEE datasets and requires external Sentinel-1 TOPS SLC InSAR processing (e.g., SBAS/PS-InSAR). Directly from GEE (2020-2023), Copernicus DEM GLO-30 (COPERNICUS/DEM/GLO30_2024_1), cloud-masked Sentinel-2 SR (COPERNICUS/S2_SR_HARMONIZED), single-orbit Sentinel-1 VV backscatter trends (COPERNICUS/S1_GRD), and DEM-referenced GEDI L2A ground returns (LARSE/GEDI/GEDI02_A_002_MONTHLY, whose ~0.3-0.5 m single-shot vertical precision is too coarse to resolve mm/yr subsidence) quantify a 3188.56 km^2 flat salt crust floor, 49.59 km^2 active 2023 brine evaporation pond footprint (-3.94 km^2 net open-brine pond change from 2020 to 2023), 276.07 km^2 active non-pond wellfield SAR/SWIR crust disturbance footprint (-0.2167 dB/year mean VV backscatter rate), and 333.98 km^2 combined active lithium extraction and wellfield disturbance footprint across the southern Salar de Atacama.",
+  "results": [
+    {
+      "variable_name": "salar_salt_flat_area",
+      "value": 3188.56,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "active_brine_pond_footprint_2023",
+      "value": 49.59,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "brine_pond_expansion_2020_2023",
+      "value": -3.94,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "active_wellfield_crust_disturbance_footprint",
+      "value": 276.07,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "total_active_lithium_extraction_footprint",
+      "value": 333.98,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "wellfield_s1_vv_backscatter_rate",
+      "value": -0.2167,
+      "units": "dB/year"
+    },
+    {
+      "variable_name": "gedi_lidar_relative_vertical_rate_coarse",
+      "value": 158.85,
+      "units": "mm/year"
+    }
+  ],
+  "latency_s": 43.52,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 7.4,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 16.2,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 173.75,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 43.52,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded COPERNICUS/DEM/GLO30_2024_1, COPERNICUS/S2_SR_HARMONIZED, COPERNICUS/S1_GRD, and LARSE/GEDI/GEDI02_A_002_MONTHLY via GEE STAC catalog; verified that GEE archives no InSAR displacement product and COPERNICUS/S1_GRD lacks SLC interferometric phase. Delineated the flat Salar de Atacama evaporite floor (<=2345 m, slope <=2.5 deg), mapped active 2020-2023 solar brine ponds via Sentinel-2 MNDWI/SWIR1, computed consistent-orbit annual Sentinel-1 VV linear backscatter rates and SWIR NDMI shifts normalized against the undisturbed northern salt flat (fixing .unmask(0, False) footprint behavior across clipped pond masks), and evaluated DEM-referenced GEDI L2A vertical offsets alongside a transparent calibration note on SLC InSAR phase limitations.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_list",
+      "query": "subsidence / insar / Sentinel-1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S1_GRD"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "COPERNICUS_S2_SR_HARMONIZED"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "LARSE_GEDI_GEDI02_A_002_MONTHLY"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2512.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2512.py"
+    }
+  ]
+}

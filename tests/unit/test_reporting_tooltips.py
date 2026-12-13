@@ -9,7 +9,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for _rel in (
-    "skills/gee-analysis/src",
+    "skills/geostars-gee-analysis/src",
     "skills/geostars-validation/src",
     "skills/geostars-litwebreview/src",
     "skills/geostars-benchmark/src",
@@ -18,8 +18,6 @@ for _rel in (
     if str(_src) not in sys.path:
         sys.path.insert(0, str(_src))
 
-from gee_analysis.executor import execute_gee_python  # noqa: E402
-from gee_analysis.sensitivity import _render_markdown_summary  # noqa: E402
 from geostars_benchmark.report_renderer import (  # noqa: E402
     export_summary_markdown_and_latex,
     render_benchmark_index_html,
@@ -53,6 +51,8 @@ from geostars_core.validation import (  # noqa: E402
     ValidationFinding,
     ValidationStatus,
 )
+from geostars_gee_analysis.executor import execute_gee_python  # noqa: E402
+from geostars_gee_analysis.sensitivity import _render_markdown_summary  # noqa: E402
 from geostars_litwebreview.evaluator import (  # noqa: E402
     evaluate_litwebreview,
     render_litwebreview_markdown,
@@ -427,7 +427,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
         seed=1,
         preset="custom",
         total_questions=1,
-        generation_prompt="Benchmark EVE RAG vs gee_analysis on NDVI.",
+        generation_prompt="Benchmark EVE RAG vs geostars_gee_analysis on NDVI.",
         questions=[
             BenchmarkQuestion(
                 id="q1",
@@ -445,7 +445,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
         created_at="2026-12-12T00:00:00+00:00",
         total_questions=1,
         has_reference_answers=True,
-        generation_prompt="Benchmark EVE RAG vs gee_analysis on NDVI.",
+        generation_prompt="Benchmark EVE RAG vs geostars_gee_analysis on NDVI.",
         arms=[
             ArmSummary(
                 arm_id="eve_rag_instruct",
@@ -456,7 +456,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
                 domain_r1={"agriculture": 4.2},
             ),
             ArmSummary(
-                arm_id="gee_analysis",
+                arm_id="geostars_gee_analysis",
                 modality=ArmModality.GEE_EXECUTION,
                 n_questions=1,
                 rubric_means={"R1": 4.8, "R2": 4.6, "R3": 4.7, "R4": 5.0, "R5": 4.5, "R6": 3.4},
@@ -467,7 +467,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
         ],
         arm_comparisons=[
             ArmComparison(
-                arm_a="gee_analysis",
+                arm_a="geostars_gee_analysis",
                 arm_b="eve_rag_instruct",
                 n_paired=1,
                 wins=1,
@@ -501,7 +501,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
             ),
             RubricScores(
                 question_id="q1",
-                arm_id="gee_analysis",
+                arm_id="geostars_gee_analysis",
                 r1_accuracy=4.8,
                 r2_provenance=4.6,
                 r3_scientific_validity=4.7,
@@ -521,7 +521,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
         split_id="sp_help",
         report_file="benchmark_report.html",
         created_at="2026-12-12T00:00:00+00:00",
-        generation_prompt="Benchmark EVE RAG vs gee_analysis on NDVI.",
+        generation_prompt="Benchmark EVE RAG vs geostars_gee_analysis on NDVI.",
         stats=TraceStats(total_events=3, total_llm_calls=2),
     )
     responses = [
@@ -565,7 +565,7 @@ def test_benchmark_gee_and_litwebreview_reports_have_help_tooltips(tmp_path: Pat
     latex_part = bench_md.split("```latex", 1)[1].split("```", 1)[0]
     assert "[(?)" not in latex_part
 
-    # gee-analysis sensitivity Markdown & geemap HTML map export
+    # geostars-gee-analysis sensitivity Markdown & geemap HTML map export
     sens_md = _render_markdown_summary(
         question="What is the NDVI?",
         sampled_specs=[

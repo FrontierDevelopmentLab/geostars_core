@@ -1,0 +1,163 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide — Tool-Trace & GEE Oracle Audit",
+  "kicker": "GeoSTARS Validation · q0005 · eve_gee_codegen_rag (tool_trace)",
+  "executive_summary": "Candidate arm eve_gee_codegen_rag failed validation on q0005: its tool trace invoked only write_file (skipping RAG retrieval and GEE catalog checks) and emitted a defective script that crashed on TypeError: Reducer.combine() got an unexpected keyword argument 'outputSuffix' (exec_ok=false), answering 0 of 4 sub-questions. Cross-checking Croatian Geological Survey research (Podolszki et al., 2021, DOI: 10.3390/s22010177) and an independent GEE Sentinel-2 + SRTM oracle over Kubarnovo brdo (45.2286°N, 16.5604°E) establishes a ~5 ha active slide (~2.18 ha stripped canopy scar; ~12.5 ha hazard zone), a ~60–61 m crown-to-toe elevation drop (175 m to 114 m LiDAR; 169 m to 108 m SRTM), ~10–12 destroyed or heavily damaged households (6–7 flattened), and rapid collapse displacement exceeding Sentinel-1 C-band DInSAR's 2.8 cm half-wavelength limit (causing phase decorrelation).",
+  "metadata_pills": [
+    "13 March 2018 · Kubarnovo Brdo / Stari Put (45.2286°N, 16.5604°E)",
+    "Mode: tool_trace (--include-oracle)",
+    "Candidate: exec_ok=false (0 / 4 Metrics Returned)",
+    "Oracle: COPERNICUS/S2_SR_HARMONIZED (10 m) + SRTM (30 m)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Answered Metrics",
+      "value": "0 / 4",
+      "unit": "exec_ok=false",
+      "subtitle": "Only called write_file; crashed on Reducer.combine(outputSuffix=...).",
+      "sensitivity_range": "Tool calls: 1 write_file, 0 RAG retrievals",
+      "accent": "alert",
+      "explanation": "Count of target quantities answered by eve_gee_codegen_rag. The fallback model wrote an unverified Python script that raised a client-side TypeError before computing any GEE results."
+    },
+    {
+      "label": "Active Landslide Area",
+      "value": "~5.0",
+      "unit": "ha (2.18 ha bare S2)",
+      "subtitle": "~300×300 m active slide body within a ~12.5 ha endangered zone.",
+      "sensitivity_range": "GEE 10 m ΔNDVI <= -0.15 scar: 2.18 ha",
+      "accent": "primary",
+      "explanation": "Field, UAV, and 1 m LiDAR surveys (Podolszki et al., 2021) map a ~5 ha active composite landslide (~12.5 ha hazard zone); 10 m Sentinel-2 ΔNDVI isolates the 2.18 ha completely denuded canopy scar while rafted vegetated blocks retain higher NDVI."
+    },
+    {
+      "label": "Crown-to-Toe Elevation Drop",
+      "value": "61.0",
+      "unit": "m vertical",
+      "subtitle": "169 m to 108 m SRTM oracle (175 m to 114 m published 1 m LiDAR).",
+      "sensitivity_range": "Candidate 5 km ROI artifact: 316.0 m",
+      "accent": "robust",
+      "explanation": "Vertical height difference from head-scarp crown to landslide toe on the SE slope of Kubarnovo brdo. Our independent 30 m SRTM GEE oracle over the detected scar yields 61.0 m, matching Podolszki et al. (~60–61 m; ~26 m main scarp)."
+    },
+    {
+      "label": "S1 DInSAR & Households",
+      "value": "Uncaptured",
+      "unit": ">2.8 cm · ~10–12 homes",
+      "subtitle": "C-band phase decorrelated on rapid failure; 6–7 houses flattened.",
+      "sensitivity_range": "S1 GRD VV amplitude shift: +2.21 dB",
+      "accent": "warn",
+      "explanation": "Sentinel-1 C-band SBAS-DInSAR could not resolve the sudden multi-meter failure on 13 March 2018 because movement exceeded λ/2 = 2.8 cm per pass, causing interferometric decorrelation; ground surveys record ~10–12 destroyed or heavily damaged households along Stari put."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Vertical Relief Comparison: Published LiDAR vs. GEE Oracle vs. Candidate 5 km Buffer",
+      "subtitle": "Elevation drop (m) across the Stari put landslide scar vs. candidate's flawed 5 km regional ROI",
+      "badge": "Elevation Audit",
+      "badge_tone": "robust",
+      "chart_type": "bar",
+      "labels": [
+        "Published LiDAR Drop",
+        "GEE Oracle Scar Drop",
+        "Published Head Scarp",
+        "Candidate 5 km ROI Artifact",
+        "Candidate Emitted Output"
+      ],
+      "datasets": [
+        {
+          "label": "Vertical Height Difference (m)",
+          "data": [61.0, 61.0, 26.0, 316.0, 0.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Height Difference (m)",
+      "explanation": "Compares the true ~61 m crown-to-toe landslide drop (both published 1 m LiDAR and our localized 30 m SRTM GEE oracle) against the 316 m regional watershed relief produced by the candidate's unmasked 5 km radius buffer and its 0 m crashed output."
+    },
+    {
+      "title": "Hrvatska Kostajnica Landslide Spatial Footprint Hierarchy",
+      "subtitle": "Comparison of 10 m optical bare-canopy scar, active slide body, and broader hazard zone (ha)",
+      "badge": "Area Hierarchy",
+      "badge_tone": "ice",
+      "chart_type": "bar",
+      "labels": [
+        "GEE S2 Bare-Canopy Core",
+        "Published Active Slide Body",
+        "Published Endangered Zone"
+      ],
+      "datasets": [
+        {
+          "label": "Area (ha)",
+          "data": [2.18, 5.0, 12.5],
+          "color": "#b45309"
+        }
+      ],
+      "y_axis_label": "Area (ha)",
+      "explanation": "Shows how the 2.18 ha contiguous Sentinel-2 vegetation-loss core nests inside the ~5.0 ha geodetically mapped active landslide body (which transported partially intact vegetated blocks and houses) and the ~12.5 ha civil-protection hazard zone."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Why GEE COPERNICUS/S1_GRD Cannot Compute DInSAR (and Why SLC DInSAR Decorrelated)",
+      "body": "Google Earth Engine's COPERNICUS/S1_GRD collection stores ground-range detected backscatter intensity (VV/VH in dB) with radar phase discarded; calling .coherence() on S1_GRD is both syntactically invalid and physically impossible. Moreover, published Sentinel-1 SLC SBAS-DInSAR (2014–2020) over Hrvatska Kostajnica showed that the sudden multi-meter failure on 13 March 2018 exceeded half the C-band wavelength (2.8 cm), causing phase decorrelation across the slide body.",
+      "explanation": "Clarifies the distinction between amplitude-only GRD backscatter (+2.21 dB roughness increase in our oracle) and complex SLC phase interferometry required for DInSAR."
+    },
+    {
+      "title": "Pinpointing Kubarnovo Brdo & Stari Put (45.2286°N, 16.5604°E) in GEE",
+      "body": "Comparing cloud-masked Spring 2017 vs. Spring 2018 (post-13 March) Sentinel-2 L2A composites isolates a contiguous 2.18 ha ΔNDVI <= -0.15 scar directly on Stari put, spanning 169 m to 108 m a.s.l. (61.0 m drop) on 30 m SRTM—avoiding March snow cover and the candidate's 7,854 ha (5 km radius) cross-border buffer.",
+      "explanation": "Explains why multi-season pre/post ΔNDVI on the localized hillslope succeeds where single-month March 2018 NDVI < 0.3 over a 5 km circle confounds snow, water, and winter croplands."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "Tool-Trace Omission of RAG Retrieval & Runtime TypeError",
+      "badge": "Critical Failure",
+      "badge_tone": "alert",
+      "body": "Despite operating as eve_gee_codegen_rag, the agent invoked only write_file (on fallback model mistral-small-latest) without querying RAG literature or GEE dataset schemas, then crashed on Reducer.combine(..., outputSuffix='_min').",
+      "interpretation": "All four sub-questions remained unanswered in answer.txt; RAG retrieval was mandatory for C-band DInSAR decorrelation findings and civil-protection household damage counts.",
+      "check_ids": ["TLC-01", "TLC-03", "TLC-04"],
+      "explanation": "Addresses the root cause of Step 1 (tool_trace) failure: missing literature retrieval and unverified GEE code generation."
+    },
+    {
+      "title": "Hallucinated SAR Coherence, Non-Existent WSF Asset & 5 km Relief Bias",
+      "badge": "Sensor & Scope Physics",
+      "badge_tone": "alert",
+      "body": "The candidate script called non-existent .coherence() on COPERNICUS/S1_GRD, queried band 'HH' after filtering 'VV', referenced unverified asset WSF/WSF_2015/v1, and computed unmasked SRTM max-min across a 5 km buffer (316 m regional relief vs. 61 m slide drop).",
+      "interpretation": "Even if the Reducer.combine() syntax error were patched, the candidate pipeline would fail on S1_GRD.coherence() and severely misestimate every physical metric.",
+      "check_ids": ["TLC-02", "CAL-01", "CAL-02", "CAL-03"],
+      "explanation": "Synthesizes the API hallucinations and physical sensor/scope misrepresentations flagged in Steps 1 and 6."
+    },
+    {
+      "title": "Vacuous Oracle Unit-Pair Concordance When Candidate Emits Zero Outputs",
+      "badge": "Oracle Nuance",
+      "badge_tone": "moderate",
+      "body": "Step 5 (ORC-03) reported 0.0% median relative error only because the crashed candidate answer emitted zero <RESULT> metrics in ha, m, or dB to pair against the 6 GEE oracle outputs, while Step 4 (LIT-04, LIT-06) flagged critical contradiction against published literature.",
+      "interpretation": "Treat the 6 GEE oracle outputs (2.18 ha optical scar, 61.0 m drop, +2.21 dB VV shift) as independent empirical reference baselines rather than corroboration of the crashed candidate.",
+      "check_ids": ["ORC-02", "ORC-03", "LIT-04", "LIT-06"],
+      "explanation": "Explains why deterministic ORC-03 passed vacuously (no candidate <RESULT> values to mismatch) whereas LIT-04/LIT-06 and TLC-01/TLC-03 captured the omission and methodological contradiction."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_landslide_map.html",
+      "href": "../oracle_landslide_map.html",
+      "description": "Interactive geemap Leaflet viewer showing pre/post Sentinel-2 RGB, ΔNDVI scar (2.18 ha), and 30 m SRTM elevation over Stari put / Kubarnovo brdo.",
+      "is_map": true,
+      "explanation": "Interactive multi-layer map generated by the independent GEE oracle script in Step 5."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Step 4 Markdown literature and web dossier synthesizing Podolszki et al. (2021), Croatian government records, EGU/arXiv SAR physics, and news sources.",
+      "explanation": "Full citation dossier and comparability matrix produced by geostars-litwebreview."
+    },
+    {
+      "title": "oracle_check.py",
+      "href": "./oracle_check.py",
+      "description": "Standalone GEE Python oracle script quantifying the March 2018 Kubarnovo brdo optical scar, 61.0 m SRTM drop, and +2.21 dB S1 VV shift.",
+      "explanation": "Reproducible Earth Engine Python code executed via gee-analysis in Step 5."
+    },
+    {
+      "title": "analysis.py",
+      "href": "../analysis.py",
+      "description": "Candidate GEE script generated by eve_gee_codegen_rag exhibiting the Reducer.combine(outputSuffix=...) crash and S1_GRD.coherence() hallucination.",
+      "explanation": "Original unexecuted candidate Python script audited during tool_trace and formulas validation."
+    }
+  ]
+}

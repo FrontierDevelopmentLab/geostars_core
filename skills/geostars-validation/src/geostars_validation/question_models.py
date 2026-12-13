@@ -144,7 +144,7 @@ def load_question_brief(path: Path) -> QuestionBrief:
 
 
 def load_sensitivity_sweep(path: Path) -> dict[str, Any]:
-    """Load a ``gee-analysis`` ``sensitivity_results.json`` payload."""
+    """Load a ``geostars-gee-analysis`` ``sensitivity_results.json`` payload."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Sensitivity sweep file '{path}' must contain a JSON object.")

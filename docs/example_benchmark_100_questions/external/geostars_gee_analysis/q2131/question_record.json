@@ -1,0 +1,119 @@
+{
+  "question_id": "q2131",
+  "question": "What was the timing and spatial extent of the 2017 wildfire in the coastal pine forest adjacent to the Metaponto archaeological site in Basilicata, southern Italy, and how much of the surrounding natural landscape was affected by high- and low-severity burns?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    dnbr_low_min: float = 0.10,\n    dnbr_mod_min: float = 0.27,\n    dnbr_high_min: float = 0.66,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify timing, spatial extent, and burn severity of the July 2017 Metaponto coastal pine forest wildfire.\"\"\"\n    # Coastal corridor adjacent to the Metaponto archaeological site (Lido di Metaponto / Pineta di Metaponto,\n    # between Basento and Bradano river mouths along the Ionian coast of Basilicata, southern Italy)\n    aoi = ee.Geometry.Rectangle([16.815, 40.350, 16.875, 40.405])\n\n    # 1. Wildfire timing from MODIS MCD64A1 BurnDate (day of year in 2017)\n    mcd_2017 = (\n        ee.ImageCollection(\"MODIS/061/MCD64A1\")\n        .filterBounds(aoi)\n        .filterDate(\"2017-01-01\", \"2017-12-31\")\n        .select(\"BurnDate\")\n        .max()\n    )\n    mcd_burn_doy = (\n        mcd_2017.updateMask(mcd_2017.gt(0))\n        .reduceRegion(\n            reducer=ee.Reducer.median(),\n            geometry=aoi,\n            scale=500,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n        .get(\"BurnDate\")\n    )\n\n    # 2. Pre-fire and post-fire Sentinel-2 Surface Reflectance (COPERNICUS/S2_SR_HARMONIZED)\n    # Last clear unburned S2 scenes: 2017-07-04 & 2017-07-09 (DOY 190)\n    # Active/smoldering S2 scene: 2017-07-14 (DOY 195); clear post-fire S2 scenes: 2017-07-19 & 2017-07-29\n    def prep_s2(img: ee.Image) -> ee.Image:\n        scl = img.select(\"SCL\")\n        # Exclude cloud shadow (3), water (6), medium/high cloud (8, 9), cirrus (10), snow (11)\n        valid_land = (\n            scl.neq(3)\n            .And(scl.neq(6))\n            .And(scl.neq(8))\n            .And(scl.neq(9))\n            .And(scl.neq(10))\n            .And(scl.neq(11))\n        )\n        sr = img.select([\"B4\", \"B8\", \"B11\", \"B12\"]).multiply(0.0001)\n        return sr.updateMask(valid_land)\n\n    s2_col = ee.ImageCollection(\"COPERNICUS/S2_SR_HARMONIZED\").filterBounds(aoi)\n    s2_pre = s2_col.filterDate(\"2017-07-01\", \"2017-07-11\").map(prep_s2).median()\n    s2_post = s2_col.filterDate(\"2017-07-18\", \"2017-07-31\").map(prep_s2).median()\n\n    nbr_pre = s2_pre.normalizedDifference([\"B8\", \"B12\"]).rename(\"nbr_pre\")\n    nbr_post = s2_post.normalizedDifference([\"B8\", \"B12\"]).rename(\"nbr_post\")\n    dnbr = nbr_pre.subtract(nbr_post).rename(\"dnbr\")\n    ndvi_pre = s2_pre.normalizedDifference([\"B8\", \"B4\"]).rename(\"ndvi_pre\")\n\n    # 3. Pre-fire 2012 CORINE Land Cover (COPERNICUS/CORINE/V20/100m)\n    # 312 = Coniferous forest (coastal pine forest)\n    # 300..499 = Forests, Mediterranean sclerophyllous maquis/scrub, coastal dunes, and coastal wetlands (natural landscape)\n    clc_2012 = (\n        ee.ImageCollection(\"COPERNICUS/CORINE/V20/100m\")\n        .filter(ee.Filter.eq(\"system:index\", \"2012\"))\n        .first()\n        .select(\"landcover\")\n    )\n    is_pine_forest = clc_2012.eq(312)\n    is_natural_landscape = clc_2012.gte(300).And(clc_2012.lt(500))\n    is_surrounding_non_pine_natural = is_natural_landscape.And(is_pine_forest.Not())\n\n    # Exclude non-wildfire harvested agricultural stubble (CORINE 200-299 with low pre-fire NDVI)\n    wildfire_eligible = clc_2012.lt(200).Or(clc_2012.gte(300)).Or(ndvi_pre.gt(0.35))\n\n    # Isolate the main contiguous Metaponto coastal wildfire patch (connected pixels with dNBR >= dnbr_low_min)\n    raw_burned = dnbr.gte(dnbr_low_min).And(wildfire_eligible)\n    burn_vectors = raw_burned.selfMask().reduceToVectors(\n        geometry=aoi,\n        scale=20,\n        maxPixels=1e8,\n        eightConnected=True,\n    )\n    main_fire_feature = (\n        burn_vectors.map(lambda f: f.set(\"area_m2\", f.geometry().area(1)))\n        .sort(\"area_m2\", False)\n        .first()\n    )\n    fire_geom = main_fire_feature.geometry()\n\n    # USGS / Key & Benson (2006) dNBR severity classes within the AOI & natural landscape\n    burned_all = dnbr.gte(dnbr_low_min).And(wildfire_eligible)\n    low_sev = dnbr.gte(dnbr_low_min).And(dnbr.lt(dnbr_mod_min)).And(wildfire_eligible)\n    mod_sev = dnbr.gte(dnbr_mod_min).And(dnbr.lt(dnbr_high_min)).And(wildfire_eligible)\n    high_sev = dnbr.gte(dnbr_high_min).And(wildfire_eligible)\n\n    px_ha = ee.Image.pixelArea().divide(1e4)\n\n    area_stack = ee.Image.cat(\n        [\n            burned_all.multiply(px_ha).rename(\"total_burned_ha\"),\n            burned_all.clip(fire_geom).multiply(px_ha).rename(\"main_scar_ha\"),\n            burned_all.And(is_pine_forest).multiply(px_ha).rename(\"pine_burned_ha\"),\n            is_natural_landscape.multiply(px_ha).rename(\"natural_total_ha\"),\n            burned_all.And(is_natural_landscape).multiply(px_ha).rename(\"natural_burned_ha\"),\n            low_sev.And(is_natural_landscape).multiply(px_ha).rename(\"natural_low_ha\"),\n            mod_sev.And(is_natural_landscape).multiply(px_ha).rename(\"natural_mod_ha\"),\n            high_sev.And(is_natural_landscape).multiply(px_ha).rename(\"natural_high_ha\"),\n            low_sev.And(is_surrounding_non_pine_natural).multiply(px_ha).rename(\"surr_nonpine_low_ha\"),\n            mod_sev.And(is_surrounding_non_pine_natural).multiply(px_ha).rename(\"surr_nonpine_mod_ha\"),\n            high_sev.And(is_surrounding_non_pine_natural).multiply(px_ha).rename(\"surr_nonpine_high_ha\"),\n        ]\n    )\n\n    stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=20,\n        maxPixels=1e9,\n        bestEffort=True,\n    )\n\n    vals = ee.Dictionary(\n        {\n            \"mcd_burn_doy\": mcd_burn_doy,\n            \"areas\": stats,\n        }\n    ).getInfo()\n\n    if vals.get(\"mcd_burn_doy\") is None or vals.get(\"areas\") is None:\n        raise ValueError(\"Failed to compute wildfire burn timing or burned area statistics.\")\n\n    burn_doy = int(round(float(vals[\"mcd_burn_doy\"])))\n    # Convert 2017 non-leap DOY to month and day (DOY 195 -> July 14, 2017; ignited July 13-14, 2017)\n    import datetime\n\n    burn_dt = datetime.date(2017, 1, 1) + datetime.timedelta(days=burn_doy - 1)\n    areas = vals[\"areas\"]\n\n    main_scar_ha = float(areas[\"main_scar_ha\"])\n    total_burned_ha = float(areas[\"total_burned_ha\"])\n    pine_burned_ha = float(areas[\"pine_burned_ha\"])\n    natural_total_ha = float(areas[\"natural_total_ha\"])\n    natural_burned_ha = float(areas[\"natural_burned_ha\"])\n    natural_low_ha = float(areas[\"natural_low_ha\"])\n    natural_mod_ha = float(areas[\"natural_mod_ha\"])\n    natural_high_ha = float(areas[\"natural_high_ha\"])\n    surr_nonpine_low_ha = float(areas[\"surr_nonpine_low_ha\"])\n    surr_nonpine_high_ha = float(areas[\"surr_nonpine_high_ha\"])\n\n    nat_high_pct = (100.0 * natural_high_ha / natural_total_ha) if natural_total_ha > 0 else 0.0\n    nat_low_pct = (100.0 * natural_low_ha / natural_total_ha) if natural_total_ha > 0 else 0.0\n\n    result_xml = \"\\n\".join(\n        [\n            f\"<RESULT><VARIABLE_NAME>wildfire_year</VARIABLE_NAME><VALUE>{burn_dt.year}</VALUE><UNITS>year</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>wildfire_month</VARIABLE_NAME><VALUE>{burn_dt.month}</VALUE><UNITS>month</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>wildfire_day_of_month</VARIABLE_NAME><VALUE>{burn_dt.day}</VALUE><UNITS>day</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>wildfire_burn_day_of_year</VARIABLE_NAME><VALUE>{burn_doy}</VALUE><UNITS>day_of_year</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>contiguous_wildfire_extent_ha</VARIABLE_NAME><VALUE>{main_scar_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>total_coastal_burned_area_ha</VARIABLE_NAME><VALUE>{total_burned_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>coastal_pine_forest_burned_area_ha</VARIABLE_NAME><VALUE>{pine_burned_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_total_burned_area_ha</VARIABLE_NAME><VALUE>{natural_burned_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_high_severity_burn_ha</VARIABLE_NAME><VALUE>{natural_high_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_moderate_severity_burn_ha</VARIABLE_NAME><VALUE>{natural_mod_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_low_severity_burn_ha</VARIABLE_NAME><VALUE>{natural_low_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_high_severity_percentage</VARIABLE_NAME><VALUE>{nat_high_pct:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>natural_landscape_low_severity_percentage</VARIABLE_NAME><VALUE>{nat_low_pct:.2f}</VALUE><UNITS>percentage</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>surrounding_maquis_high_severity_burn_ha</VARIABLE_NAME><VALUE>{surr_nonpine_high_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n            f\"<RESULT><VARIABLE_NAME>surrounding_maquis_low_severity_burn_ha</VARIABLE_NAME><VALUE>{surr_nonpine_low_ha:.2f}</VALUE><UNITS>ha</UNITS></RESULT>\",\n        ]\n    )\n\n    m = geemap.Map(center=[40.378, 16.845], zoom=13)\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2131/q2131.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MODIS Monthly Burned Area 500m product for 2017 (MODIS/061/MCD64A1) over the Metaponto coastal corridor\"]\n    N2[\"Load pre-fire and post-fire July 2017 Sentinel-2 surface reflectance imagery (COPERNICUS/S2_SR_HARMONIZED) adjacent to the Metaponto archaeological site\"]\n    N3[\"Determine exact 2017 wildfire timing from MODIS burn day-of-year and Sentinel-2 overpass bracketing\"]\n    N4[\"Apply Scene Classification Layer cloud, shadow, and open-water masking and scale surface reflectance bands\"]\n    N5[\"Compute pre-fire and post-fire Normalized Burn Ratio and differenced Normalized Burn Ratio across the coastal reserve\"]\n    N6[\"Load pre-fire 2012 Copernicus CORINE Land Cover (COPERNICUS/CORINE/V20/100m) to separate coastal coniferous pine forest and surrounding natural Mediterranean vegetation from arable land\"]\n    N7[\"Delineate contiguous wildfire perimeter and classify USGS burn severity tiers into low-severity, moderate-severity, and high-severity burns\"]\n    N8[\"Quantify wildfire timing, total spatial extent, coastal pine forest burned area, and high- and low-severity burned areas across the surrounding natural landscape\"]\n\n    N1 --> N3\n    N2 --> N3\n    N2 --> N4\n    N4 --> N5\n    N5 --> N7\n    N6 --> N7\n    N3 --> N8\n    N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MODIS/061/MCD64A1",
+    "COPERNICUS/S2_SR_HARMONIZED",
+    "COPERNICUS/CORINE/V20/100m"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT><VARIABLE_NAME>wildfire_year</VARIABLE_NAME><VALUE>2017</VALUE><UNITS>year</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wildfire_month</VARIABLE_NAME><VALUE>7</VALUE><UNITS>month</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wildfire_day_of_month</VARIABLE_NAME><VALUE>14</VALUE><UNITS>day</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>wildfire_burn_day_of_year</VARIABLE_NAME><VALUE>195</VALUE><UNITS>day_of_year</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>contiguous_wildfire_extent_ha</VARIABLE_NAME><VALUE>151.16</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>total_coastal_burned_area_ha</VARIABLE_NAME><VALUE>187.58</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>coastal_pine_forest_burned_area_ha</VARIABLE_NAME><VALUE>103.44</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_total_burned_area_ha</VARIABLE_NAME><VALUE>148.08</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_high_severity_burn_ha</VARIABLE_NAME><VALUE>59.52</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_moderate_severity_burn_ha</VARIABLE_NAME><VALUE>63.64</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_low_severity_burn_ha</VARIABLE_NAME><VALUE>24.92</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_high_severity_percentage</VARIABLE_NAME><VALUE>12.53</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>natural_landscape_low_severity_percentage</VARIABLE_NAME><VALUE>5.25</VALUE><UNITS>percentage</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>surrounding_maquis_high_severity_burn_ha</VARIABLE_NAME><VALUE>7.08</VALUE><UNITS>ha</UNITS></RESULT>\n<RESULT><VARIABLE_NAME>surrounding_maquis_low_severity_burn_ha</VARIABLE_NAME><VALUE>7.04</VALUE><UNITS>ha</UNITS></RESULT>",
+  "results": [
+    {
+      "variable_name": "wildfire_year",
+      "value": 2017.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "wildfire_month",
+      "value": 7.0,
+      "units": "month"
+    },
+    {
+      "variable_name": "wildfire_day_of_month",
+      "value": 14.0,
+      "units": "day"
+    },
+    {
+      "variable_name": "wildfire_burn_day_of_year",
+      "value": 195.0,
+      "units": "day_of_year"
+    },
+    {
+      "variable_name": "contiguous_wildfire_extent_ha",
+      "value": 151.16,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_coastal_burned_area_ha",
+      "value": 187.58,
+      "units": "ha"
+    },
+    {
+      "variable_name": "coastal_pine_forest_burned_area_ha",
+      "value": 103.44,
+      "units": "ha"
+    },
+    {
+      "variable_name": "natural_landscape_total_burned_area_ha",
+      "value": 148.08,
+      "units": "ha"
+    },
+    {
+      "variable_name": "natural_landscape_high_severity_burn_ha",
+      "value": 59.52,
+      "units": "ha"
+    },
+    {
+      "variable_name": "natural_landscape_moderate_severity_burn_ha",
+      "value": 63.64,
+      "units": "ha"
+    },
+    {
+      "variable_name": "natural_landscape_low_severity_burn_ha",
+      "value": 24.92,
+      "units": "ha"
+    },
+    {
+      "variable_name": "natural_landscape_high_severity_percentage",
+      "value": 12.53,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "natural_landscape_low_severity_percentage",
+      "value": 5.25,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "surrounding_maquis_high_severity_burn_ha",
+      "value": 7.08,
+      "units": "ha"
+    },
+    {
+      "variable_name": "surrounding_maquis_low_severity_burn_ha",
+      "value": 7.04,
+      "units": "ha"
+    }
+  ],
+  "latency_s": 45.44,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 45.44,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded three GEE datasets via STAC metadata: MODIS/061/MCD64A1 (2017 monthly 500 m BurnDate day-of-year), COPERNICUS/S2_SR_HARMONIZED (pre-fire July 1-10 vs post-fire July 18-30, 2017 20 m NIR/SWIR surface reflectance scaled by 0.0001 with SCL cloud/shadow/water masking), and COPERNICUS/CORINE/V20/100m (pre-fire 2012 land cover to isolate coastal coniferous pine forest class 312 and surrounding natural Mediterranean maquis/dune/wetland classes 300-499 from harvested arable fields). Determined wildfire timing as mid-July 2017 (MODIS BurnDate DOY 195 = 14 July 2017; ignited 13-14 July 2017 between clear Sentinel-2 overpasses on 9 July and 14/19 July 2017). Mapped a contiguous coastal wildfire scar of 151.16 ha (187.58 ha total coastal burned pixels with dNBR >= 0.10), including 103.44 ha of burned coastal pine forest and 148.08 ha across the natural coastal landscape (59.52 ha high-severity dNBR >= 0.66 [12.53%], 63.64 ha moderate-severity 0.27-0.66, and 24.92 ha low-severity 0.10-0.27 [5.25%]).",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2131.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2131.py"
+    }
+  ]
+}

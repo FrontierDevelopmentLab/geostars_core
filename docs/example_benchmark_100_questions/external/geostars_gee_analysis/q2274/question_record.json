@@ -1,0 +1,190 @@
+{
+  "question_id": "q2274",
+  "question": "Focusing on the French Mediterranean regions from 2001 to 2016, how significant are large wildfires (defined by specific areal thresholds) in contributing to the total regional burned area, and what regional meteorological conditions drive these events?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    start_year: int = 2001,\n    end_year: int = 2016,\n    lf_threshold_ha: float = 100.0,\n    vlf_threshold_ha: float = 500.0,\n    mega_threshold_ha: float = 1000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify large wildfire burned-area contribution and meteorological drivers in French Mediterranean regions (2001-2016).\"\"\"\n    start_date = f\"{start_year}-01-01\"\n    end_date_exclusive = f\"{end_year + 1}-01-01\"\n\n    med_box = ee.Geometry.Rectangle([2.5, 41.2, 9.8, 45.2])\n\n    gaul1 = ee.FeatureCollection(\"FAO/GAUL_SIMPLIFIED_500m/2015/level1\").filter(\n        ee.Filter.eq(\"ADM0_NAME\", \"France\")\n    )\n    fr_med_fc = gaul1.filter(\n        ee.Filter.Or(\n            ee.Filter.stringContains(\"ADM1_NAME\", \"Provence\"),\n            ee.Filter.stringContains(\"ADM1_NAME\", \"Languedoc\"),\n            ee.Filter.stringContains(\"ADM1_NAME\", \"Corse\"),\n        )\n    )\n    fr_med_geom = fr_med_fc.geometry().simplify(500)\n\n    # 1. GlobFire v2 discrete wildfire events (2001-2016) in French Mediterranean\n    start_ms = ee.Date(start_date).millis()\n    end_ms = ee.Date(end_date_exclusive).millis()\n\n    def enrich_fire(f: ee.Feature) -> ee.Feature:\n        geom = f.geometry()\n        area_m2 = geom.area(25)\n        area_ha = area_m2.divide(1e4)\n        return f.set(\n            {\n                \"area_m2\": area_m2,\n                \"area_ha\": area_ha,\n                \"ymd_idx\": ee.Date(f.get(\"IDate\")).format(\"YYYYMMdd\"),\n            }\n        )\n\n    fires_all = (\n        ee.FeatureCollection(\"JRC/GWIS/GlobFire/v2/FinalPerimeters\")\n        .filter(ee.Filter.gte(\"IDate\", start_ms))\n        .filter(ee.Filter.lt(\"IDate\", end_ms))\n        .filterBounds(med_box)\n        .map(enrich_fire)\n        .filter(ee.Filter.lt(\"area_m2\", 1e11))\n        .filterBounds(fr_med_geom)\n    )\n\n    fires_100 = fires_all.filter(ee.Filter.gte(\"area_ha\", lf_threshold_ha))\n    fires_500 = fires_all.filter(ee.Filter.gte(\"area_ha\", vlf_threshold_ha))\n    fires_1000 = fires_all.filter(ee.Filter.gte(\"area_ha\", mega_threshold_ha))\n\n    fire_stats = ee.Dictionary(\n        {\n            \"n_regions\": fr_med_fc.size(),\n            \"n_total\": fires_all.size(),\n            \"area_total_ha\": fires_all.aggregate_sum(\"area_ha\"),\n            \"area_max_ha\": fires_all.aggregate_max(\"area_ha\"),\n            \"n_100\": fires_100.size(),\n            \"area_100_ha\": fires_100.aggregate_sum(\"area_ha\"),\n            \"n_500\": fires_500.size(),\n            \"area_500_ha\": fires_500.aggregate_sum(\"area_ha\"),\n            \"n_1000\": fires_1000.size(),\n            \"area_1000_ha\": fires_1000.aggregate_sum(\"area_ha\"),\n        }\n    ).getInfo()\n\n    if fire_stats is None or int(fire_stats.get(\"n_regions\", 0)) < 3:\n        raise ValueError(f\"Unexpected French Mediterranean region match: {fire_stats}\")\n    if int(fire_stats.get(\"n_total\", 0)) == 0:\n        raise ValueError(\"No GlobFire wildfire events found in French Mediterranean (2001-2016).\")\n\n    # 2. ESA FireCCI51 250-m monthly burned area cross-check (2001-2016)\n    firecci = ee.ImageCollection(\"ESA/CCI/FireCCI/5_1\").filterDate(start_date, end_date_exclusive)\n\n    def prep_firecci(img: ee.Image) -> ee.Image:\n        burned = img.select(\"BurnDate\").gt(0).unmask(0)\n        return burned.multiply(ee.Image.pixelArea().divide(1e4)).rename(\"burned_ha\").toFloat()\n\n    firecci_sum = firecci.map(prep_firecci).sum()\n    firecci_dict = firecci_sum.reduceRegion(\n        reducer=ee.Reducer.sum().unweighted(),\n        geometry=fr_med_geom,\n        scale=250,\n        maxPixels=1e10,\n        bestEffort=True,\n        tileScale=8,\n    ).getInfo()\n    if firecci_dict is None or firecci_dict.get(\"burned_ha\") is None:\n        raise ValueError(\"Failed to compute FireCCI51 regional burned area.\")\n\n    # 3. Meteorological conditions on large-wildfire (>=100 ha) days vs summer (JJA) baseline\n    era5_daily = ee.ImageCollection(\"ECMWF/ERA5_LAND/DAILY_AGGR\").filterDate(\n        start_date, end_date_exclusive\n    )\n\n    matched_days = ee.ImageCollection(\n        ee.Join.saveAll(\"fires\").apply(\n            primary=era5_daily,\n            secondary=fires_100,\n            condition=ee.Filter.equals(leftField=\"system:index\", rightField=\"ymd_idx\"),\n        )\n    )\n\n    def derive_daily_met(img: ee.Image) -> ee.FeatureCollection:\n        t_c = img.select(\"temperature_2m\").subtract(273.15).rename(\"temp_c\")\n        tmax_c = img.select(\"temperature_2m_max\").subtract(273.15).rename(\"tmax_c\")\n        td_c = img.select(\"dewpoint_temperature_2m\").subtract(273.15)\n\n        es = t_c.multiply(17.27).divide(t_c.add(237.3)).exp().multiply(0.6108)\n        ea = td_c.multiply(17.27).divide(td_c.add(237.3)).exp().multiply(0.6108)\n        rh = ea.divide(es).multiply(100.0).clamp(0.0, 100.0).rename(\"rh_pct\")\n        vpd = es.subtract(ea).max(0.0).rename(\"vpd_kpa\")\n\n        u = img.select(\"u_component_of_wind_10m\")\n        v = img.select(\"v_component_of_wind_10m\")\n        ws_mean = u.hypot(v).rename(\"wind_mean_ms\")\n\n        u_peak = img.select(\"u_component_of_wind_10m_min\").abs().max(\n            img.select(\"u_component_of_wind_10m_max\").abs()\n        )\n        v_peak = img.select(\"v_component_of_wind_10m_min\").abs().max(\n            img.select(\"v_component_of_wind_10m_max\").abs()\n        )\n        ws_peak = u_peak.hypot(v_peak).rename(\"wind_peak_ms\")\n\n        precip_mm = img.select(\"total_precipitation_sum\").multiply(1000.0).rename(\"precip_mm\")\n        sm_top = img.select(\"volumetric_soil_water_layer_1\").rename(\"sm_0_7cm\")\n\n        met_img = (\n            t_c.addBands(tmax_c)\n            .addBands(rh)\n            .addBands(vpd)\n            .addBands(ws_mean)\n            .addBands(ws_peak)\n            .addBands(precip_mm)\n            .addBands(sm_top)\n        )\n        pts = ee.FeatureCollection(ee.List(img.get(\"fires\"))).map(\n            lambda f: ee.Feature(f.geometry().centroid(50), {\"area_ha\": f.get(\"area_ha\")})\n        )\n        return met_img.reduceRegions(\n            collection=pts,\n            reducer=ee.Reducer.mean(),\n            scale=11132,\n        )\n\n    lf_met_fc = matched_days.map(derive_daily_met).flatten().filter(\n        ee.Filter.notNull([\"temp_c\", \"rh_pct\", \"vpd_kpa\", \"wind_peak_ms\", \"sm_0_7cm\"])\n    )\n\n    # Summer (June-August) regional climatology from ERA5-Land Monthly Aggregated (2001-2016)\n    era5_jja = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(start_date, end_date_exclusive)\n        .filter(ee.Filter.calendarRange(6, 8, \"month\"))\n    )\n\n    def prep_jja(img: ee.Image) -> ee.Image:\n        t_c = img.select(\"temperature_2m\").subtract(273.15).rename(\"temp_c\")\n        td_c = img.select(\"dewpoint_temperature_2m\").subtract(273.15)\n        es = t_c.multiply(17.27).divide(t_c.add(237.3)).exp().multiply(0.6108)\n        ea = td_c.multiply(17.27).divide(td_c.add(237.3)).exp().multiply(0.6108)\n        rh = ea.divide(es).multiply(100.0).clamp(0.0, 100.0).rename(\"rh_pct\")\n        vpd = es.subtract(ea).max(0.0).rename(\"vpd_kpa\")\n        ws = img.select(\"u_component_of_wind_10m\").hypot(\n            img.select(\"v_component_of_wind_10m\")\n        ).rename(\"wind_mean_ms\")\n        sm_top = img.select(\"volumetric_soil_water_layer_1\").rename(\"sm_0_7cm\")\n        precip_mm_day = (\n            img.select(\"total_precipitation_sum\").multiply(1000.0).divide(30.67).rename(\"precip_mm_day\")\n        )\n        return t_c.addBands(rh).addBands(vpd).addBands(ws).addBands(sm_top).addBands(precip_mm_day)\n\n    jja_clim = era5_jja.map(prep_jja).mean().reduceRegion(\n        reducer=ee.Reducer.mean(),\n        geometry=fr_med_geom,\n        scale=11132,\n        maxPixels=1e9,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    met_out = ee.Dictionary(\n        {\n            \"lf_n\": lf_met_fc.size(),\n            \"lf_temp_c\": lf_met_fc.aggregate_mean(\"temp_c\"),\n            \"lf_tmax_c\": lf_met_fc.aggregate_mean(\"tmax_c\"),\n            \"lf_rh_pct\": lf_met_fc.aggregate_mean(\"rh_pct\"),\n            \"lf_vpd_kpa\": lf_met_fc.aggregate_mean(\"vpd_kpa\"),\n            \"lf_wind_mean_ms\": lf_met_fc.aggregate_mean(\"wind_mean_ms\"),\n            \"lf_wind_peak_ms\": lf_met_fc.aggregate_mean(\"wind_peak_ms\"),\n            \"lf_precip_mm\": lf_met_fc.aggregate_mean(\"precip_mm\"),\n            \"lf_sm_0_7cm\": lf_met_fc.aggregate_mean(\"sm_0_7cm\"),\n            \"jja\": jja_clim,\n        }\n    ).getInfo()\n\n    if met_out is None or int(met_out.get(\"lf_n\", 0)) == 0:\n        raise ValueError(\"Failed to retrieve large-wildfire meteorological statistics.\")\n\n    n_total = int(fire_stats[\"n_total\"])\n    area_total_ha = float(fire_stats[\"area_total_ha\"])\n    area_max_ha = float(fire_stats[\"area_max_ha\"])\n    n_100 = int(fire_stats[\"n_100\"])\n    area_100_ha = float(fire_stats[\"area_100_ha\"])\n    n_500 = int(fire_stats[\"n_500\"])\n    area_500_ha = float(fire_stats[\"area_500_ha\"])\n    n_1000 = int(fire_stats[\"n_1000\"])\n    area_1000_ha = float(fire_stats[\"area_1000_ha\"])\n    firecci_total_ha = float(firecci_dict[\"burned_ha\"])\n\n    jja = met_out[\"jja\"]\n    lf_temp = float(met_out[\"lf_temp_c\"])\n    lf_tmax = float(met_out[\"lf_tmax_c\"])\n    lf_rh = float(met_out[\"lf_rh_pct\"])\n    lf_vpd = float(met_out[\"lf_vpd_kpa\"])\n    lf_ws_mean = float(met_out[\"lf_wind_mean_ms\"])\n    lf_ws_peak = float(met_out[\"lf_wind_peak_ms\"])\n    lf_precip = float(met_out[\"lf_precip_mm\"])\n    lf_sm = float(met_out[\"lf_sm_0_7cm\"])\n\n    results = [\n        (\"total_globfire_wildfire_events\", n_total, \"count\"),\n        (\"total_globfire_burned_area\", round(area_total_ha, 2), \"ha\"),\n        (\"total_firecci51_burned_area\", round(firecci_total_ha, 2), \"ha\"),\n        (\"largest_wildfire_area\", round(area_max_ha, 2), \"ha\"),\n        (\"large_fires_gte_100ha_count\", n_100, \"count\"),\n        (\"large_fires_gte_100ha_event_share\", round(100.0 * n_100 / n_total, 2), \"percentage\"),\n        (\"large_fires_gte_100ha_burned_area\", round(area_100_ha, 2), \"ha\"),\n        (\"large_fires_gte_100ha_burned_area_share\", round(100.0 * area_100_ha / area_total_ha, 2), \"percentage\"),\n        (\"very_large_fires_gte_500ha_count\", n_500, \"count\"),\n        (\"very_large_fires_gte_500ha_event_share\", round(100.0 * n_500 / n_total, 2), \"percentage\"),\n        (\"very_large_fires_gte_500ha_burned_area\", round(area_500_ha, 2), \"ha\"),\n        (\"very_large_fires_gte_500ha_burned_area_share\", round(100.0 * area_500_ha / area_total_ha, 2), \"percentage\"),\n        (\"extreme_fires_gte_1000ha_count\", n_1000, \"count\"),\n        (\"extreme_fires_gte_1000ha_event_share\", round(100.0 * n_1000 / n_total, 2), \"percentage\"),\n        (\"extreme_fires_gte_1000ha_burned_area\", round(area_1000_ha, 2), \"ha\"),\n        (\"extreme_fires_gte_1000ha_burned_area_share\", round(100.0 * area_1000_ha / area_total_ha, 2), \"percentage\"),\n        (\"large_fire_day_mean_temp_2m\", round(lf_temp, 2), \"degC\"),\n        (\"large_fire_day_max_temp_2m\", round(lf_tmax, 2), \"degC\"),\n        (\"large_fire_day_temp_anomaly_vs_jja\", round(lf_temp - float(jja[\"temp_c\"]), 2), \"degC\"),\n        (\"large_fire_day_relative_humidity\", round(lf_rh, 2), \"percentage\"),\n        (\"large_fire_day_rh_anomaly_vs_jja\", round(lf_rh - float(jja[\"rh_pct\"]), 2), \"percentage\"),\n        (\"large_fire_day_vpd\", round(lf_vpd, 3), \"kPa\"),\n        (\"large_fire_day_vpd_anomaly_vs_jja\", round(lf_vpd - float(jja[\"vpd_kpa\"]), 3), \"kPa\"),\n        (\"large_fire_day_wind_speed_mean_10m\", round(lf_ws_mean, 2), \"m/s\"),\n        (\"large_fire_day_wind_speed_peak_10m\", round(lf_ws_peak, 2), \"m/s\"),\n        (\"large_fire_day_precipitation\", round(lf_precip, 3), \"mm/day\"),\n        (\"large_fire_day_topsoil_moisture_0_7cm\", round(lf_sm, 4), \"m^3/m^3\"),\n        (\"large_fire_day_topsoil_moisture_anomaly_vs_jja\", round(lf_sm - float(jja[\"sm_0_7cm\"]), 4), \"m^3/m^3\"),\n    ]\n\n    result_xml = \"\\n\".join(\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    )\n\n    m = geemap.Map(center=[43.4, 5.8], zoom=7)\n    m.addLayer(fr_med_geom, {\"color\": \"2b8cbe\"}, \"French Mediterranean Regions\")\n    m.addLayer(fires_100, {\"color\": \"fd8d3c\"}, \"Large Wildfires >=100 ha (2001-2016)\")\n    m.addLayer(fires_500, {\"color\": \"bd0026\"}, \"Very Large Wildfires >=500 ha (2001-2016)\")\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2274/q2274.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load simplified first-level administrative boundaries for Provence-Alpes-Cote d'Azur, Languedoc-Roussillon, and Corse (FAO/GAUL_SIMPLIFIED_500m/2015/level1)\"]\n  A2[\"Load GlobFire discrete wildfire perimeters for 2001-2016 (JRC/GWIS/GlobFire/v2/FinalPerimeters)\"]\n  A3[\"Load ESA FireCCI51 monthly 250-m burned area composites for 2001-2016 (ESA/CCI/FireCCI/5_1)\"]\n  A4[\"Load ERA5-Land daily meteorological fields for 2001-2016 (ECMWF/ERA5_LAND/DAILY_AGGR)\"]\n  A5[\"Load ERA5-Land monthly summer (June-August) climatological fields for 2001-2016 (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n\n  B1[\"Filter French Mediterranean wildfire perimeters, exclude global artifacts, and compute individual fire event area in hectares\"]\n  B2[\"Classify large wildfires across areal thresholds (>=100 ha, >=500 ha, and >=1000 ha) and compute event shares and burned area contributions\"]\n  B3[\"Cross-check total regional burned area at 250-m spatial resolution across the French Mediterranean\"]\n  B4[\"Match large-wildfire (>=100 ha) ignition dates and locations with daily 2-m air temperature, relative humidity, vapor pressure deficit, 10-m wind speed, precipitation, and topsoil moisture\"]\n  B5[\"Compute regional summer (JJA) baseline temperature, relative humidity, vapor pressure deficit, wind speed, and topsoil moisture and quantify large-fire meteorological anomalies\"]\n\n  A1 --> B1\n  A2 --> B1\n  B1 --> B2\n  A1 --> B3\n  A3 --> B3\n  B2 --> B4\n  A4 --> B4\n  A1 --> B5\n  A5 --> B5\n  B4 --> B5\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "FAO/GAUL_SIMPLIFIED_500m/2015/level1",
+    "JRC/GWIS/GlobFire/v2/FinalPerimeters",
+    "ESA/CCI/FireCCI/5_1",
+    "ECMWF/ERA5_LAND/DAILY_AGGR",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>total_globfire_wildfire_events</VARIABLE_NAME>\n  <VALUE>397</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_globfire_burned_area</VARIABLE_NAME>\n  <VALUE>131113.5</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>total_firecci51_burned_area</VARIABLE_NAME>\n  <VALUE>130621.98</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>largest_wildfire_area</VARIABLE_NAME>\n  <VALUE>8350.23</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fires_gte_100ha_count</VARIABLE_NAME>\n  <VALUE>160</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fires_gte_100ha_event_share</VARIABLE_NAME>\n  <VALUE>40.3</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fires_gte_100ha_burned_area</VARIABLE_NAME>\n  <VALUE>122484.22</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fires_gte_100ha_burned_area_share</VARIABLE_NAME>\n  <VALUE>93.42</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_large_fires_gte_500ha_count</VARIABLE_NAME>\n  <VALUE>67</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_large_fires_gte_500ha_event_share</VARIABLE_NAME>\n  <VALUE>16.88</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_large_fires_gte_500ha_burned_area</VARIABLE_NAME>\n  <VALUE>101297.4</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>very_large_fires_gte_500ha_burned_area_share</VARIABLE_NAME>\n  <VALUE>77.26</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fires_gte_1000ha_count</VARIABLE_NAME>\n  <VALUE>32</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fires_gte_1000ha_event_share</VARIABLE_NAME>\n  <VALUE>8.06</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fires_gte_1000ha_burned_area</VARIABLE_NAME>\n  <VALUE>75645.63</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>extreme_fires_gte_1000ha_burned_area_share</VARIABLE_NAME>\n  <VALUE>57.69</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_mean_temp_2m</VARIABLE_NAME>\n  <VALUE>20.0</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_max_temp_2m</VARIABLE_NAME>\n  <VALUE>24.58</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_temp_anomaly_vs_jja</VARIABLE_NAME>\n  <VALUE>0.5</VALUE>\n  <UNITS>degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_relative_humidity</VARIABLE_NAME>\n  <VALUE>56.76</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_rh_anomaly_vs_jja</VARIABLE_NAME>\n  <VALUE>-4.05</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_vpd</VARIABLE_NAME>\n  <VALUE>1.135</VALUE>\n  <UNITS>kPa</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_vpd_anomaly_vs_jja</VARIABLE_NAME>\n  <VALUE>0.193</VALUE>\n  <UNITS>kPa</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_wind_speed_mean_10m</VARIABLE_NAME>\n  <VALUE>3.01</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_wind_speed_peak_10m</VARIABLE_NAME>\n  <VALUE>5.37</VALUE>\n  <UNITS>m/s</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_precipitation</VARIABLE_NAME>\n  <VALUE>0.523</VALUE>\n  <UNITS>mm/day</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_topsoil_moisture_0_7cm</VARIABLE_NAME>\n  <VALUE>0.2113</VALUE>\n  <UNITS>m^3/m^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>large_fire_day_topsoil_moisture_anomaly_vs_jja</VARIABLE_NAME>\n  <VALUE>-0.0281</VALUE>\n  <UNITS>m^3/m^3</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "total_globfire_wildfire_events",
+      "value": 397.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "total_globfire_burned_area",
+      "value": 131113.5,
+      "units": "ha"
+    },
+    {
+      "variable_name": "total_firecci51_burned_area",
+      "value": 130621.98,
+      "units": "ha"
+    },
+    {
+      "variable_name": "largest_wildfire_area",
+      "value": 8350.23,
+      "units": "ha"
+    },
+    {
+      "variable_name": "large_fires_gte_100ha_count",
+      "value": 160.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "large_fires_gte_100ha_event_share",
+      "value": 40.3,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_fires_gte_100ha_burned_area",
+      "value": 122484.22,
+      "units": "ha"
+    },
+    {
+      "variable_name": "large_fires_gte_100ha_burned_area_share",
+      "value": 93.42,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "very_large_fires_gte_500ha_count",
+      "value": 67.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "very_large_fires_gte_500ha_event_share",
+      "value": 16.88,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "very_large_fires_gte_500ha_burned_area",
+      "value": 101297.4,
+      "units": "ha"
+    },
+    {
+      "variable_name": "very_large_fires_gte_500ha_burned_area_share",
+      "value": 77.26,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "extreme_fires_gte_1000ha_count",
+      "value": 32.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "extreme_fires_gte_1000ha_event_share",
+      "value": 8.06,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "extreme_fires_gte_1000ha_burned_area",
+      "value": 75645.63,
+      "units": "ha"
+    },
+    {
+      "variable_name": "extreme_fires_gte_1000ha_burned_area_share",
+      "value": 57.69,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_fire_day_mean_temp_2m",
+      "value": 20.0,
+      "units": "degC"
+    },
+    {
+      "variable_name": "large_fire_day_max_temp_2m",
+      "value": 24.58,
+      "units": "degC"
+    },
+    {
+      "variable_name": "large_fire_day_temp_anomaly_vs_jja",
+      "value": 0.5,
+      "units": "degC"
+    },
+    {
+      "variable_name": "large_fire_day_relative_humidity",
+      "value": 56.76,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_fire_day_rh_anomaly_vs_jja",
+      "value": -4.05,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "large_fire_day_vpd",
+      "value": 1.135,
+      "units": "kPa"
+    },
+    {
+      "variable_name": "large_fire_day_vpd_anomaly_vs_jja",
+      "value": 0.193,
+      "units": "kPa"
+    },
+    {
+      "variable_name": "large_fire_day_wind_speed_mean_10m",
+      "value": 3.01,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "large_fire_day_wind_speed_peak_10m",
+      "value": 5.37,
+      "units": "m/s"
+    },
+    {
+      "variable_name": "large_fire_day_precipitation",
+      "value": 0.523,
+      "units": "mm/day"
+    },
+    {
+      "variable_name": "large_fire_day_topsoil_moisture_0_7cm",
+      "value": 0.2113,
+      "units": "m^3/m^3"
+    },
+    {
+      "variable_name": "large_fire_day_topsoil_moisture_anomaly_vs_jja",
+      "value": -0.0281,
+      "units": "m^3/m^3"
+    }
+  ],
+  "latency_s": 86.22,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 86.22,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Isolated the three French Mediterranean administrative regions (Provence-Alpes-Cote d'Azur, Languedoc-Roussillon, and Corse) from FAO/GAUL_SIMPLIFIED_500m/2015/level1 and evaluated 2001-2016 discrete wildfire perimeters from JRC/GWIS/GlobFire/v2/FinalPerimeters (excluding global artifacts >=1e11 m^2), cross-checked against 250-m ESA/CCI/FireCCI/5_1 burned area (131,113.5 ha vs 130,621.98 ha). Quantified burned-area shares across >=100 ha (93.42%), >=500 ha (77.26%), and >=1000 ha (57.69%) wildfire thresholds, and matched >=100 ha ignition dates against ECMWF/ERA5_LAND/DAILY_AGGR and summer (JJA) ECMWF/ERA5_LAND/MONTHLY_AGGR to extract temperature, relative humidity, VPD, wind speed, precipitation, and topsoil moisture anomalies.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "FAO_GAUL_SIMPLIFIED_500m_2015_level1, JRC_GWIS_GlobFire_v2_FinalPerimeters, ESA_CCI_FireCCI_5_1, ECMWF_ERA5_LAND_DAILY_AGGR"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2274.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2274.py"
+    }
+  ]
+}

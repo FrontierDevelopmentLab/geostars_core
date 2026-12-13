@@ -1,0 +1,139 @@
+{
+  "question_id": "q2172",
+  "question": "For the historical fire regime of the Greek island of Thasos, what was the impact of the mid-1980s fires on the island's overall forest cover, and what was the spatial extent of the subsequent 1989 fire?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    forest_ndvi_threshold: float = 0.38,\n    forest_nbr_threshold: float = 0.18,\n    dnbr_burn_threshold: float = 0.15,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify the impact of the mid-1980s wildfires on Thasos Island's overall\n    forest cover and the spatial extent of the subsequent August 1989 wildfire\n    using matched dry-summer Landsat 4/5 TM Collection 2 Surface Reflectance.\"\"\"\n\n    # Bounding box enclosing 100% of Thasos main island (~385 km^2) and 0% of mainland Greece\n    aoi = ee.Geometry.Rectangle([24.50, 40.55, 24.80, 40.805])\n\n    # Terrestrial coastline mask from 30m SRTM DEM\n    srtm = ee.Image(\"USGS/SRTMGL1_003\").select(\"elevation\")\n    land_mask = srtm.gt(0)\n\n    # Landsat 4 & 5 TM Collection 2 Level 2 preprocessing\n    def prep_tm(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        # Mask Fill(0), DilatedCloud(1), Cloud(3), CloudShadow(4), Snow(5), Water(7)\n        clear = (\n            qa.bitwiseAnd(1 << 0).eq(0)\n            .And(qa.bitwiseAnd(1 << 1).eq(0))\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n            .And(qa.bitwiseAnd(1 << 5).eq(0))\n            .And(qa.bitwiseAnd(1 << 7).eq(0))\n        )\n        radsat = img.select(\"QA_RADSAT\").eq(0)\n        sr = (\n            img.select([\"SR_B3\", \"SR_B4\", \"SR_B7\"])\n            .multiply(0.0000275)\n            .add(-0.2)\n            .clamp(0.0001, 1.0)\n        )\n        # Landsat TM: SR_B3 = Red, SR_B4 = NIR, SR_B7 = SWIR2\n        ndvi = sr.normalizedDifference([\"SR_B4\", \"SR_B3\"]).rename(\"NDVI\")\n        nbr = sr.normalizedDifference([\"SR_B4\", \"SR_B7\"]).rename(\"NBR\")\n        return (\n            ee.Image.cat([ndvi, nbr])\n            .updateMask(clear)\n            .updateMask(radsat)\n            .updateMask(land_mask)\n        )\n\n    tm = (\n        ee.ImageCollection(\"LANDSAT/LT04/C02/T1_L2\")\n        .merge(ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\"))\n        .filterBounds(aoi)\n        .filter(ee.Filter.lt(\"CLOUD_COVER\", 50))\n    )\n\n    # Matched dry-summer anniversary windows (June 15 - Sept 05) to eliminate\n    # spring grass flush, autumn deciduous leaf drop, and low-sun terrain shadows:\n    # 1. Pre-mid-1980s baseline (dry summers 1982-1984 prior to Aug 1984 & Aug 1985 fires,\n    #    gap-filled only where masked by pre-fire summer 1985 prior to 15 Aug 1985)\n    pre_82_84 = (\n        tm.filterDate(\"1982-06-15\", \"1982-09-05\")\n        .merge(tm.filterDate(\"1983-06-15\", \"1983-09-05\"))\n        .merge(tm.filterDate(\"1984-06-15\", \"1984-08-05\"))\n        .map(prep_tm)\n        .median()\n    )\n    pre_85_fill = tm.filterDate(\"1985-06-15\", \"1985-08-10\").map(prep_tm).median()\n    pre_mid80s = pre_82_84.unmask(pre_85_fill).updateMask(land_mask)\n\n    # 2. Post-mid-1980s fires dry-summer composite (1986 gap-filled with 1987)\n    comp_1986 = tm.filterDate(\"1986-06-15\", \"1986-09-05\").map(prep_tm).median()\n    comp_1987 = tm.filterDate(\"1987-06-15\", \"1987-09-05\").map(prep_tm).median()\n    post_mid80s = comp_1986.unmask(comp_1987).updateMask(land_mask)\n\n    # 3. Pre-1989 fire dry-summer composite (prior to 16 August 1989 wildfire, gap-filled with 1988)\n    comp_1989_pre = tm.filterDate(\"1989-06-15\", \"1989-08-13\").map(prep_tm).median()\n    comp_1988 = tm.filterDate(\"1988-06-15\", \"1988-09-05\").map(prep_tm).median()\n    pre_1989 = comp_1989_pre.unmask(comp_1988).updateMask(land_mask)\n\n    # 4. Post-1989 fire dry-summer anniversary composite (summer 1990 gap-filled with late-Aug/Sept 1989)\n    comp_1990 = tm.filterDate(\"1990-06-15\", \"1990-09-05\").map(prep_tm).median()\n    comp_1989_late_sum = tm.filterDate(\"1989-08-22\", \"1989-09-25\").map(prep_tm).median()\n    post_1989 = comp_1990.unmask(comp_1989_late_sum).updateMask(land_mask)\n\n    # Closed/semi-closed Mediterranean forest cover across epochs\n    forest_pre_mid80s = (\n        pre_mid80s.select(\"NDVI\")\n        .gte(forest_ndvi_threshold)\n        .And(pre_mid80s.select(\"NBR\").gte(forest_nbr_threshold))\n    )\n    forest_post_mid80s = (\n        post_mid80s.select(\"NDVI\")\n        .gte(forest_ndvi_threshold)\n        .And(post_mid80s.select(\"NBR\").gte(forest_nbr_threshold))\n    )\n    forest_post_1989 = (\n        post_1989.select(\"NDVI\")\n        .gte(forest_ndvi_threshold)\n        .And(post_1989.select(\"NBR\").gte(forest_nbr_threshold))\n    )\n\n    # Mid-1980s (1984-1985) burned scar via anniversary dNBR\n    dnbr_mid80s = pre_mid80s.select(\"NBR\").subtract(post_mid80s.select(\"NBR\")).rename(\"dNBR_mid80s\")\n    burned_mid80s = (\n        dnbr_mid80s.gte(dnbr_burn_threshold)\n        .And(pre_mid80s.select(\"NDVI\").gt(0.25))\n        .And(post_mid80s.select(\"NBR\").lt(0.16))\n    )\n\n    # Subsequent August 1989 wildfire burned scar via anniversary dNBR\n    dnbr_1989 = pre_1989.select(\"NBR\").subtract(post_1989.select(\"NBR\")).rename(\"dNBR_1989\")\n    burned_1989 = (\n        dnbr_1989.gte(dnbr_burn_threshold)\n        .And(pre_1989.select(\"NDVI\").gt(0.25))\n        .And(post_1989.select(\"NBR\").lt(0.16))\n    )\n\n    pixel_km2 = ee.Image.pixelArea().divide(1e6)\n    pixel_ha = ee.Image.pixelArea().divide(1e4)\n\n    area_stack = ee.Image.cat([\n        pixel_km2.updateMask(land_mask).rename(\"island_area_km2\"),\n        pixel_km2.updateMask(forest_pre_mid80s).rename(\"forest_pre_mid80s_km2\"),\n        pixel_km2.updateMask(forest_post_mid80s).rename(\"forest_post_mid80s_km2\"),\n        pixel_km2.updateMask(forest_post_1989).rename(\"forest_post_1989_km2\"),\n        pixel_km2.updateMask(burned_mid80s).rename(\"burned_mid80s_km2\"),\n        pixel_ha.updateMask(burned_mid80s).rename(\"burned_mid80s_ha\"),\n        pixel_km2.updateMask(burned_1989).rename(\"burned_1989_km2\"),\n        pixel_ha.updateMask(burned_1989).rename(\"burned_1989_ha\"),\n        pixel_km2.updateMask(forest_pre_mid80s.And(forest_post_mid80s.Not())).rename(\"direct_forest_lost_mid80s_km2\"),\n    ])\n\n    stats = area_stack.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi,\n        scale=30,\n        maxPixels=1e9,\n        bestEffort=True,\n    ).getInfo()\n\n    island_km2 = float(stats.get(\"island_area_km2\") or 0.0)\n    f_pre_km2 = float(stats.get(\"forest_pre_mid80s_km2\") or 0.0)\n    f_post80s_km2 = float(stats.get(\"forest_post_mid80s_km2\") or 0.0)\n    f_post89_km2 = float(stats.get(\"forest_post_1989_km2\") or 0.0)\n    direct_lost_mid80s_km2 = float(stats.get(\"direct_forest_lost_mid80s_km2\") or 0.0)\n    burn_mid80s_km2 = float(stats.get(\"burned_mid80s_km2\") or 0.0)\n    burn_mid80s_ha = float(stats.get(\"burned_mid80s_ha\") or 0.0)\n    burn_1989_km2 = float(stats.get(\"burned_1989_km2\") or 0.0)\n    burn_1989_ha = float(stats.get(\"burned_1989_ha\") or 0.0)\n\n    if island_km2 <= 0.0 or f_pre_km2 <= 0.0 or burn_1989_km2 <= 0.0:\n        raise ValueError(\"Invalid area metrics computed for Thasos Island.\")\n\n    net_forest_loss_mid80s_km2 = f_pre_km2 - f_post80s_km2\n    net_forest_loss_mid80s_ha = net_forest_loss_mid80s_km2 * 100.0\n    pre_forest_island_pct = (f_pre_km2 / island_km2) * 100.0\n    post_mid80s_forest_island_pct = (f_post80s_km2 / island_km2) * 100.0\n    post_1989_forest_island_pct = (f_post89_km2 / island_km2) * 100.0\n    island_forest_cover_drop_pct_pts = pre_forest_island_pct - post_mid80s_forest_island_pct\n    relative_forest_loss_mid80s_pct = (net_forest_loss_mid80s_km2 / f_pre_km2) * 100.0\n    burn_1989_island_share_pct = (burn_1989_km2 / island_km2) * 100.0\n\n    results = [\n        (\"thasos_island_land_area_km2\", round(island_km2, 2), \"km^2\"),\n        (\"pre_mid1980s_forest_cover_area_km2\", round(f_pre_km2, 2), \"km^2\"),\n        (\"pre_mid1980s_forest_cover_island_pct\", round(pre_forest_island_pct, 2), \"percentage\"),\n        (\"post_mid1980s_forest_cover_area_km2\", round(f_post80s_km2, 2), \"km^2\"),\n        (\"post_mid1980s_forest_cover_island_pct\", round(post_mid80s_forest_island_pct, 2), \"percentage\"),\n        (\"mid1980s_net_forest_cover_loss_km2\", round(net_forest_loss_mid80s_km2, 2), \"km^2\"),\n        (\"mid1980s_net_forest_cover_loss_ha\", round(net_forest_loss_mid80s_ha, 2), \"ha\"),\n        (\"mid1980s_direct_forest_stand_loss_km2\", round(direct_lost_mid80s_km2, 2), \"km^2\"),\n        (\"mid1980s_relative_forest_cover_reduction_pct\", round(relative_forest_loss_mid80s_pct, 2), \"percentage\"),\n        (\"mid1980s_island_forest_cover_drop_pct_points\", round(island_forest_cover_drop_pct_pts, 2), \"percentage\"),\n        (\"mid1980s_total_burned_area_km2\", round(burn_mid80s_km2, 2), \"km^2\"),\n        (\"mid1980s_total_burned_area_ha\", round(burn_mid80s_ha, 2), \"ha\"),\n        (\"subsequent_1989_fire_extent_km2\", round(burn_1989_km2, 2), \"km^2\"),\n        (\"subsequent_1989_fire_extent_ha\", round(burn_1989_ha, 2), \"ha\"),\n        (\"subsequent_1989_fire_island_percentage\", round(burn_1989_island_share_pct, 2), \"percentage\"),\n        (\"post_1989_remaining_forest_cover_area_km2\", round(f_post89_km2, 2), \"km^2\"),\n        (\"post_1989_remaining_forest_cover_island_pct\", round(post_1989_forest_island_pct, 2), \"percentage\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        for name, val, units in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map(center=[40.68, 24.65], zoom=11)\n    m.addLayer(aoi, {\"color\": \"blue\"}, \"Thasos Island AOI\")\n    m.addLayer(\n        burned_1989.selfMask(),\n        {\"palette\": [\"#ff3300\"]},\n        \"1989 Thasos Fire Burned Extent\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2172/q2172.py",
+  "dag_mermaid": "flowchart TD\n  A1[\"Load Landsat 4 and Landsat 5 TM Collection 2 Surface Reflectance archives from 1982 to 1990 over Thasos Island (LANDSAT/LT04/C02/T1_L2, LANDSAT/LT05/C02/T1_L2)\"]\n  A2[\"Load SRTM 30m Digital Elevation Model to delineate terrestrial Thasos Island coastline mask (USGS/SRTMGL1_003)\"]\n\n  B1[\"Apply QA pixel cloud, shadow, saturation, and sea-water screening and radiometric reflectance scaling to Landsat TM scenes\"]\n  B2[\"Construct matched dry-summer anniversary composites for pre-mid-1980s baseline, post-mid-1980s 1986-1987, pre-fire summer 1989, and post-fire late-summer 1989 to summer 1990\"]\n  B3[\"Calculate Normalized Difference Vegetation Index and Normalized Burn Ratio for each summer epoch at 30m resolution\"]\n\n  C1[\"Classify closed Mediterranean forest cover before and after the mid-1980s wildfires and quantify burned area and island-wide forest cover loss\"]\n  C2[\"Compute anniversary-summer differenced Normalized Burn Ratio to map and quantify the spatial extent of the August 1989 Thasos wildfire\"]\n\n  A1 --> B1\n  A2 --> B1\n  B1 --> B2\n  B2 --> B3\n  B3 --> C1\n  B3 --> C2\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "LANDSAT/LT04/C02/T1_L2",
+    "LANDSAT/LT05/C02/T1_L2",
+    "USGS/SRTMGL1_003"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>thasos_island_land_area_km2</VARIABLE_NAME>\n  <VALUE>385.18</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_mid1980s_forest_cover_area_km2</VARIABLE_NAME>\n  <VALUE>265.89</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>pre_mid1980s_forest_cover_island_pct</VARIABLE_NAME>\n  <VALUE>69.03</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_mid1980s_forest_cover_area_km2</VARIABLE_NAME>\n  <VALUE>185.76</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_mid1980s_forest_cover_island_pct</VARIABLE_NAME>\n  <VALUE>48.23</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_net_forest_cover_loss_km2</VARIABLE_NAME>\n  <VALUE>80.13</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_net_forest_cover_loss_ha</VARIABLE_NAME>\n  <VALUE>8012.72</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_direct_forest_stand_loss_km2</VARIABLE_NAME>\n  <VALUE>95.59</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_relative_forest_cover_reduction_pct</VARIABLE_NAME>\n  <VALUE>30.14</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_island_forest_cover_drop_pct_points</VARIABLE_NAME>\n  <VALUE>20.8</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_total_burned_area_km2</VARIABLE_NAME>\n  <VALUE>107.55</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mid1980s_total_burned_area_ha</VARIABLE_NAME>\n  <VALUE>10754.71</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subsequent_1989_fire_extent_km2</VARIABLE_NAME>\n  <VALUE>91.11</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subsequent_1989_fire_extent_ha</VARIABLE_NAME>\n  <VALUE>9111.31</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>subsequent_1989_fire_island_percentage</VARIABLE_NAME>\n  <VALUE>23.65</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_1989_remaining_forest_cover_area_km2</VARIABLE_NAME>\n  <VALUE>106.41</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>post_1989_remaining_forest_cover_island_pct</VARIABLE_NAME>\n  <VALUE>27.63</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "thasos_island_land_area_km2",
+      "value": 385.18,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "pre_mid1980s_forest_cover_area_km2",
+      "value": 265.89,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "pre_mid1980s_forest_cover_island_pct",
+      "value": 69.03,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "post_mid1980s_forest_cover_area_km2",
+      "value": 185.76,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "post_mid1980s_forest_cover_island_pct",
+      "value": 48.23,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "mid1980s_net_forest_cover_loss_km2",
+      "value": 80.13,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "mid1980s_net_forest_cover_loss_ha",
+      "value": 8012.72,
+      "units": "ha"
+    },
+    {
+      "variable_name": "mid1980s_direct_forest_stand_loss_km2",
+      "value": 95.59,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "mid1980s_relative_forest_cover_reduction_pct",
+      "value": 30.14,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "mid1980s_island_forest_cover_drop_pct_points",
+      "value": 20.8,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "mid1980s_total_burned_area_km2",
+      "value": 107.55,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "mid1980s_total_burned_area_ha",
+      "value": 10754.71,
+      "units": "ha"
+    },
+    {
+      "variable_name": "subsequent_1989_fire_extent_km2",
+      "value": 91.11,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "subsequent_1989_fire_extent_ha",
+      "value": 9111.31,
+      "units": "ha"
+    },
+    {
+      "variable_name": "subsequent_1989_fire_island_percentage",
+      "value": 23.65,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "post_1989_remaining_forest_cover_area_km2",
+      "value": 106.41,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "post_1989_remaining_forest_cover_island_pct",
+      "value": 27.63,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 521.64,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 45.37,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 62.04,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded LANDSAT/LT04/C02/T1_L2, LANDSAT/LT05/C02/T1_L2, and USGS/SRTMGL1_003 via GEE STAC metadata. Isolated terrestrial Thasos Island (385.18 km^2, excluding mainland Kavala/Keramoti) via SRTM elevation > 0m and applied Landsat Collection 2 QA_PIXEL/QA_RADSAT cloud/shadow/water masking and SR scale/offset (0.0000275, -0.2). Constructed matched dry-summer anniversary composites (June 15 - Sept 05) for pre-mid-1980s (1982-1984 LT04/LT05), post-mid-1980s (1986-1987), pre-1989 fire (summer 1989/1988), and post-1989 fire (summer 1990 / late-summer 1989) to eliminate phenological and solar-elevation bias. The mid-1980s wildfires burned 107.55 km^2 (10,754.71 ha), reducing Thasos Island's forest cover from 265.89 km^2 (69.03% of the island) to 185.76 km^2 (48.23% of the island, a net loss of 80.13 km^2 / 30.14% of forest area), and the subsequent August 1989 fire burned 91.11 km^2 (9,111.31 ha, 23.65% of the island), reducing remaining forest cover to 106.41 km^2 (27.63%).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_availability",
+      "dataset": "LANDSAT/LT05/C02/T1_L2"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2172.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2172.py"
+    }
+  ]
+}

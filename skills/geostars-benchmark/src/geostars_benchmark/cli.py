@@ -24,8 +24,8 @@ from geostars_benchmark.eve_runner import (
 )
 from geostars_benchmark.ingestors import (
     export_host_tasks,
-    ingest_gee_analysis_dir,
     ingest_generic_jsonl,
+    ingest_geostars_gee_analysis_dir,
     ingest_litwebreview_dir,
 )
 from geostars_benchmark.io_utils import (
@@ -650,7 +650,7 @@ def _cmd_ingest_arm(args: argparse.Namespace) -> int:
     out_dir = Path(args.output_dir)
     extra_trace_log = _resolve_trace_log_path(args.trace_log, default_dir=None)
     if args.from_gee_dir:
-        resps, snap = ingest_gee_analysis_dir(
+        resps, snap = ingest_geostars_gee_analysis_dir(
             args.from_gee_dir,
             arm_id=args.arm,
             modality=mod,
@@ -1448,7 +1448,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ingest-arm
     ia_p = sub.add_parser(
-        "ingest-arm", help="Ingest native gee-analysis, litwebreview, or JSONL outputs."
+        "ingest-arm",
+        help="Ingest native geostars-gee-analysis, litwebreview, or JSONL outputs.",
     )
     ia_p.add_argument("--arm", required=True)
     ia_p.add_argument("--modality", default=None, choices=[m.value for m in ArmModality])

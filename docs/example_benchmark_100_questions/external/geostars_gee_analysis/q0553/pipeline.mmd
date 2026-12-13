@@ -1,0 +1,26 @@
+flowchart TD
+    AOI["Define Southwestern France study region (-1.5 to 3.0 E, 43.0 to 45.0 N) for Jan 1 2016 to Jun 30 2017"]
+    S3["Load SMAP L3 Daily 9 km Radiometer Soil Moisture (NASA/SMAP/SPL3SMP_E/005)"]
+    S4["Load SMAP L4 9 km Surface Soil Moisture (NASA/SMAP/SPL4SMGP/008)"]
+    ERA["Load ERA5-Land Daily Volumetric Soil Water Layer 1 (ECMWF/ERA5_LAND/DAILY_AGGR)"]
+    GLD["Load GLDAS-2.1 Noah 0-10 cm Soil Moisture (NASA/GLDAS/V021/NOAH/G025/T3H)"]
+
+    AOI --> S3
+    AOI --> S4
+    AOI --> ERA
+    AOI --> GLD
+
+    QA["Apply SMAP L3 retrieval quality flags for AM and PM passes and convert all volumetric moisture bands to vol. %"]
+    S3 --> QA
+    S4 --> QA
+    ERA --> QA
+    GLD --> QA
+
+    COLOC["Temporally co-locate daily soil moisture estimates with quality-screened SMAP L3 AM reference retrievals"]
+    QA --> COLOC
+
+    STATS["Compute pixel-wise temporal Bias, RMSD, and unbiased RMSD across Southwestern France at 9 km scale"]
+    COLOC --> STATS
+
+    THRESH["Identify soil moisture products exceeding the 10 vol. % RMSD error threshold and summarize error metrics"]
+    STATS --> THRESH

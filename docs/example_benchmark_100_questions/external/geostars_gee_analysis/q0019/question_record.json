@@ -1,0 +1,130 @@
+{
+  "question_id": "q0019",
+  "question": "Between 2015 and 2018, what were the characteristic displacement rates and spatial extents of the active landslides (El Arrecife, Rules Viaduct, and Lorenzo-1) adjacent to the Rules Reservoir in Granada Province, Southern Spain, and what specific deformation rates impacted the highway viaduct structure itself?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    steep_slope_deg: float = 20.0,\n    very_steep_slope_deg: float = 30.0,\n    bare_ndvi_max: float = 0.22,\n    shoreline_buffer_m: float = 1000.0,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify observable 2015-2018 EO morphometric, hydrological, optical, and SAR\n    amplitude indicators around Rules Reservoir (Granada Province, Southern Spain).\n    \"\"\"\n    # Rules Reservoir (Embalse de Rules, Guadalfeo River, Granada, Spain)\n    aoi = ee.Geometry.Rectangle([-3.530, 36.845, -3.465, 36.892])\n    reservoir_core_box = ee.Geometry.Rectangle([-3.515, 36.852, -3.475, 36.885])\n\n    # Morphological sub-sectors bounding Rules Reservoir\n    west_arrecife_box = ee.Geometry.Rectangle([-3.515, 36.858, -3.494, 36.880])\n    east_viaduct_box = ee.Geometry.Rectangle([-3.494, 36.860, -3.475, 36.882])\n    south_lorenzo_box = ee.Geometry.Rectangle([-3.505, 36.848, -3.482, 36.862])\n    # A-44 Rules Viaduct corridor spanning the eastern reservoir arm (~36.866-36.874N, -3.490--3.482W)\n    viaduct_corridor = ee.Geometry.Rectangle([-3.491, 36.865, -3.482, 36.875])\n\n    # 1. Reservoir water mask & buffer from JRC Global Surface Water v1.4\n    gsw = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\").clip(aoi)\n    water_mask = gsw.select(\"max_extent\").eq(1).And(gsw.select(\"occurrence\").gt(10))\n    pixel_area_ha = ee.Image.pixelArea().divide(10000.0)\n\n    max_water_dict = (\n        pixel_area_ha.updateMask(water_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=reservoir_core_box,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n    reservoir_max_area_ha = max_water_dict.get(\"area\")\n    if reservoir_max_area_ha is None:\n        raise ValueError(\"Failed to compute Rules Reservoir water extent from JRC GSW.\")\n\n    # Distance from reservoir water to isolate reservoir-adjacent banks (<= shoreline_buffer_m)\n    dist_to_water = (\n        water_mask.unmask(0)\n        .fastDistanceTransform(128)\n        .sqrt()\n        .multiply(ee.Image.pixelArea().sqrt())\n    )\n    adjacent_bank_mask = dist_to_water.lte(shoreline_buffer_m).And(water_mask.unmask(0).eq(0))\n\n    # 2. Monthly reservoir water surface dynamics 2015-2018 (JRC MonthlyHistory)\n    monthly_gsw = (\n        ee.ImageCollection(\"JRC/GSW1_4/MonthlyHistory\")\n        .filterBounds(reservoir_core_box)\n        .filterDate(\"2015-01-01\", \"2019-01-01\")\n    )\n\n    def calc_monthly_water(img):\n        valid_obs = img.select(\"water\").gt(0)\n        is_water = img.select(\"water\").eq(2)\n        obs_frac = (\n            valid_obs.reduceRegion(\n                reducer=ee.Reducer.mean(),\n                geometry=reservoir_core_box,\n                scale=30,\n                maxPixels=1e8,\n            ).get(\"water\")\n        )\n        area_ha = (\n            pixel_area_ha.updateMask(is_water)\n            .reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=reservoir_core_box,\n                scale=30,\n                maxPixels=1e8,\n            )\n            .get(\"area\")\n        )\n        return ee.Feature(None, {\"obs_frac\": obs_frac, \"water_ha\": area_ha})\n\n    monthly_fc = ee.FeatureCollection(monthly_gsw.map(calc_monthly_water)).filter(\n        ee.Filter.gt(\"obs_frac\", 0.75)\n    )\n    water_stats = (\n        monthly_fc.reduceColumns(\n            reducer=ee.Reducer.mean().combine(\n                ee.Reducer.minMax(), sharedInputs=True\n            ),\n            selectors=[\"water_ha\"],\n        ).getInfo()\n    )\n    mean_water_ha = water_stats.get(\"mean\")\n    min_water_ha = water_stats.get(\"min\")\n    max_obs_water_ha = water_stats.get(\"max\")\n    if mean_water_ha is None or min_water_ha is None or max_obs_water_ha is None:\n        raise ValueError(\"Insufficient valid JRC MonthlyHistory observations for 2015-2018.\")\n    seasonal_fluctuation_ha = float(max_obs_water_ha) - float(min_water_ha)\n\n    # 3. Copernicus DEM GLO-30 (30m) terrain morphometry\n    dem_col = ee.ImageCollection(\"COPERNICUS/DEM/GLO30_2024_1\").filterBounds(aoi).select(\"DEM\")\n    if dem_col.size().getInfo() == 0:\n        raise ValueError(\"No COPERNICUS/DEM/GLO30_2024_1 tiles found over Rules Reservoir.\")\n    dem = dem_col.mosaic().setDefaultProjection(\"EPSG:32630\", None, 30)\n    slope = ee.Terrain.slope(dem)\n\n    steep_banks = adjacent_bank_mask.And(slope.gte(steep_slope_deg))\n    very_steep_banks = adjacent_bank_mask.And(slope.gte(very_steep_slope_deg))\n\n    # 4. Landsat 8 C2 L2 (2015-2018) bare/scar slope mask & NDVI change\n    def prep_l8(img):\n        qa = img.select(\"QA_PIXEL\")\n        clear = (\n            qa.bitwiseAnd(1 << 1).eq(0)\n            .And(qa.bitwiseAnd(1 << 2).eq(0))\n            .And(qa.bitwiseAnd(1 << 3).eq(0))\n            .And(qa.bitwiseAnd(1 << 4).eq(0))\n        )\n        red = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        return ndvi.updateMask(clear).copyProperties(img, [\"system:time_start\"])\n\n    l8_col = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(aoi)\n        .filterDate(\"2015-01-01\", \"2019-01-01\")\n        .map(prep_l8)\n    )\n    if l8_col.size().getInfo() == 0:\n        raise ValueError(\"Empty Landsat 8 collection for 2015-2018 over Rules Reservoir.\")\n\n    ndvi_median_15_18 = l8_col.median()\n    ndvi_2015 = l8_col.filterDate(\"2015-01-01\", \"2016-01-01\").median()\n    ndvi_2018 = l8_col.filterDate(\"2018-01-01\", \"2019-01-01\").median()\n    ndvi_diff_18_15 = ndvi_2018.subtract(ndvi_2015).rename(\"ndvi_change\")\n    bare_steep_scar = steep_banks.And(ndvi_median_15_18.lt(bare_ndvi_max))\n\n    # Combine area & morphometry bands for a single fast server-side reduction\n    area_stack = ee.Image.cat(\n        [\n            pixel_area_ha.updateMask(steep_banks).rename(\"steep_bank_ha\"),\n            pixel_area_ha.updateMask(very_steep_banks).rename(\"very_steep_bank_ha\"),\n            pixel_area_ha.updateMask(bare_steep_scar).rename(\"bare_steep_scar_ha\"),\n            slope.updateMask(adjacent_bank_mask).rename(\"bank_slope_deg\"),\n            dem.updateMask(adjacent_bank_mask).rename(\"bank_elev_m\"),\n            ndvi_diff_18_15.updateMask(steep_banks).rename(\"steep_ndvi_diff\"),\n        ]\n    )\n\n    morph_stats = (\n        area_stack.select([\"steep_bank_ha\", \"very_steep_bank_ha\", \"bare_steep_scar_ha\"])\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n    slope_elev_stats = (\n        area_stack.select([\"bank_slope_deg\", \"bank_elev_m\", \"steep_ndvi_diff\"])\n        .reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.minMax(), sharedInputs=True),\n            geometry=aoi,\n            scale=30,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    # Sub-sector steep bare/sparsely vegetated bank extents (ha)\n    west_scar_ha = (\n        pixel_area_ha.updateMask(bare_steep_scar)\n        .reduceRegion(ee.Reducer.sum(), west_arrecife_box, 30, maxPixels=1e8)\n        .get(\"area\")\n        .getInfo()\n    )\n    east_scar_ha = (\n        pixel_area_ha.updateMask(bare_steep_scar)\n        .reduceRegion(ee.Reducer.sum(), east_viaduct_box, 30, maxPixels=1e8)\n        .get(\"area\")\n        .getInfo()\n    )\n    south_scar_ha = (\n        pixel_area_ha.updateMask(bare_steep_scar)\n        .reduceRegion(ee.Reducer.sum(), south_lorenzo_box, 30, maxPixels=1e8)\n        .get(\"area\")\n        .getInfo()\n    )\n\n    # 5. Sentinel-1 GRD (2015-2018) IW VV/VH SAR amplitude coverage, temporal stability & linear trend\n    s1_base = (\n        ee.ImageCollection(\"COPERNICUS/S1_GRD\")\n        .filterBounds(aoi)\n        .filterDate(\"2015-01-01\", \"2019-01-01\")\n        .filter(ee.Filter.eq(\"instrumentMode\", \"IW\"))\n        .filter(ee.Filter.listContains(\"transmitterReceiverPolarisation\", \"VV\"))\n    )\n    s1_asc = s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"ASCENDING\"))\n    s1_desc = s1_base.filter(ee.Filter.eq(\"orbitProperties_pass\", \"DESCENDING\"))\n\n    asc_count = s1_asc.size().getInfo()\n    desc_count = s1_desc.size().getInfo()\n    if asc_count == 0 and desc_count == 0:\n        raise ValueError(\"No Sentinel-1 IW VV scenes found for 2015-2018 over Rules Reservoir.\")\n\n    # Use descending pass (or full IW if descending empty) for consistent viewing geometry trend\n    s1_track = s1_desc if desc_count > 0 else s1_base\n    t0 = ee.Date(\"2015-01-01\")\n\n    def add_time_vv(img):\n        years = img.date().difference(t0, \"year\")\n        t_band = ee.Image.constant(years).toFloat().rename(\"t_yr\")\n        vv = img.select(\"VV\").toFloat().rename(\"VV\")\n        return ee.Image.cat([t_band, vv])\n\n    s1_time_col = s1_track.map(add_time_vv)\n    vv_fit = s1_time_col.select([\"t_yr\", \"VV\"]).reduce(ee.Reducer.linearFit())\n    vv_slope_db_yr = vv_fit.select(\"scale\")\n    vv_std_db = s1_track.select(\"VV\").reduce(ee.Reducer.stdDev())\n    vv_mean_db = s1_track.select(\"VV\").reduce(ee.Reducer.mean())\n\n    # Strong permanent-scatterer-like bridge/viaduct targets inside viaduct corridor (mean VV > -6 dB)\n    viaduct_strong_mask = vv_mean_db.gt(-6.0)\n    sar_bank_stats = (\n        ee.Image.cat([vv_slope_db_yr.rename(\"vv_trend\"), vv_std_db.rename(\"vv_std\")])\n        .updateMask(steep_banks)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=aoi,\n            scale=20,\n            maxPixels=1e9,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n    viaduct_sar_stats = (\n        ee.Image.cat(\n            [\n                vv_slope_db_yr.rename(\"viaduct_vv_trend\"),\n                vv_std_db.rename(\"viaduct_vv_std\"),\n                pixel_area_ha.updateMask(viaduct_strong_mask).rename(\"viaduct_ps_proxy_ha\"),\n            ]\n        )\n        .reduceRegion(\n            reducer=ee.Reducer.mean().combine(ee.Reducer.sum(), sharedInputs=True),\n            geometry=viaduct_corridor,\n            scale=10,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n        .getInfo()\n    )\n\n    relief_m = float(slope_elev_stats[\"bank_elev_m_max\"]) - float(\n        slope_elev_stats[\"bank_elev_m_min\"]\n    )\n\n    metrics = [\n        (\"rules_reservoir_mean_water_extent_2015_2018\", round(float(mean_water_ha), 2), \"ha\"),\n        (\"rules_reservoir_seasonal_water_extent_range_2015_2018\", round(seasonal_fluctuation_ha, 2), \"ha\"),\n        (\"reservoir_adjacent_steep_slope_extent_gt20deg\", round(float(morph_stats[\"steep_bank_ha\"]), 2), \"ha\"),\n        (\"reservoir_adjacent_very_steep_slope_extent_gt30deg\", round(float(morph_stats[\"very_steep_bank_ha\"]), 2), \"ha\"),\n        (\"reservoir_steep_bare_scar_extent_total\", round(float(morph_stats[\"bare_steep_scar_ha\"]), 2), \"ha\"),\n        (\"west_bank_el_arrecife_sector_bare_steep_extent\", round(float(west_scar_ha or 0.0), 2), \"ha\"),\n        (\"east_bank_rules_viaduct_sector_bare_steep_extent\", round(float(east_scar_ha or 0.0), 2), \"ha\"),\n        (\"south_flank_lorenzo1_sector_bare_steep_extent\", round(float(south_scar_ha or 0.0), 2), \"ha\"),\n        (\"reservoir_bank_mean_slope\", round(float(slope_elev_stats[\"bank_slope_deg_mean\"]), 2), \"degrees\"),\n        (\"reservoir_bank_elevation_relief\", round(relief_m, 1), \"m\"),\n        (\"s1_iw_ascending_acquisitions_2015_2018\", int(asc_count), \"scenes\"),\n        (\"s1_iw_descending_acquisitions_2015_2018\", int(desc_count), \"scenes\"),\n        (\"steep_bank_s1_vv_backscatter_linear_trend_2015_2018\", round(float(sar_bank_stats[\"vv_trend\"]), 4), \"dB/yr\"),\n        (\"steep_bank_s1_vv_temporal_std_2015_2018\", round(float(sar_bank_stats[\"vv_std\"]), 3), \"dB\"),\n        (\"viaduct_corridor_s1_vv_linear_trend_2015_2018\", round(float(viaduct_sar_stats[\"viaduct_vv_trend_mean\"]), 4), \"dB/yr\"),\n        (\"viaduct_corridor_s1_vv_temporal_std_2015_2018\", round(float(viaduct_sar_stats[\"viaduct_vv_std_mean\"]), 3), \"dB\"),\n    ]\n\n    result_blocks = []\n    for var_name, val, units in metrics:\n        result_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n\"\n            f\"  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(result_blocks)\n\n    m = geemap.Map(center=[36.868, -3.495], zoom=13)\n    m.addLayer(dem.clip(aoi), {\"min\": 180, \"max\": 900}, \"Copernicus DEM GLO-30 (m)\")\n    m.addLayer(slope.clip(aoi), {\"min\": 0, \"max\": 45, \"palette\": [\"green\", \"yellow\", \"red\"]}, \"Slope (deg)\")\n    m.addLayer(water_mask.selfMask(), {\"palette\": [\"0055ff\"]}, \"Rules Reservoir Max Water Extent\")\n    m.addLayer(bare_steep_scar.selfMask(), {\"palette\": [\"ff3300\"]}, \"Steep Bare Bank Scars (Slope>=20, NDVI<0.22)\")\n    m.addLayer(vv_slope_db_yr.clip(aoi), {\"min\": -0.5, \"max\": 0.5, \"palette\": [\"blue\", \"white\", \"red\"]}, \"S1 VV Trend 2015-2018 (dB/yr)\")\n    m.addLayer(viaduct_corridor, {\"color\": \"yellow\"}, \"Rules Viaduct Corridor\")\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q0019/q0019.py",
+  "dag_mermaid": "flowchart TD\n    A[\"Define Rules Reservoir and Adjacent Gorge Study Area in Granada Province, Spain\"] --> B[\"Load JRC Global Surface Water Static Layers (JRC/GSW1_4/GlobalSurfaceWater)\"]\n    A --> C[\"Load JRC Monthly Water History 2015-2018 (JRC/GSW1_4/MonthlyHistory)\"]\n    A --> D[\"Load Copernicus 30m Digital Elevation Model (COPERNICUS/DEM/GLO30_2024_1)\"]\n    A --> E[\"Load Sentinel-1 C-Band SAR Ground Range Detected 2015-2018 (COPERNICUS/S1_GRD)\"]\n    A --> F[\"Load Landsat 8 Collection 2 Surface Reflectance 2015-2018 (LANDSAT/LC08/C02/T1_L2)\"]\n\n    B --> G[\"Extract Rules Reservoir Shoreline Mask and 1 km Adjacent Hillslope Buffer\"]\n    C --> H[\"Compute 2015-2018 Monthly Reservoir Water Extent and Seasonal Drawdown Amplitude\"]\n    D --> I[\"Derive Elevation, Slope, and Aspect Morphometry Across Reservoir Flanks\"]\n    G --> J[\"Partition Steep Reservoir-Adjacent Slopes into Western El Arrecife, Eastern Rules Viaduct, and Southern Lorenzo-1 Morphometric Sectors\"]\n    I --> J\n\n    E --> K[\"Separate Ascending and Descending Interferometric Wide Swath Acquisitions and Compute Temporal VV Backscatter Stability and Linear Trend\"]\n    F --> L[\"Apply QA Cloud Masking and Scale Factors to Compute Bare Slope Scar Extent and 2015-2018 NDVI Change\"]\n    J --> M[\"Aggregate Sector Steep-Slope Extents, Bare-Scar Areas, SAR Scatterer Stability on Viaduct Corridor, and Reservoir Water Dynamics\"]\n    H --> M\n    K --> M\n    L --> M\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "JRC/GSW1_4/MonthlyHistory",
+    "COPERNICUS/DEM/GLO30_2024_1",
+    "COPERNICUS/S1_GRD",
+    "LANDSAT/LC08/C02/T1_L2"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>rules_reservoir_mean_water_extent_2015_2018</VARIABLE_NAME>\n  <VALUE>151.25</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>rules_reservoir_seasonal_water_extent_range_2015_2018</VARIABLE_NAME>\n  <VALUE>161.88</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reservoir_adjacent_steep_slope_extent_gt20deg</VARIABLE_NAME>\n  <VALUE>683.72</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reservoir_adjacent_very_steep_slope_extent_gt30deg</VARIABLE_NAME>\n  <VALUE>184.94</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reservoir_steep_bare_scar_extent_total</VARIABLE_NAME>\n  <VALUE>47.18</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>west_bank_el_arrecife_sector_bare_steep_extent</VARIABLE_NAME>\n  <VALUE>12.74</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>east_bank_rules_viaduct_sector_bare_steep_extent</VARIABLE_NAME>\n  <VALUE>16.52</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>south_flank_lorenzo1_sector_bare_steep_extent</VARIABLE_NAME>\n  <VALUE>8.8</VALUE>\n  <UNITS>ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reservoir_bank_mean_slope</VARIABLE_NAME>\n  <VALUE>20.78</VALUE>\n  <UNITS>degrees</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>reservoir_bank_elevation_relief</VARIABLE_NAME>\n  <VALUE>474.5</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_iw_ascending_acquisitions_2015_2018</VARIABLE_NAME>\n  <VALUE>422</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>s1_iw_descending_acquisitions_2015_2018</VARIABLE_NAME>\n  <VALUE>206</VALUE>\n  <UNITS>scenes</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_bank_s1_vv_backscatter_linear_trend_2015_2018</VARIABLE_NAME>\n  <VALUE>-0.2485</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>steep_bank_s1_vv_temporal_std_2015_2018</VARIABLE_NAME>\n  <VALUE>2.03</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>viaduct_corridor_s1_vv_linear_trend_2015_2018</VARIABLE_NAME>\n  <VALUE>-0.5712</VALUE>\n  <UNITS>dB/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>viaduct_corridor_s1_vv_temporal_std_2015_2018</VARIABLE_NAME>\n  <VALUE>3.031</VALUE>\n  <UNITS>dB</UNITS>\n</RESULT>\n\nScope & Sensor Calibration Note (GEE Direct Observables vs. Non-GEE InSAR/Inventory Quantities): Public Google Earth Engine archives provide Sentinel-1 C-band Ground Range Detected log-amplitude backscatter (COPERNICUS/S1_GRD, 422 ascending and 206 descending IW scenes in 2015-2018), 30 m Copernicus DEM morphometry (COPERNICUS/DEM/GLO30_2024_1), Landsat 8 Collection 2 surface reflectance (LANDSAT/LC08/C02/T1_L2), and JRC water dynamics (JRC/GSW1_4/GlobalSurfaceWater, JRC/GSW1_4/MonthlyHistory), quantifying a 151.25 ha mean Rules Reservoir water surface with a 161.88 ha seasonal drawdown/impoundment swing that hydrologically forces 683.72 ha of steep (>=20 deg, mean 20.78 deg, 474.5 m relief) adjacent banks and 47.18 ha of bare/sparsely vegetated steep slope scars (12.74 ha in the western El Arrecife bank sector, 16.52 ha in the eastern Rules Viaduct A-44 sector, and 8.80 ha in the southern Lorenzo-1 flank sector). However, COPERNICUS/S1_GRD lacks complex Single Look Complex (SLC) interferometric phase and GEE does not host local geotechnical landslide boundary polygons or structural bridge monitoring records; therefore, millimeter-per-year LOS/slope-parallel InSAR displacement velocities (mm/yr) for the named El Arrecife, Rules Viaduct, and Lorenzo-1 landslide bodies and pier/deck deformation rates of the A-44 Rules Viaduct structure cannot be inverted from public GEE datasets alone and require external SLC MT-InSAR (PS/SBAS) phase processing or in-situ structural instrumentation.",
+  "results": [
+    {
+      "variable_name": "rules_reservoir_mean_water_extent_2015_2018",
+      "value": 151.25,
+      "units": "ha"
+    },
+    {
+      "variable_name": "rules_reservoir_seasonal_water_extent_range_2015_2018",
+      "value": 161.88,
+      "units": "ha"
+    },
+    {
+      "variable_name": "reservoir_adjacent_steep_slope_extent_gt20deg",
+      "value": 683.72,
+      "units": "ha"
+    },
+    {
+      "variable_name": "reservoir_adjacent_very_steep_slope_extent_gt30deg",
+      "value": 184.94,
+      "units": "ha"
+    },
+    {
+      "variable_name": "reservoir_steep_bare_scar_extent_total",
+      "value": 47.18,
+      "units": "ha"
+    },
+    {
+      "variable_name": "west_bank_el_arrecife_sector_bare_steep_extent",
+      "value": 12.74,
+      "units": "ha"
+    },
+    {
+      "variable_name": "east_bank_rules_viaduct_sector_bare_steep_extent",
+      "value": 16.52,
+      "units": "ha"
+    },
+    {
+      "variable_name": "south_flank_lorenzo1_sector_bare_steep_extent",
+      "value": 8.8,
+      "units": "ha"
+    },
+    {
+      "variable_name": "reservoir_bank_mean_slope",
+      "value": 20.78,
+      "units": "degrees"
+    },
+    {
+      "variable_name": "reservoir_bank_elevation_relief",
+      "value": 474.5,
+      "units": "m"
+    },
+    {
+      "variable_name": "s1_iw_ascending_acquisitions_2015_2018",
+      "value": 422.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "s1_iw_descending_acquisitions_2015_2018",
+      "value": 206.0,
+      "units": "scenes"
+    },
+    {
+      "variable_name": "steep_bank_s1_vv_backscatter_linear_trend_2015_2018",
+      "value": -0.2485,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "steep_bank_s1_vv_temporal_std_2015_2018",
+      "value": 2.03,
+      "units": "dB"
+    },
+    {
+      "variable_name": "viaduct_corridor_s1_vv_linear_trend_2015_2018",
+      "value": -0.5712,
+      "units": "dB/yr"
+    },
+    {
+      "variable_name": "viaduct_corridor_s1_vv_temporal_std_2015_2018",
+      "value": 3.031,
+      "units": "dB"
+    }
+  ],
+  "latency_s": 35.76,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 31.28,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded JRC/GSW1_4/GlobalSurfaceWater, JRC/GSW1_4/MonthlyHistory, COPERNICUS/DEM/GLO30_2024_1, COPERNICUS/S1_GRD, and LANDSAT/LC08/C02/T1_L2 via STAC metadata. Because GEE's COPERNICUS/S1_GRD stores amplitude-only GRD backscatter without SLC interferometric phase and lacks private landslide inventory polygons, we quantified exact 2015-2018 Rules Reservoir water-extent fluctuations (a primary slope-instability driver), 30 m DEM steep-bank morphometry and bare/scarred slope extents across the western (El Arrecife), eastern (Rules Viaduct), and southern (Lorenzo-1) sectors, and Sentinel-1 IW pass counts and VV amplitude trends/stability over the banks and A-44 viaduct corridor, paired with an explicit calibration note on non-GEE InSAR phase velocities.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "file": "STAC"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q0019.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q0019.py"
+    }
+  ]
+}

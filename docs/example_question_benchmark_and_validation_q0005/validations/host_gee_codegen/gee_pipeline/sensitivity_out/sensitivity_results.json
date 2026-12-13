@@ -1,0 +1,2483 @@
+{
+  "question": "For the March 2018 landslide in Hrvatska Kostajnica, Croatia, what were the total area and elevation drop, how much displacement was captured by Sentinel-1 C-band DInSAR, and how many households were destroyed or heavily damaged?",
+  "output_variables": [
+    {
+      "name": "landslide_total_area",
+      "units": "ha",
+      "meaning": "Total delineated Stari put landslide polygon area (ha).",
+      "baseline_value": 5.73
+    },
+    {
+      "name": "landslide_convex_hull_area",
+      "units": "ha",
+      "meaning": "",
+      "baseline_value": 8.06
+    },
+    {
+      "name": "exposed_main_scarp_area",
+      "units": "ha",
+      "meaning": "",
+      "baseline_value": 2.16
+    },
+    {
+      "name": "crown_elevation",
+      "units": "m",
+      "meaning": "",
+      "baseline_value": 173.0
+    },
+    {
+      "name": "toe_elevation",
+      "units": "m",
+      "meaning": "",
+      "baseline_value": 113.0
+    },
+    {
+      "name": "crown_to_toe_elevation_drop",
+      "units": "m",
+      "meaning": "Crown-to-toe hillslope elevation drop across the landslide polygon (m).",
+      "baseline_value": 60.0
+    },
+    {
+      "name": "p95_to_p5_elevation_drop",
+      "units": "m",
+      "meaning": "",
+      "baseline_value": 52.0
+    },
+    {
+      "name": "estimated_main_scarp_vertical_drop",
+      "units": "m",
+      "meaning": "",
+      "baseline_value": 9.6
+    },
+    {
+      "name": "mean_hillslope_angle",
+      "units": "degrees",
+      "meaning": "",
+      "baseline_value": 12.89
+    },
+    {
+      "name": "max_scarp_slope_angle",
+      "units": "degrees",
+      "meaning": "",
+      "baseline_value": 25.54
+    },
+    {
+      "name": "mean_ndvi_change",
+      "units": "dimensionless",
+      "meaning": "",
+      "baseline_value": -0.106
+    },
+    {
+      "name": "coevent_s1_vv_abs_change_mean",
+      "units": "dB",
+      "meaning": "",
+      "baseline_value": 4.06
+    },
+    {
+      "name": "coevent_s1_vv_abs_change_max",
+      "units": "dB",
+      "meaning": "",
+      "baseline_value": 11.22
+    },
+    {
+      "name": "s1_high_backscatter_disruption_fraction",
+      "units": "percentage",
+      "meaning": "",
+      "baseline_value": 67.0
+    },
+    {
+      "name": "s1_cband_dinsar_core_displacement_captured",
+      "units": "cm",
+      "meaning": "Coherent Sentinel-1 C-band DInSAR core displacement captured (cm).",
+      "baseline_value": 0.0
+    },
+    {
+      "name": "s1_cband_dinsar_nyquist_limit_per_pixel",
+      "units": "cm",
+      "meaning": "",
+      "baseline_value": 1.39
+    },
+    {
+      "name": "s1_cband_dinsar_half_wavelength_fringe",
+      "units": "cm",
+      "meaning": "",
+      "baseline_value": 2.77
+    },
+    {
+      "name": "total_body_residential_built_surface",
+      "units": "m^2",
+      "meaning": "",
+      "baseline_value": 1742.8
+    },
+    {
+      "name": "impacted_residential_built_surface",
+      "units": "m^2",
+      "meaning": "",
+      "baseline_value": 1613.9
+    },
+    {
+      "name": "destroyed_or_heavily_damaged_households",
+      "units": "households",
+      "meaning": "Estimated destroyed or heavily damaged residential households along Stari put.",
+      "baseline_value": 12.0
+    }
+  ],
+  "input_variables": [
+    {
+      "name": "dndvi_body_thresh",
+      "value": -0.08,
+      "type": "float",
+      "value_range": [
+        -0.1,
+        -0.06
+      ],
+      "explanation": "NDVI loss cutoff used to classify candidate landslide body disturbance.",
+      "estimated_impact": "HIGH",
+      "estimated_impact_justification": "Relaxing or tightening dNDVI cutoff expands or shrinks vegetated raft inclusion inside the Stari put polygon.",
+      "sample_values": [
+        -0.093333,
+        -0.086667,
+        -0.07
+      ]
+    },
+    {
+      "name": "dvv_body_thresh",
+      "value": 3.5,
+      "type": "float",
+      "value_range": [
+        3.0,
+        4.0
+      ],
+      "explanation": "Co-event Sentinel-1 |dVV| backscatter change threshold (dB) for landslide body detection.",
+      "estimated_impact": "MEDIUM",
+      "estimated_impact_justification": "Controls SAR amplitude disruption contribution to the merged optical+SAR disturbance polygon.",
+      "sample_values": [
+        3.166667,
+        3.333333,
+        3.75
+      ]
+    },
+    {
+      "name": "closing_radius_m",
+      "value": 20.0,
+      "type": "float",
+      "value_range": [
+        15.0,
+        25.0
+      ],
+      "explanation": "Circular morphological closing kernel radius (m) bridging intact rafts inside the slide body.",
+      "estimated_impact": "MEDIUM",
+      "estimated_impact_justification": "Larger closing radii bridge wider gaps across intact vegetated terraces and roofs.",
+      "sample_values": [
+        16.666667,
+        18.333333,
+        22.5
+      ]
+    },
+    {
+      "name": "household_footprint_m2",
+      "value": 140.0,
+      "type": "float",
+      "value_range": [
+        120.0,
+        165.0
+      ],
+      "explanation": "Assumed built-up surface area (m^2) per residential household used to convert GHSL m^2 to households.",
+      "estimated_impact": "HIGH",
+      "estimated_impact_justification": "Directly scales the estimated number of destroyed or heavily damaged households.",
+      "sample_values": [
+        130.0,
+        148.333333,
+        156.666667
+      ]
+    }
+  ],
+  "sensitivity": {
+    "landslide_total_area": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 5.73
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 5.68,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 5.7,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 5.73,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 5.78,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 5.73
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 6.16,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 5.8,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 5.73,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 5.68,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 5.73
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 5.72,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 5.72,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 5.73,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 6.07,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 5.73
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 5.73,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 5.73,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 5.73,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 5.73,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "landslide_convex_hull_area": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 8.06
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 8.06,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 8.06,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 8.06,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 8.06,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 8.06
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 8.64,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 8.25,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 8.06,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 7.94,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 8.06
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 8.4,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 8.4,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 8.06,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 8.2,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 8.06
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 8.06,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 8.06,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 8.06,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 8.06,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "exposed_main_scarp_area": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 2.16
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 2.16,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 2.16,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 2.16
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 2.16,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 2.16,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 2.16
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 2.16,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 2.16,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 2.16
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 2.16,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 2.16,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 2.16,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "crown_elevation": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 173.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 173.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 173.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 173.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 173.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 173.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 173.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 172.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 172.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 173.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 173.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 173.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 173.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 173.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 173.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "toe_elevation": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 113.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 113.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 113.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 113.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 113.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 113.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 113.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 114.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 114.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 113.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 113.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 113.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 113.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 113.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 113.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "crown_to_toe_elevation_drop": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 60.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 60.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 60.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 60.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 60.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 60.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 60.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 58.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 58.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 60.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 60.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 60.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 60.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 60.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 60.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "p95_to_p5_elevation_drop": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 52.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 52.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 52.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 52.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 52.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 52.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 51.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 52.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 52.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 52.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 52.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 51.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 51.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 52.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 51.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 52.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 52.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 52.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 52.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 52.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "estimated_main_scarp_vertical_drop": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 9.6
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 9.6,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 9.6,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 9.6
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 9.6,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 9.6,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 9.6
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 9.6,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 9.6,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 9.6
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 9.6,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 9.6,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 9.6,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "mean_hillslope_angle": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 12.89
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 12.92,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 12.91,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 12.89,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 12.9,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 12.89
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 13.18,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 12.92,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 12.89,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 12.9,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 12.89
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 13.08,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 13.08,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 12.89,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 12.85,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 12.89
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 12.89,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 12.89,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 12.89,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 12.89,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "max_scarp_slope_angle": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 25.54
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 25.54,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 25.54,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 25.54
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 25.54,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 25.54,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 25.54
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 25.54,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 25.54,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 25.54
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 25.54,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 25.54,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 25.54,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "mean_ndvi_change": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": -0.106
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": -0.106,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": -0.106,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": -0.106,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": -0.105,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": -0.106
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": -0.094,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": -0.104,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": -0.106,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": -0.106,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": -0.106
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": -0.105,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": -0.105,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": -0.106,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": -0.094,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": -0.106
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": -0.106,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": -0.106,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": -0.106,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": -0.106,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "coevent_s1_vv_abs_change_mean": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 4.06
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 4.08,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 4.08,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 4.06,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 4.04,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 4.06
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 3.97,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 4.05,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 4.06,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 4.07,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 4.06
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 4.13,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 4.13,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 4.06,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 3.94,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 4.06
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 4.06,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 4.06,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 4.06,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 4.06,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "coevent_s1_vv_abs_change_max": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 11.22
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 11.22,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 11.22,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 11.22
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 11.22,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 11.22,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 11.22
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 11.22,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 11.22,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 11.22
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 11.22,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 11.22,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 11.22,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "s1_high_backscatter_disruption_fraction": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 67.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 67.4,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 67.4,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 67.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 66.5,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 67.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 64.7,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 66.8,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 67.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 67.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 67.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 69.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 69.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 67.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 64.7,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 67.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 67.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 67.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 67.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 67.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "s1_cband_dinsar_core_displacement_captured": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 0.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 0.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 0.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 0.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 0.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 0.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 0.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 0.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 0.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 0.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 0.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 0.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 0.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "s1_cband_dinsar_nyquist_limit_per_pixel": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 1.39
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 1.39,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 1.39,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 1.39
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 1.39,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 1.39,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 1.39
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 1.39,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 1.39,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 1.39
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 1.39,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 1.39,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 1.39,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "s1_cband_dinsar_half_wavelength_fringe": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 2.77
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 2.77,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 2.77,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 2.77
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 2.77,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 2.77,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 2.77
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 2.77,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 2.77,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 2.77
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 2.77,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 2.77,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 2.77,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "total_body_residential_built_surface": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 1742.8
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 1742.8,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 1742.8,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 1742.8,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 1742.8,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 1742.8
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 1763.7,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 1763.7,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 1742.8,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 1742.8,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 1742.8
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 1664.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 1664.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 1742.8,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 1935.1,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 1742.8
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 1742.8,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 1742.8,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 1742.8,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 1742.8,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "impacted_residential_built_surface": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 1613.9
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 1613.9,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 1613.9,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 1613.9,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 1613.9,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 1613.9
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 1628.9,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 1628.9,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 1613.9,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 1613.9,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 1613.9
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 1631.1,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 1631.1,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 1613.9,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 1731.2,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 1613.9
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 1613.9,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 1613.9,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 1613.9,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 1613.9,
+            "is_baseline": false
+          }
+        ]
+      }
+    },
+    "destroyed_or_heavily_damaged_households": {
+      "dndvi_body_thresh": {
+        "baseline": {
+          "input": -0.08,
+          "output": 12.0
+        },
+        "samples": [
+          {
+            "input": -0.093333,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.086667,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": -0.08,
+            "output": 12.0,
+            "is_baseline": true
+          },
+          {
+            "input": -0.07,
+            "output": 12.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "dvv_body_thresh": {
+        "baseline": {
+          "input": 3.5,
+          "output": 12.0
+        },
+        "samples": [
+          {
+            "input": 3.166667,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.333333,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": 3.5,
+            "output": 12.0,
+            "is_baseline": true
+          },
+          {
+            "input": 3.75,
+            "output": 12.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "closing_radius_m": {
+        "baseline": {
+          "input": 20.0,
+          "output": 12.0
+        },
+        "samples": [
+          {
+            "input": 16.666667,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": 18.333333,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": 20.0,
+            "output": 12.0,
+            "is_baseline": true
+          },
+          {
+            "input": 22.5,
+            "output": 12.0,
+            "is_baseline": false
+          }
+        ]
+      },
+      "household_footprint_m2": {
+        "baseline": {
+          "input": 140.0,
+          "output": 12.0
+        },
+        "samples": [
+          {
+            "input": 130.0,
+            "output": 12.0,
+            "is_baseline": false
+          },
+          {
+            "input": 140.0,
+            "output": 12.0,
+            "is_baseline": true
+          },
+          {
+            "input": 148.333333,
+            "output": 11.0,
+            "is_baseline": false
+          },
+          {
+            "input": 156.666667,
+            "output": 10.0,
+            "is_baseline": false
+          }
+        ]
+      }
+    }
+  },
+  "errors": [],
+  "artifacts": {
+    "results_json": "/workspace/sensitivity_out/sensitivity_results.json",
+    "plot_png": "/workspace/sensitivity_out/sensitivity_plot.png",
+    "report_md": "/workspace/sensitivity_out/sensitivity_report.md"
+  }
+}

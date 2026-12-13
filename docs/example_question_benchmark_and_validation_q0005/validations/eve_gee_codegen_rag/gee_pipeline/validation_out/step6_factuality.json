@@ -1,0 +1,34 @@
+{
+  "component": "factuality",
+  "status": "fail",
+  "findings": [
+    {
+      "check_id": "FAC-01",
+      "check_name": "code_inspection",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Multiple fatal GEE API, band, and asset hallucinations prevent execution: (1) line 56 calls ee.Reducer.max().combine(ee.Reducer.min(), outputPrefix='', outputSuffix='_min'), raising TypeError on unexpected keyword 'outputSuffix' while omitting sharedInputs=True and querying non-existent key 'elevation' instead of 'elevation_max'; (2) line 79 invokes a hallucinated ImageCollection.coherence() method (leaving filtered variable s1 on line 73 unused dead code) and line 89 queries band 'HH', which does not exist in European IW scenes (VV/VH only); (3) lines 93-94 load non-existent asset 'WSF/WSF_2015/v1' and band 'built' (official is 'DLR/WSF/WSF2015/v1' band 'settlement').",
+      "details": null
+    },
+    {
+      "check_id": "FAC-01",
+      "check_name": "code_inspection",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Severe scientific logic errors in metric definitions: (1) COPERNICUS/S2_SR has 0 scenes with CLOUDY_PIXEL_PERCENTAGE < 20 in 2018-03-01..2018-03-31 over Hrvatska Kostajnica (causing empty median composite without B8/B4), omits per-pixel cloud/snow masking, and applies single-period NDVI < 0.3 over a 78.5 km2 circle instead of pre/post change detection; (2) SRTM elevation max-min is reduced over the entire unmasked 5 km ROI despite comments stating 'in the landslide area'; (3) affected_buildings sums 10 m binary settlement pixels as 'households' and displacement outputs area (ha) rather than DInSAR displacement.",
+      "details": null
+    },
+    {
+      "check_id": "FAC-02",
+      "check_name": "weak_points",
+      "status": "fail",
+      "severity": "critical",
+      "message": "Broad bare-exception handlers in _get_value() (lines 131-136) and gee_main() (lines 114-121) silently swallow GEE EEExceptions and return None, there are no ImageCollection.size() guards against empty March 2018 optical imagery, filterDate('2018-03-01', '2018-03-31') uses an exclusive end date omitting March 31, and deprecated COPERNICUS/S2_SR is hardcoded without scale-factor or harmonisation handling.",
+      "details": null
+    }
+  ],
+  "corrections": [],
+  "metadata": {
+    "summary": "Static and logical inspection identified fatal GEE API hallucinations (Reducer.combine outputSuffix TypeError, non-existent ImageCollection.coherence(), missing HH band, non-existent WSF/WSF_2015/v1 asset), empty March 2018 Sentinel-2 collection without size guards, unmasked 5 km regional elevation reduction, pixel-sum household conflation, and silent exception swallowing in _get_value()."
+  }
+}

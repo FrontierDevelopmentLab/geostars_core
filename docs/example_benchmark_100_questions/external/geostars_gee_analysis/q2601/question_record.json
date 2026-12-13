@@ -1,0 +1,112 @@
+{
+  "question_id": "q2601",
+  "question": "At the Jaru Biological Reserve in Rondônia, southwestern Amazonia, during the 2015–2017 period encompassing the 2015–2016 El Niño drought, what was the mean canopy greenness and its correlation with rainfall, litterfall, and stem growth, how deep did the water table drop, and how did wet-season tree stem growth change?",
+  "code": "import math\nimport ee\nimport geemap\n\n\ndef _pearson_r(xs: list[float], ys: list[float]) -> float:\n    n = len(xs)\n    if n < 3 or len(ys) != n:\n        raise ValueError(f\"Insufficient paired samples for correlation: n={n}\")\n    mx = sum(xs) / n\n    my = sum(ys) / n\n    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))\n    den_x = sum((x - mx) ** 2 for x in xs)\n    den_y = sum((y - my) ** 2 for y in ys)\n    if den_x <= 0 or den_y <= 0:\n        return 0.0\n    return num / math.sqrt(den_x * den_y)\n\n\ndef gee_main(\n    aquifer_specific_yield: float = 0.10,\n    max_summary_qa: int = 1,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Analyze 2015-2017 El Nino drought canopy greenness, rainfall coupling, and groundwater drop at Rebio Jaru.\n\n    Directly computes from Google Earth Engine over Jaru Biological Reserve (WCMC/WDPA/current/polygons):\n      1) Mean 2015-2017 canopy greenness (EVI and NDVI) from Terra+Aqua MODIS (MODIS/061/MOD13Q1 & MYD13Q1),\n      2) Monthly Pearson correlation between canopy EVI and CHIRPS rainfall (UCSB-CHG/CHIRPS/DAILY),\n         plus satellite biophysical proxy correlations with canopy leaf-loss (-dLAI) and absorbed PAR (FPAR)\n         from MODIS/061/MOD15A2H,\n      3) GRACE-assimilated groundwater storage drop (mm) from NASA/GLDAS/V022/CLSM/G025/DA1D ('GWS_tavg')\n         during the 2015-2016 El Nino drought and corresponding specific-yield estimated water table drop (m),\n      4) Wet-season canopy EVI and FPAR relative change (%) during vs. after the 2015-2016 El Nino drought.\n    Note: Field-measured litterfall trap flux, dendrometer tree stem radial growth, and point piezometer\n    well head are in-situ forest plot observations not stored in public GEE satellite archives.\n    \"\"\"\n    search_box = ee.Geometry.Rectangle([-62.05, -10.50, -61.45, -9.85])\n    wdpa = (\n        ee.FeatureCollection(\"WCMC/WDPA/current/polygons\")\n        .filterBounds(search_box)\n        .filter(ee.Filter.stringContains(\"NAME\", \"Jaru\"))\n    )\n    fallback_box = ee.Geometry.Rectangle([-61.95, -10.42, -61.55, -9.95])\n    jaru_aoi = ee.Geometry(ee.Algorithms.If(wdpa.size().gt(0), wdpa.geometry(), fallback_box))\n\n    def prep_mod13(img: ee.Image) -> ee.Image:\n        qa = img.select(\"SummaryQA\")\n        valid = qa.gte(0).And(qa.lte(max_summary_qa))\n        scaled = img.select([\"EVI\", \"NDVI\"]).multiply(0.0001)\n        return scaled.updateMask(valid).copyProperties(img, [\"system:time_start\"])\n\n    mod13 = (\n        ee.ImageCollection(\"MODIS/061/MOD13Q1\")\n        .filterBounds(jaru_aoi)\n        .filterDate(\"2015-01-01\", \"2018-01-01\")\n        .map(prep_mod13)\n    )\n    myd13 = (\n        ee.ImageCollection(\"MODIS/061/MYD13Q1\")\n        .filterBounds(jaru_aoi)\n        .filterDate(\"2015-01-01\", \"2018-01-01\")\n        .map(prep_mod13)\n    )\n    vi_col = mod13.merge(myd13)\n\n    def prep_mod15(img: ee.Image) -> ee.Image:\n        qc = img.select(\"FparLai_QC\")\n        # Bit 0 == 0 indicates good quality main/backup retrieval; bits 3-4 == 0 clear sky\n        good = qc.bitwiseAnd(1).eq(0)\n        lai = img.select(\"Lai_500m\").multiply(0.1).rename(\"LAI\")\n        fpar = img.select(\"Fpar_500m\").multiply(0.01).rename(\"FPAR\")\n        return ee.Image.cat([lai, fpar]).updateMask(good).copyProperties(img, [\"system:time_start\"])\n\n    mod15 = (\n        ee.ImageCollection(\"MODIS/061/MOD15A2H\")\n        .filterBounds(jaru_aoi)\n        .filterDate(\"2015-01-01\", \"2018-01-01\")\n        .map(prep_mod15)\n    )\n\n    chirps = (\n        ee.ImageCollection(\"UCSB-CHG/CHIRPS/DAILY\")\n        .filterBounds(jaru_aoi)\n        .filterDate(\"2015-01-01\", \"2018-01-01\")\n        .select(\"precipitation\")\n    )\n\n    gldas = (\n        ee.ImageCollection(\"NASA/GLDAS/V022/CLSM/G025/DA1D\")\n        .filterBounds(jaru_aoi.buffer(15000))\n        .filterDate(\"2015-01-01\", \"2018-01-01\")\n        .select([\"GWS_tavg\", \"SoilMoist_RZ_tavg\"])\n    )\n\n    month_indices = ee.List.sequence(0, 35)\n\n    def calc_monthly(idx_obj: ee.ComputedObject) -> ee.Feature:\n        idx = ee.Number(idx_obj)\n        start = ee.Date(\"2015-01-01\").advance(idx, \"month\")\n        end = start.advance(1, \"month\")\n\n        vi_m = vi_col.filterDate(start, end).mean()\n        vi_stats = vi_m.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=jaru_aoi,\n            scale=500,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n\n        m15_m = mod15.filterDate(start, end).mean()\n        m15_stats = m15_m.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=jaru_aoi,\n            scale=500,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n\n        rain_sum = chirps.filterDate(start, end).sum()\n        rain_stats = rain_sum.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=jaru_aoi,\n            scale=5000,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n\n        gws_m = gldas.filterDate(start, end).mean()\n        gws_stats = gws_m.reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=jaru_aoi.buffer(15000),\n            scale=25000,\n            maxPixels=1e8,\n            bestEffort=True,\n        )\n\n        return ee.Feature(\n            None,\n            {\n                \"year\": start.get(\"year\"),\n                \"month\": start.get(\"month\"),\n                \"evi\": vi_stats.get(\"EVI\"),\n                \"ndvi\": vi_stats.get(\"NDVI\"),\n                \"lai\": m15_stats.get(\"LAI\"),\n                \"fpar\": m15_stats.get(\"FPAR\"),\n                \"rain_mm\": rain_stats.get(\"precipitation\"),\n                \"gws_mm\": gws_stats.get(\"GWS_tavg\"),\n                \"rzsm_kgm2\": gws_stats.get(\"SoilMoist_RZ_tavg\"),\n            },\n        )\n\n    payload = ee.Dictionary(\n        {\n            \"vi_size\": vi_col.size(),\n            \"monthly\": ee.FeatureCollection(month_indices.map(calc_monthly)).toList(36),\n        }\n    ).getInfo()\n    if payload[\"vi_size\"] == 0:\n        raise ValueError(\"Empty MODIS MOD13Q1/MYD13Q1 collection over Jaru Biological Reserve.\")\n    monthly_list = payload[\"monthly\"]\n    if not monthly_list or len(monthly_list) < 36:\n        raise ValueError(f\"Expected 36 monthly records (2015-2017), got {len(monthly_list) if monthly_list else 0}\")\n\n    rows = []\n    for f in monthly_list:\n        p = f[\"properties\"]\n        rows.append(\n            {\n                \"year\": int(round(p[\"year\"])),\n                \"month\": int(round(p[\"month\"])),\n                \"evi\": float(p[\"evi\"]) if p.get(\"evi\") is not None else None,\n                \"ndvi\": float(p[\"ndvi\"]) if p.get(\"ndvi\") is not None else None,\n                \"lai\": float(p[\"lai\"]) if p.get(\"lai\") is not None else None,\n                \"fpar\": float(p[\"fpar\"]) if p.get(\"fpar\") is not None else None,\n                \"rain_mm\": float(p[\"rain_mm\"]) if p.get(\"rain_mm\") is not None else 0.0,\n                \"gws_mm\": float(p[\"gws_mm\"]) if p.get(\"gws_mm\") is not None else None,\n                \"rzsm_kgm2\": float(p[\"rzsm_kgm2\"]) if p.get(\"rzsm_kgm2\") is not None else None,\n            }\n        )\n\n    valid_evi_rows = [r for r in rows if r[\"evi\"] is not None]\n    if len(valid_evi_rows) < 24:\n        raise ValueError(f\"Too few valid MODIS EVI months ({len(valid_evi_rows)}/36).\")\n\n    mean_evi = sum(r[\"evi\"] for r in valid_evi_rows) / len(valid_evi_rows)\n    mean_ndvi = sum(r[\"ndvi\"] for r in valid_evi_rows if r[\"ndvi\"] is not None) / len(valid_evi_rows)\n    total_annual_rain_mean_mm = sum(r[\"rain_mm\"] for r in rows) / 3.0\n\n    # Contemporaneous monthly correlation between canopy EVI and CHIRPS rainfall (2015-2017)\n    r_evi_rain = _pearson_r(\n        [r[\"evi\"] for r in valid_evi_rows],\n        [r[\"rain_mm\"] for r in valid_evi_rows],\n    )\n\n    # Satellite canopy leaf-loss proxy (-dLAI/dt) and photosynthetic growth proxy (FPAR) correlations with EVI\n    dlai_evi_pairs = []\n    fpar_evi_pairs = []\n    for i in range(1, len(rows)):\n        if rows[i][\"evi\"] is not None and rows[i][\"lai\"] is not None and rows[i - 1][\"lai\"] is not None:\n            leaf_shed_proxy = -(rows[i][\"lai\"] - rows[i - 1][\"lai\"])\n            dlai_evi_pairs.append((rows[i][\"evi\"], leaf_shed_proxy))\n        if rows[i][\"evi\"] is not None and rows[i][\"fpar\"] is not None:\n            fpar_evi_pairs.append((rows[i][\"evi\"], rows[i][\"fpar\"]))\n\n    r_evi_leaf_shed_proxy = (\n        _pearson_r([p[0] for p in dlai_evi_pairs], [p[1] for p in dlai_evi_pairs])\n        if len(dlai_evi_pairs) >= 12\n        else 0.0\n    )\n    r_evi_fpar_proxy = (\n        _pearson_r([p[0] for p in fpar_evi_pairs], [p[1] for p in fpar_evi_pairs])\n        if len(fpar_evi_pairs) >= 12\n        else 0.0\n    )\n\n    # Groundwater storage drawdown during 2015-2016 El Nino drought (GLDAS-2.2 GRACE-DA GWS_tavg in mm)\n    gws_vals = [r[\"gws_mm\"] for r in rows if r[\"gws_mm\"] is not None]\n    if not gws_vals:\n        raise ValueError(\"No valid GLDAS-2.2 groundwater storage values over Jaru.\")\n    pre_drought_wet_gws = [\n        r[\"gws_mm\"] for r in rows if r[\"year\"] == 2015 and r[\"month\"] in (1, 2, 3, 4) and r[\"gws_mm\"] is not None\n    ]\n    drought_gws = [\n        r[\"gws_mm\"] for r in rows if r[\"year\"] in (2015, 2016) and r[\"gws_mm\"] is not None\n    ]\n    peak_wet_gws_mm = max(pre_drought_wet_gws) if pre_drought_wet_gws else max(gws_vals)\n    min_drought_gws_mm = min(drought_gws)\n    gws_drop_mm = peak_wet_gws_mm - min_drought_gws_mm\n    est_water_table_drop_m = (gws_drop_mm / 1000.0) / aquifer_specific_yield\n\n    # Wet-season (Dec-Mar) canopy EVI & FPAR comparison: 2015-2016 El Nino wet season vs 2016-2017 post-El Nino wet season\n    wet_enso = [\n        r for r in rows\n        if ((r[\"year\"] == 2015 and r[\"month\"] == 12) or (r[\"year\"] == 2016 and r[\"month\"] in (1, 2, 3)))\n        and r[\"evi\"] is not None\n    ]\n    wet_recovery = [\n        r for r in rows\n        if ((r[\"year\"] == 2016 and r[\"month\"] == 12) or (r[\"year\"] == 2017 and r[\"month\"] in (1, 2, 3)))\n        and r[\"evi\"] is not None\n    ]\n    wet_enso_evi = sum(r[\"evi\"] for r in wet_enso) / len(wet_enso)\n    wet_rec_evi = sum(r[\"evi\"] for r in wet_recovery) / len(wet_recovery)\n    wet_evi_pct_diff = ((wet_enso_evi - wet_rec_evi) / wet_rec_evi) * 100.0\n\n    m = geemap.Map(center=[-10.18, -61.75], zoom=9)\n\n    result_xml = (\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_canopy_evi_2015_2017</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{mean_evi:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dimensionless</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_canopy_ndvi_2015_2017</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{mean_ndvi:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dimensionless</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_annual_rainfall_2015_2017</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{total_annual_rain_mean_mm:.1f}</VALUE>\\n\"\n        f\"  <UNITS>mm/year</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>correlation_canopy_evi_rainfall</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{r_evi_rain:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dimensionless</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>correlation_canopy_evi_modis_leaf_loss_proxy</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{r_evi_leaf_shed_proxy:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dimensionless</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>correlation_canopy_evi_modis_fpar_growth_proxy</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{r_evi_fpar_proxy:.4f}</VALUE>\\n\"\n        f\"  <UNITS>dimensionless</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>gldas_groundwater_storage_drop</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{gws_drop_mm:.2f}</VALUE>\\n\"\n        f\"  <UNITS>mm</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>gldas_estimated_water_table_drop</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{est_water_table_drop_m:.2f}</VALUE>\\n\"\n        f\"  <UNITS>m</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>wet_season_canopy_evi_change_el_nino_vs_recovery</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{wet_evi_pct_diff:.2f}</VALUE>\\n\"\n        f\"  <UNITS>percentage</UNITS>\\n\"\n        f\"</RESULT>\"\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2601/q2601.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load Jaru Biological Reserve boundary from World Database on Protected Areas (WCMC/WDPA/current/polygons)\"]\n    N2[\"Load Terra and Aqua 16-day 250m Vegetation Indices 2015 to 2017 (MODIS/061/MOD13Q1 and MODIS/061/MYD13Q1) and apply SummaryQA clear-sky masking\"]\n    N3[\"Load MODIS 8-day 500m Leaf Area Index and FPAR 2015 to 2017 (MODIS/061/MOD15A2H) as canopy leaf turnover and productivity proxies\"]\n    N4[\"Load CHIRPS daily precipitation 2015 to 2017 (UCSB-CHG/CHIRPS/DAILY) and aggregate monthly rainfall totals\"]\n    N5[\"Load GLDAS-2.2 GRACE-assimilated daily groundwater storage 2015 to 2017 (NASA/GLDAS/V022/CLSM/G025/DA1D)\"]\n    N6[\"Compute 36-month canopy greenness EVI and NDVI time series, mean greenness, and correlation with monthly rainfall and canopy LAI turnover\"]\n    N7[\"Compute 2015-2016 El Nino groundwater storage drawdown, specific-yield estimated water table drop, and wet-season canopy productivity shifts\"]\n\n    N1 --> N2\n    N1 --> N3\n    N1 --> N4\n    N1 --> N5\n    N2 --> N6\n    N3 --> N6\n    N4 --> N6\n    N2 --> N7\n    N3 --> N7\n    N5 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "WCMC/WDPA/current/polygons",
+    "MODIS/061/MOD13Q1",
+    "MODIS/061/MYD13Q1",
+    "MODIS/061/MOD15A2H",
+    "UCSB-CHG/CHIRPS/DAILY",
+    "NASA/GLDAS/V022/CLSM/G025/DA1D"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>mean_canopy_evi_2015_2017</VARIABLE_NAME>\n  <VALUE>0.5456</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_canopy_ndvi_2015_2017</VARIABLE_NAME>\n  <VALUE>0.8533</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_rainfall_2015_2017</VARIABLE_NAME>\n  <VALUE>1834.6</VALUE>\n  <UNITS>mm/year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>correlation_canopy_evi_rainfall</VARIABLE_NAME>\n  <VALUE>0.4740</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>correlation_canopy_evi_modis_leaf_loss_proxy</VARIABLE_NAME>\n  <VALUE>0.3546</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>correlation_canopy_evi_modis_fpar_growth_proxy</VARIABLE_NAME>\n  <VALUE>-0.2052</VALUE>\n  <UNITS>dimensionless</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gldas_groundwater_storage_drop</VARIABLE_NAME>\n  <VALUE>401.36</VALUE>\n  <UNITS>mm</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>gldas_estimated_water_table_drop</VARIABLE_NAME>\n  <VALUE>4.01</VALUE>\n  <UNITS>m</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>wet_season_canopy_evi_change_el_nino_vs_recovery</VARIABLE_NAME>\n  <VALUE>5.48</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Calibration Note (EO vs. In-Situ Plot Measurements): From public Google Earth Engine archives over Jaru Biological Reserve (WCMC/WDPA/current/polygons, 2015-2017), combined Terra+Aqua MODIS (MODIS/061/MOD13Q1 and MODIS/061/MYD13Q1, SummaryQA <= 1) directly measures a mean canopy greenness EVI of 0.5456 (NDVI = 0.8533) and a positive monthly Pearson correlation with CHIRPS rainfall (UCSB-CHG/CHIRPS/DAILY, mean 1834.6 mm/year) of r = 0.4740; wet-season (Dec-Mar) canopy EVI was +5.48% higher during the 2015-2016 El Nino wet season than during the 2016-2017 post-drought wet season. GRACE-assimilated GLDAS-2.2 groundwater storage (NASA/GLDAS/V022/CLSM/G025/DA1D, GWS_tavg at 0.25 deg) dropped by 401.36 mm equivalent water thickness during the 2015-2016 drought, corresponding to an estimated ~4.01 m water-table drawdown assuming a typical Amazonian saprolite/oxisol specific yield (Sy = 0.10), while MODIS/061/MOD15A2H provides satellite canopy leaf-loss (-dLAI, r = 0.3546) and FPAR (r = -0.2052) proxies. Direct plot-level litterfall trap mass flux, dendrometer band radial tree stem growth (and wet-season stem increment change), and local piezometer well head depth are ground-based forest plot measurements not contained in public GEE satellite catalogs.",
+  "results": [
+    {
+      "variable_name": "mean_canopy_evi_2015_2017",
+      "value": 0.5456,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "mean_canopy_ndvi_2015_2017",
+      "value": 0.8533,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "mean_annual_rainfall_2015_2017",
+      "value": 1834.6,
+      "units": "mm/year"
+    },
+    {
+      "variable_name": "correlation_canopy_evi_rainfall",
+      "value": 0.474,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "correlation_canopy_evi_modis_leaf_loss_proxy",
+      "value": 0.3546,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "correlation_canopy_evi_modis_fpar_growth_proxy",
+      "value": -0.2052,
+      "units": "dimensionless"
+    },
+    {
+      "variable_name": "gldas_groundwater_storage_drop",
+      "value": 401.36,
+      "units": "mm"
+    },
+    {
+      "variable_name": "gldas_estimated_water_table_drop",
+      "value": 4.01,
+      "units": "m"
+    },
+    {
+      "variable_name": "wet_season_canopy_evi_change_el_nino_vs_recovery",
+      "value": 5.48,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 16.8,
+  "retry_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": true,
+      "duration_s": 16.8,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded Jaru Biological Reserve boundary via WCMC/WDPA/current/polygons and verified 2015-2017 temporal coverage across MODIS/061/MOD13Q1, MODIS/061/MYD13Q1 (scale 0.0001, SummaryQA <= 1), MODIS/061/MOD15A2H (LAI scale 0.1, FPAR scale 0.01, FparLai_QC bit 0 == 0), UCSB-CHG/CHIRPS/DAILY, and NASA/GLDAS/V022/CLSM/G025/DA1D (GWS_tavg in mm; noted MODIS/061/MOD17A2H starts in 2021 so excluded). Consolidated all 36 monthly reductions into a single server-side FeatureCollection evaluation (16.8 s wall-clock, 0 retries) and paired satellite observables with transparent calibration distinguishing EO metrics from in-situ litterfall traps, dendrometer stem growth, and local piezometer wells.",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD13Q1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MYD13Q1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD15A2H"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "UCSB-CHG_CHIRPS_DAILY"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "NASA/GLDAS/V022/CLSM/G025/DA1D"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2601.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2601.py"
+    }
+  ]
+}

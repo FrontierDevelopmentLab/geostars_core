@@ -1,0 +1,118 @@
+{
+  "question_id": "q3735",
+  "question": "Within the 179 km\u00b2 Wenchuan earthquake epicentral sector around Yingxiu and Longchi in Sichuan Province, China, from May 2008 to April 2015, how many coseismic landslides reactivated, how many new failures formed outside coseismic scars, what fraction of active post-seismic failures were debris flows, and how many remained active by April 2015?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    min_slope_deg: float = 15.0,\n    coseismic_ndvi_drop: float = 0.20,\n    active_bare_ndvi: float = 0.32,\n    min_patch_pixels: int = 3,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify 30 m satellite-observable coseismic scar patches, post-seismic\n    reactivation, new post-seismic failures outside coseismic scars, convergent\n    debris-flow gully fraction, and scars remaining bare/active by April 2015\n    within the ~179 km2 Wenchuan epicentral sector around Yingxiu and Longchi.\n    \"\"\"\n    # ~179 km2 epicentral sector spanning Yingxiu (103.486E, 31.062N) and\n    # Longchi valley (103.565E, 31.110N) in Sichuan Province, China\n    sector_aoi = ee.Geometry.Rectangle([103.455, 31.035, 103.614, 31.142])\n\n    # 1. NASADEM 30 m terrain slope and lightweight 5-pixel Topographic Position Index\n    dem = ee.Image(\"NASA/NASADEM_HGT/001\").select(\"elevation\")\n    slope = ee.Terrain.slope(dem)\n    local_mean_elev = dem.focal_mean(radius=4, units=\"pixels\")\n    tpi = dem.subtract(local_mean_elev)  # Negative in convergent valleys/gullies\n\n    # 2. Hansen Global Forest Change v1.13 (lossyear: 8 = 2008, 9..14 = 2009-2014)\n    lossyear = ee.Image(\"UMD/hansen/global_forest_change_2025_v1_13\").select(\"lossyear\")\n\n    # 3. Landsat Collection 2 Level-2 cloud-masked NDVI helpers\n    # Scale factor: 0.0000275, offset: -0.2; QA_PIXEL bits 1..5 clear\n    def mask_scale_lt05(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd(0b111110).eq(0)\n        red = img.select(\"SR_B3\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        valid_sr = red.gt(0.0).And(red.lt(1.0)).And(nir.gt(0.0)).And(nir.lt(1.0))\n        return nir.subtract(red).divide(nir.add(red)).rename(\"ndvi\").updateMask(clear.And(valid_sr))\n\n    def mask_scale_lc08(img: ee.Image) -> ee.Image:\n        qa = img.select(\"QA_PIXEL\")\n        clear = qa.bitwiseAnd(0b111110).eq(0)\n        red = img.select(\"SR_B4\").multiply(0.0000275).add(-0.2)\n        nir = img.select(\"SR_B5\").multiply(0.0000275).add(-0.2)\n        valid_sr = red.gt(0.0).And(red.lt(1.0)).And(nir.gt(0.0)).And(nir.lt(1.0))\n        return nir.subtract(red).divide(nir.add(red)).rename(\"ndvi\").updateMask(clear.And(valid_sr))\n\n    lt05 = (\n        ee.ImageCollection(\"LANDSAT/LT05/C02/T1_L2\")\n        .filterBounds(sector_aoi)\n        .filter(ee.Filter.lte(\"CLOUD_COVER\", 55))\n        .select([\"SR_B3\", \"SR_B4\", \"QA_PIXEL\"])\n    )\n    lc08 = (\n        ee.ImageCollection(\"LANDSAT/LC08/C02/T1_L2\")\n        .filterBounds(sector_aoi)\n        .filter(ee.Filter.lte(\"CLOUD_COVER\", 55))\n        .select([\"SR_B4\", \"SR_B5\", \"QA_PIXEL\"])\n    )\n\n    ndvi_pre = (\n        lt05.filterDate(\"2005-05-01\", \"2008-05-11\")\n        .filter(ee.Filter.calendarRange(5, 10, \"month\"))\n        .map(mask_scale_lt05)\n        .median()\n    )\n    ndvi_coseis = (\n        lt05.filterDate(\"2008-05-13\", \"2009-10-31\")\n        .filter(ee.Filter.calendarRange(5, 10, \"month\"))\n        .map(mask_scale_lt05)\n        .median()\n    )\n    ndvi_post_a = (\n        lt05.filterDate(\"2010-05-01\", \"2011-10-31\")\n        .filter(ee.Filter.calendarRange(5, 10, \"month\"))\n        .map(mask_scale_lt05)\n        .median()\n    )\n    ndvi_post_b = lc08.filterDate(\"2013-04-01\", \"2014-04-30\").map(mask_scale_lc08).median()\n    ndvi_post_min = ee.ImageCollection([ndvi_post_a, ndvi_post_b]).min()\n    ndvi_apr2015 = lc08.filterDate(\"2014-05-01\", \"2015-04-30\").map(mask_scale_lc08).median()\n\n    steep_hillslope = slope.gte(min_slope_deg)\n    debris_channel_zone = slope.gte(8.0).And(slope.lte(38.0)).And(tpi.lt(-5.0))\n    valid_landslide_terrain = steep_hillslope.Or(debris_channel_zone)\n\n    # Pixel-level masks first (apply small-window speckle removal once per final class)\n    coseis_raw = (\n        valid_landslide_terrain.And(\n            ndvi_pre.gt(0.45)\n            .And(ndvi_pre.subtract(ndvi_coseis).gt(coseismic_ndvi_drop))\n            .And(ndvi_coseis.lt(0.40))\n            .Or(lossyear.eq(8).And(steep_hillslope))\n        )\n        .unmask(0)\n    )\n\n    reactivated_raw = (\n        coseis_raw.eq(1)\n        .And(ndvi_coseis.subtract(ndvi_post_min).gt(0.05))\n        .And(ndvi_post_min.lt(active_bare_ndvi))\n        .unmask(0)\n    )\n\n    new_post_raw = (\n        coseis_raw.eq(0)\n        .And(valid_landslide_terrain)\n        .And(ndvi_coseis.gte(0.42))\n        .And(\n            ndvi_coseis.subtract(ndvi_post_min)\n            .gt(coseismic_ndvi_drop)\n            .And(ndvi_post_min.lt(0.36))\n            .Or(lossyear.gte(9).And(lossyear.lte(14)))\n        )\n        .unmask(0)\n    )\n\n    all_active_post_raw = reactivated_raw.eq(1).Or(new_post_raw.eq(1))\n    debris_flow_post_raw = all_active_post_raw.And(debris_channel_zone)\n    active_apr2015_raw = (\n        coseis_raw.eq(1).Or(all_active_post_raw).And(ndvi_apr2015.lt(active_bare_ndvi)).unmask(0)\n    )\n\n    def filter_and_label(raw_mask: ee.Image, prefix: str) -> tuple[ee.Image, ee.Image]:\n        m = raw_mask.selfMask()\n        # Small maxSize=12 avoids large flood-fill buffers in GEE memory\n        cpc = m.connectedPixelCount(maxSize=12, eightConnected=True)\n        clean = m.updateMask(cpc.gte(min_patch_pixels))\n        area_b = clean.unmask(0).multiply(ee.Image.pixelArea().divide(1e6)).rename(f\"{prefix}_km2\")\n        lbl_b = (\n            clean.connectedComponents(ee.Kernel.plus(1), maxSize=128)\n            .select(\"labels\")\n            .rename(f\"{prefix}_n\")\n        )\n        return area_b, lbl_b\n\n    a_cos, l_cos = filter_and_label(coseis_raw, \"coseis\")\n    a_rea, l_rea = filter_and_label(reactivated_raw, \"reactivated\")\n    a_new, l_new = filter_and_label(new_post_raw, \"new_post\")\n    a_all, l_all = filter_and_label(all_active_post_raw, \"all_post\")\n    a_df, l_df = filter_and_label(debris_flow_post_raw, \"df_post\")\n    a_15, l_15 = filter_and_label(active_apr2015_raw, \"apr2015\")\n\n    areas_dict = ee.Image.cat([a_cos, a_rea, a_new, a_all, a_df, a_15]).reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=sector_aoi,\n        crs=\"EPSG:4326\",\n        scale=30,\n        maxPixels=1e8,\n        bestEffort=True,\n        tileScale=4,\n    )\n    counts_dict = ee.Image.cat([l_cos, l_rea, l_new, l_all, l_df, l_15]).reduceRegion(\n        reducer=ee.Reducer.countDistinctNonNull(),\n        geometry=sector_aoi,\n        crs=\"EPSG:4326\",\n        scale=30,\n        maxPixels=1e8,\n        bestEffort=True,\n        tileScale=4,\n    )\n\n    summary = ee.Dictionary(\n        {\n            \"sector_area_km2\": sector_aoi.area(1).divide(1e6),\n            \"areas\": areas_dict,\n            \"counts\": counts_dict,\n        }\n    ).getInfo()\n\n    if not summary or not summary.get(\"counts\"):\n        raise ValueError(\"Failed to compute Wenchuan epicentral landslide metrics.\")\n\n    areas = summary[\"areas\"]\n    counts = summary[\"counts\"]\n\n    all_post_n = int(counts.get(\"all_post_n\") or 0)\n    df_post_n = int(counts.get(\"df_post_n\") or 0)\n    df_patch_fraction = (df_post_n / all_post_n) if all_post_n > 0 else 0.0\n\n    all_post_km2 = float(areas.get(\"all_post_km2\") or 0.0)\n    df_post_km2 = float(areas.get(\"df_post_km2\") or 0.0)\n    df_area_fraction = (df_post_km2 / all_post_km2) if all_post_km2 > 0 else 0.0\n\n    results = [\n        (\"yingxiu_longchi_sector_area\", round(float(summary[\"sector_area_km2\"]), 2), \"km^2\"),\n        (\"landsat_30m_coseismic_scar_patches_2008\", int(counts.get(\"coseis_n\") or 0), \"count\"),\n        (\"landsat_30m_coseismic_scar_area_2008\", round(float(areas.get(\"coseis_km2\") or 0.0), 3), \"km^2\"),\n        (\"landsat_30m_reactivated_coseismic_patches\", int(counts.get(\"reactivated_n\") or 0), \"count\"),\n        (\"landsat_30m_reactivated_coseismic_area\", round(float(areas.get(\"reactivated_km2\") or 0.0), 3), \"km^2\"),\n        (\"landsat_30m_new_postseismic_patches_outside_coseismic\", int(counts.get(\"new_post_n\") or 0), \"count\"),\n        (\"landsat_30m_new_postseismic_area_outside_coseismic\", round(float(areas.get(\"new_post_km2\") or 0.0), 3), \"km^2\"),\n        (\"landsat_30m_channelized_debris_flow_patch_fraction\", round(df_patch_fraction, 4), \"fraction\"),\n        (\"landsat_30m_channelized_debris_flow_area_fraction\", round(df_area_fraction, 4), \"fraction\"),\n        (\"landsat_30m_active_bare_patches_april_2015\", int(counts.get(\"apr2015_n\") or 0), \"count\"),\n        (\"landsat_30m_active_bare_area_april_2015\", round(float(areas.get(\"apr2015_km2\") or 0.0), 3), \"km^2\"),\n    ]\n\n    xml_blocks = [\n        f\"<RESULT>\\n  <VARIABLE_NAME>{k}</VARIABLE_NAME>\\n  <VALUE>{v}</VALUE>\\n  <UNITS>{u}</UNITS>\\n</RESULT>\"\n        for k, v, u in results\n    ]\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(103.535, 31.088, 12)\n    m.addLayer(\n        dem.clip(sector_aoi),\n        {\"min\": 800, \"max\": 3200},\n        \"NASADEM Elevation - Yingxiu-Longchi Sector (m)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q3735/q3735.py",
+  "dag_mermaid": "flowchart TD\n  N1[\"Load NASADEM 30 m elevation model (NASA/NASADEM_HGT/001) over the 179 km2 Yingxiu-Longchi epicentral sector\"]\n  N2[\"Load Landsat 5 TM Collection 2 surface reflectance (LANDSAT/LT05/C02/T1_L2) for pre-seismic (2005-2008) and coseismic/early post-seismic (2008-2011) epochs\"]\n  N3[\"Load Landsat 8 OLI Collection 2 surface reflectance (LANDSAT/LC08/C02/T1_L2) for post-seismic (2013) and late recovery (2014 to April 2015) epochs\"]\n  N4[\"Load Hansen Global Forest Change v1.13 (UMD/hansen/global_forest_change_2025_v1_13) annual tree loss layers (2008-2015)\"]\n  N5[\"Derive slope steepness and topographic position index to separate hillslope scars from convergent debris-flow gullies\"]\n  N6[\"Apply QA_PIXEL cloud and shadow masking, scale surface reflectance (0.0000275 offset -0.2), and compute multi-epoch NDVI composites\"]\n  N7[\"Delineate 2008 coseismic landslide scars, post-seismic reactivated scar patches, new failures outside coseismic scars, debris-flow gully fraction, and scars still bare by April 2015\"]\n  N8[\"Aggregate connected-patch counts, scar areas, and channelized debris-flow fraction across the 179 km2 Yingxiu-Longchi sector\"]\n\n  N1 --> N5\n  N2 --> N6\n  N3 --> N6\n  N4 --> N7\n  N5 --> N7\n  N6 --> N7\n  N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "NASA/NASADEM_HGT/001",
+    "LANDSAT/LT05/C02/T1_L2",
+    "LANDSAT/LC08/C02/T1_L2",
+    "UMD/hansen/global_forest_change_2025_v1_13"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>yingxiu_longchi_sector_area</VARIABLE_NAME>\n  <VALUE>180.14</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_coseismic_scar_patches_2008</VARIABLE_NAME>\n  <VALUE>856</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_coseismic_scar_area_2008</VARIABLE_NAME>\n  <VALUE>5.619</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_reactivated_coseismic_patches</VARIABLE_NAME>\n  <VALUE>48</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_reactivated_coseismic_area</VARIABLE_NAME>\n  <VALUE>0.128</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_new_postseismic_patches_outside_coseismic</VARIABLE_NAME>\n  <VALUE>234</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_new_postseismic_area_outside_coseismic</VARIABLE_NAME>\n  <VALUE>0.592</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_channelized_debris_flow_patch_fraction</VARIABLE_NAME>\n  <VALUE>0.1362</VALUE>\n  <UNITS>fraction</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_channelized_debris_flow_area_fraction</VARIABLE_NAME>\n  <VALUE>0.112</VALUE>\n  <UNITS>fraction</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_active_bare_patches_april_2015</VARIABLE_NAME>\n  <VALUE>61</VALUE>\n  <UNITS>count</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>landsat_30m_active_bare_area_april_2015</VARIABLE_NAME>\n  <VALUE>0.251</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n\nScope & Resolution Calibration Note: Public Google Earth Engine archives provide 30 m optical surface reflectance (Landsat 5 TM / Landsat 8 OLI), 30 m annual forest loss (Hansen GFC v1.13), and 30 m NASADEM topography over the ~179 km^2 Yingxiu-Longchi epicentral sector (May 2008 - April 2015), yielding the 30 m connected-patch (>= 3 pixels, 0.27 ha) coseismic, post-seismic reactivation, new failure, convergent valley/gully debris-flow proxy, and April 2015 active bare-scar metrics above. Exact polygon-level counts from published multitemporal sub-meter aerial/VHR satellite landslide inventories (which manually split coalesced hillslope scars, sub-pixel <10 m gullies, and slide vs. debris-flow runout kinematics across multiple storm epochs) require the private/published visual interpretation vector inventory and cannot be uniquely recovered from 30 m public satellite pixels alone.",
+  "results": [
+    {
+      "variable_name": "yingxiu_longchi_sector_area",
+      "value": 180.14,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "landsat_30m_coseismic_scar_patches_2008",
+      "value": 856.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "landsat_30m_coseismic_scar_area_2008",
+      "value": 5.619,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "landsat_30m_reactivated_coseismic_patches",
+      "value": 48.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "landsat_30m_reactivated_coseismic_area",
+      "value": 0.128,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "landsat_30m_new_postseismic_patches_outside_coseismic",
+      "value": 234.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "landsat_30m_new_postseismic_area_outside_coseismic",
+      "value": 0.592,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "landsat_30m_channelized_debris_flow_patch_fraction",
+      "value": 0.1362,
+      "units": "fraction"
+    },
+    {
+      "variable_name": "landsat_30m_channelized_debris_flow_area_fraction",
+      "value": 0.112,
+      "units": "fraction"
+    },
+    {
+      "variable_name": "landsat_30m_active_bare_patches_april_2015",
+      "value": 61.0,
+      "units": "count"
+    },
+    {
+      "variable_name": "landsat_30m_active_bare_area_april_2015",
+      "value": 0.251,
+      "units": "km^2"
+    }
+  ],
+  "latency_s": 137.57,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 26.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 38.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 60.2,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 13.37,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded NASA/NASADEM_HGT/001, LANDSAT/LT05/C02/T1_L2, LANDSAT/LC08/C02/T1_L2, and UMD/hansen/global_forest_change_2025_v1_13 over the ~179 km^2 Yingxiu-Longchi Wenchuan epicentral sector from pre-earthquake (2005-2008) through coseismic (2008-2009), post-seismic storm epochs (2010-2011 and 2013-2014), and April 2015. Applied QA_PIXEL cloud/shadow/snow bitmasking and Collection 2 SR scaling (0.0000275, -0.2). After transient project concurrency 429s on attempts 1-2 and a GEE memory limit on attempt 3 caused by large neighborhood flood-fill buffers (maxSize=256) and 6 separate reduceToVectors calls, we reduced connectedPixelCount maxSize to 12, pre-selected cloud-filtered bands, and switched to tiled connectedComponents + countDistinctNonNull, completing cleanly in 13.37s. Included a concise calibration note distinguishing 30 m Landsat connected-patch metrics from sub-meter manual photo-interpreted landslide inventories.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q3735.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q3735.py"
+    }
+  ]
+}

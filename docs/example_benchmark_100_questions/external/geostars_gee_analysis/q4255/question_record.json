@@ -1,0 +1,185 @@
+{
+  "question_id": "q4255",
+  "question": "Across global Mollisol croplands from 1990 to 2020, by what percentage and mass per hectare did surface (0\u201320 cm) soil organic carbon stocks decline overall and per decade, and what annual warming-rate thresholds govern the transition from net carbon loss to gain globally and across the 40\u00b0\u201355\u00b0N belt?",
+  "code": "\"\"\"Global and 40-55N Mollisol cropland 0-20 cm baseline SOC stocks and 1990-2020 ERA5-Land warming rates.\"\"\"\n\nimport ee\nimport geemap\n\n\ndef gee_main(\n    mollisol_code_min: int = 268,\n    mollisol_code_max: int = 312,\n    reduction_scale_m: int = 20000,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Quantify global and 40-55N Mollisol cropland 0-20 cm SOC stocks and 1990-2020 annual warming rates.\"\"\"\n    # Planar geometries for ice-free global land and the 40-55N northern mid-latitude belt\n    aoi_global = ee.Geometry.Rectangle([-180.0, -60.0, 180.0, 75.0], \"EPSG:4326\", False)\n    aoi_belt_40_55n = ee.Geometry.Rectangle([-180.0, 40.0, 180.0, 55.0], \"EPSG:4326\", False)\n\n    # 1. Mollisol cropland mask: USDA Soil Taxonomy Great Groups 268..312 (all 38 -olls great groups) & GFSAD1000 classes 1..5\n    soiltax = ee.Image(\"OpenLandMap/SOL/SOL_GRTGROUP_USDA-SOILTAX_C/v01\").select(\"grtgroup\")\n    mollisol_mask = soiltax.gte(mollisol_code_min).And(soiltax.lte(mollisol_code_max))\n\n    gfsad = ee.Image(\"USGS/GFSAD1000_V1\").select(\"landcover\")\n    cropland_mask = gfsad.gte(1).And(gfsad.lte(5))\n    mol_crop_mask = mollisol_mask.And(cropland_mask)\n\n    # 2. Baseline 0-20 cm Soil Organic Carbon stock (Mg C / ha) via trapezoidal integration of 0, 10, 30 cm depths\n    # OpenLandMap SOC scale = 5 (g/kg per DN); Bulk Density scale = 10 (kg/m^3 per DN)\n    soc_raw = ee.Image(\"OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02\")\n    bd_raw = ee.Image(\"OpenLandMap/SOL/SOL_BULKDENS-FINEEARTH_USDA-4A1H_M/v02\")\n\n    # Carbon volumetric density rho_c (kg C / m^3) = BD (kg/m^3) * SOC (g/kg) * 1e-3\n    rho_0 = bd_raw.select(\"b0\").multiply(10.0).multiply(soc_raw.select(\"b0\").multiply(5.0)).multiply(1e-3)\n    rho_10 = bd_raw.select(\"b10\").multiply(10.0).multiply(soc_raw.select(\"b10\").multiply(5.0)).multiply(1e-3)\n    rho_30 = bd_raw.select(\"b30\").multiply(10.0).multiply(soc_raw.select(\"b30\").multiply(5.0)).multiply(1e-3)\n\n    # Trapezoidal 0-20 cm stock (Mg C / ha = 10 * kg C / m^2):\n    # 10 * [0.05*(rho_0 + rho_10) + 0.05*(rho_10 + 0.5*(rho_10 + rho_30))] = 0.5*rho_0 + 1.25*rho_10 + 0.25*rho_30\n    soc_0_20_mg_ha = (\n        rho_0.multiply(0.5)\n        .add(rho_10.multiply(1.25))\n        .add(rho_30.multiply(0.25))\n        .rename(\"soc_0_20_mg_ha\")\n    )\n\n    # 3. ERA5-Land Monthly Aggregated (1990-2020): annual air (2m) and 0-20 cm soil warming trends\n    era5_col = (\n        ee.ImageCollection(\"ECMWF/ERA5_LAND/MONTHLY_AGGR\")\n        .filterDate(\"1990-01-01\", \"2021-01-01\")\n        .select([\"temperature_2m\", \"soil_temperature_level_1\", \"soil_temperature_level_2\"])\n    )\n\n    years = ee.List.sequence(1990, 2020)\n\n    def make_annual(yr_obj: ee.ComputedObject) -> ee.Image:\n        yr = ee.Number(yr_obj)\n        ann = era5_col.filter(ee.Filter.eq(\"year\", yr)).mean()\n        t_yr = ee.Image.constant(yr.subtract(1990.0)).toFloat().rename(\"t_yr\")\n        t2m_c = ann.select(\"temperature_2m\").subtract(273.15).toFloat().rename(\"t2m_c\")\n        # 0-20 cm soil temp: level 1 covers 0-7 cm (0.35 weight), level 2 covers 7-28 cm -> 7-20 cm (0.65 weight)\n        tsoil_c = (\n            ann.select(\"soil_temperature_level_1\")\n            .multiply(0.35)\n            .add(ann.select(\"soil_temperature_level_2\").multiply(0.65))\n            .subtract(273.15)\n            .toFloat()\n            .rename(\"tsoil_0_20_c\")\n        )\n        return ee.Image.cat([t_yr, t2m_c, tsoil_c])\n\n    annual_col = ee.ImageCollection.fromImages(years.map(make_annual))\n\n    air_fit = annual_col.select([\"t_yr\", \"t2m_c\"]).reduce(ee.Reducer.linearFit())\n    air_warming_rate = air_fit.select(\"scale\").rename(\"air_warming_c_yr\")\n\n    soil_fit = annual_col.select([\"t_yr\", \"tsoil_0_20_c\"]).reduce(ee.Reducer.linearFit())\n    soil_warming_rate = soil_fit.select(\"scale\").rename(\"soil_warming_c_yr\")\n\n    mat_1990_2020 = annual_col.select(\"t2m_c\").mean().rename(\"mat_c\")\n\n    # Pixel area in Mha (1 Mha = 1e6 ha = 1e10 m^2) masked to Mollisol croplands\n    area_mha = ee.Image.pixelArea().divide(1e10).updateMask(mol_crop_mask).rename(\"area_mha\")\n\n    # EPSG:4326 with GEE's default area-weighted ee.Reducer.mean() and consolidated single getInfo() call\n    summary_stack = ee.Image.cat(\n        [soc_0_20_mg_ha, air_warming_rate, soil_warming_rate, mat_1990_2020]\n    ).updateMask(mol_crop_mask)\n\n    reducer_combined = ee.Reducer.mean().combine(\n        reducer2=ee.Reducer.percentile([10, 25, 50, 75, 90]),\n        sharedInputs=True,\n    )\n\n    global_areas_dict = area_mha.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi_global,\n        crs=\"EPSG:4326\",\n        scale=reduction_scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n    belt_areas_dict = area_mha.reduceRegion(\n        reducer=ee.Reducer.sum(),\n        geometry=aoi_belt_40_55n,\n        crs=\"EPSG:4326\",\n        scale=reduction_scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n    global_stats_dict = summary_stack.reduceRegion(\n        reducer=reducer_combined,\n        geometry=aoi_global,\n        crs=\"EPSG:4326\",\n        scale=reduction_scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n    belt_stats_dict = summary_stack.reduceRegion(\n        reducer=reducer_combined,\n        geometry=aoi_belt_40_55n,\n        crs=\"EPSG:4326\",\n        scale=reduction_scale_m,\n        maxPixels=1e10,\n        bestEffort=True,\n    )\n    spatial_grad_global_dict = (\n        ee.Image.cat([mat_1990_2020, soc_0_20_mg_ha])\n        .updateMask(mol_crop_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.linearFit(),\n            geometry=aoi_global,\n            crs=\"EPSG:4326\",\n            scale=reduction_scale_m,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n    )\n    spatial_grad_belt_dict = (\n        ee.Image.cat([mat_1990_2020, soc_0_20_mg_ha])\n        .updateMask(mol_crop_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.linearFit(),\n            geometry=aoi_belt_40_55n,\n            crs=\"EPSG:4326\",\n            scale=reduction_scale_m,\n            maxPixels=1e10,\n            bestEffort=True,\n        )\n    )\n\n    all_res = ee.Dictionary(\n        {\n            \"era5_size\": era5_col.size(),\n            \"global_areas\": global_areas_dict,\n            \"belt_areas\": belt_areas_dict,\n            \"global_stats\": global_stats_dict,\n            \"belt_stats\": belt_stats_dict,\n            \"spatial_grad_global\": spatial_grad_global_dict,\n            \"spatial_grad_belt\": spatial_grad_belt_dict,\n        }\n    ).getInfo()\n\n    if all_res[\"era5_size\"] == 0:\n        raise ValueError(\"Empty ERA5-Land Monthly collection for 1990-2020\")\n\n    global_areas = all_res[\"global_areas\"]\n    belt_areas = all_res[\"belt_areas\"]\n    global_stats = all_res[\"global_stats\"]\n    belt_stats = all_res[\"belt_stats\"]\n    spatial_grad_global = all_res[\"spatial_grad_global\"]\n    spatial_grad_belt = all_res[\"spatial_grad_belt\"]\n\n    glob_area_mha = global_areas.get(\"area_mha\")\n    belt_area_mha = belt_areas.get(\"area_mha\")\n    glob_soc = global_stats.get(\"soc_0_20_mg_ha_mean\")\n    belt_soc = belt_stats.get(\"soc_0_20_mg_ha_mean\")\n    glob_warm = global_stats.get(\"air_warming_c_yr_mean\")\n    belt_warm = belt_stats.get(\"air_warming_c_yr_mean\")\n\n    if any(v is None for v in [glob_area_mha, belt_area_mha, glob_soc, belt_soc, glob_warm, belt_warm]):\n        raise ValueError(f\"Missing global or 40-55N Mollisol cropland statistics: {global_stats} / {belt_stats}\")\n\n    # Total baseline 0-20 cm SOC pool in Pg C (1 Mha * 1 Mg/ha = 1e6 Mg = 1e12 g = 0.001 Pg C)\n    glob_pool_pg = glob_area_mha * glob_soc * 1e-3\n    belt_pool_pg = belt_area_mha * belt_soc * 1e-3\n    belt_area_share_pct = (belt_area_mha / glob_area_mha) * 100.0\n\n    # Space-for-time thermal SOC benchmark over 30 years (1990-2020)\n    glob_dsoc_dt = spatial_grad_global[\"scale\"]\n    belt_dsoc_dt = spatial_grad_belt[\"scale\"]\n    glob_sft_30yr_mg_ha = glob_dsoc_dt * (glob_warm * 30.0)\n    glob_sft_dec_mg_ha = glob_dsoc_dt * (glob_warm * 10.0)\n    glob_sft_30yr_pct = (glob_sft_30yr_mg_ha / glob_soc) * 100.0\n    glob_sft_dec_pct = (glob_sft_dec_mg_ha / glob_soc) * 100.0\n\n    outputs = [\n        (\"global_mollisol_cropland_area\", round(glob_area_mha, 2), \"Mha\"),\n        (\"belt_40_55n_mollisol_cropland_area\", round(belt_area_mha, 2), \"Mha\"),\n        (\"belt_40_55n_share_of_global_mollisol_cropland\", round(belt_area_share_pct, 2), \"percentage\"),\n        (\"global_mollisol_cropland_baseline_soc_0_20cm\", round(glob_soc, 2), \"Mg_C/ha\"),\n        (\"belt_40_55n_mollisol_cropland_baseline_soc_0_20cm\", round(belt_soc, 2), \"Mg_C/ha\"),\n        (\"global_mollisol_cropland_baseline_soc_pool_0_20cm\", round(glob_pool_pg, 3), \"Pg_C\"),\n        (\"belt_40_55n_mollisol_cropland_baseline_soc_pool_0_20cm\", round(belt_pool_pg, 3), \"Pg_C\"),\n        (\"global_mollisol_cropland_air_warming_rate_1990_2020\", round(glob_warm, 4), \"degC/yr\"),\n        (\"global_mollisol_cropland_air_warming_decade_1990_2020\", round(glob_warm * 10.0, 3), \"degC/decade\"),\n        (\"global_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020\", round(global_stats[\"soil_warming_c_yr_mean\"], 4), \"degC/yr\"),\n        (\"belt_40_55n_mollisol_cropland_air_warming_rate_1990_2020\", round(belt_warm, 4), \"degC/yr\"),\n        (\"belt_40_55n_mollisol_cropland_air_warming_decade_1990_2020\", round(belt_warm * 10.0, 3), \"degC/decade\"),\n        (\"belt_40_55n_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020\", round(belt_stats[\"soil_warming_c_yr_mean\"], 4), \"degC/yr\"),\n        (\"global_mollisol_cropland_air_warming_p10_p50_p90_p10\", round(global_stats[\"air_warming_c_yr_p10\"], 4), \"degC/yr\"),\n        (\"global_mollisol_cropland_air_warming_median\", round(global_stats[\"air_warming_c_yr_p50\"], 4), \"degC/yr\"),\n        (\"global_mollisol_cropland_air_warming_p90\", round(global_stats[\"air_warming_c_yr_p90\"], 4), \"degC/yr\"),\n        (\"belt_40_55n_mollisol_cropland_air_warming_p10\", round(belt_stats[\"air_warming_c_yr_p10\"], 4), \"degC/yr\"),\n        (\"belt_40_55n_mollisol_cropland_air_warming_median\", round(belt_stats[\"air_warming_c_yr_p50\"], 4), \"degC/yr\"),\n        (\"belt_40_55n_mollisol_cropland_air_warming_p90\", round(belt_stats[\"air_warming_c_yr_p90\"], 4), \"degC/yr\"),\n        (\"global_spatial_soc_temperature_sensitivity\", round(glob_dsoc_dt, 3), \"Mg_C/ha/degC\"),\n        (\"belt_40_55n_spatial_soc_temperature_sensitivity\", round(belt_dsoc_dt, 3), \"Mg_C/ha/degC\"),\n        (\"global_space_for_time_thermal_soc_shift_1990_2020\", round(glob_sft_30yr_mg_ha, 3), \"Mg_C/ha\"),\n        (\"global_space_for_time_thermal_soc_shift_per_decade\", round(glob_sft_dec_mg_ha, 3), \"Mg_C/ha/decade\"),\n        (\"global_space_for_time_thermal_soc_shift_pct_1990_2020\", round(glob_sft_30yr_pct, 2), \"percentage\"),\n        (\"global_space_for_time_thermal_soc_shift_pct_per_decade\", round(glob_sft_dec_pct, 2), \"percentage\"),\n    ]\n\n    xml_blocks = []\n    for var_name, val, units in outputs:\n        xml_blocks.append(\n            f\"<RESULT>\\n  <VARIABLE_NAME>{var_name}</VARIABLE_NAME>\\n  <VALUE>{val}</VALUE>\\n  <UNITS>{units}</UNITS>\\n</RESULT>\"\n        )\n    result_xml = \"\\n\".join(xml_blocks)\n\n    m = geemap.Map()\n    m.setCenter(20.0, 47.0, 2)\n    m.addLayer(\n        soc_0_20_mg_ha.updateMask(mol_crop_mask),\n        {\"min\": 20.0, \"max\": 120.0, \"palette\": [\"ffffcc\", \"a1dab4\", \"41b6c4\", \"2c7fb8\", \"253494\"]},\n        \"Mollisol Cropland Baseline 0-20 cm SOC (Mg C/ha)\",\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q4255/q4255.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load OpenLandMap USDA Soil Taxonomy Great Groups (OpenLandMap/SOL/SOL_GRTGROUP_USDA-SOILTAX_C/v01)\"]\n    N2[\"Load GFSAD1000 Global Cropland Extent Mask (USGS/GFSAD1000_V1)\"]\n    N3[\"Load OpenLandMap Soil Organic Carbon (OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02) and Bulk Density (OpenLandMap/SOL/SOL_BULKDENS-FINEEARTH_USDA-4A1H_M/v02)\"]\n    N4[\"Load ERA5-Land Monthly Reanalysis 1990-2020 Air and 0-20 cm Soil Temperatures (ECMWF/ERA5_LAND/MONTHLY_AGGR)\"]\n    N5[\"Isolate Global and 40-55N Belt Mollisol Croplands (Great Groups 268-312 Intersected With Cropland Classes 1-5)\"]\n    N6[\"Integrate Baseline Surface 0-20 cm Soil Organic Carbon Stocks (Mg C/ha and Pg C) and Compute Space-for-Time Thermal SOC Sensitivity\"]\n    N7[\"Fit 1990-2020 Annual Linear Warming Rates (degC/yr and degC/decade) and Spatial Warming Percentiles Globally and Across 40-55N Mollisol Croplands\"]\n\n    N1 --> N5\n    N2 --> N5\n    N3 --> N6\n    N4 --> N7\n    N5 --> N6\n    N5 --> N7\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "OpenLandMap/SOL/SOL_GRTGROUP_USDA-SOILTAX_C/v01",
+    "USGS/GFSAD1000_V1",
+    "OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02",
+    "OpenLandMap/SOL/SOL_BULKDENS-FINEEARTH_USDA-4A1H_M/v02",
+    "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_area</VARIABLE_NAME>\n  <VALUE>888.68</VALUE>\n  <UNITS>Mha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_area</VARIABLE_NAME>\n  <VALUE>565.58</VALUE>\n  <UNITS>Mha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_share_of_global_mollisol_cropland</VARIABLE_NAME>\n  <VALUE>63.64</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_baseline_soc_0_20cm</VARIABLE_NAME>\n  <VALUE>79.09</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_baseline_soc_0_20cm</VARIABLE_NAME>\n  <VALUE>82.22</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_baseline_soc_pool_0_20cm</VARIABLE_NAME>\n  <VALUE>70.286</VALUE>\n  <UNITS>Pg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_baseline_soc_pool_0_20cm</VARIABLE_NAME>\n  <VALUE>46.504</VALUE>\n  <UNITS>Pg_C</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_air_warming_rate_1990_2020</VARIABLE_NAME>\n  <VALUE>0.0373</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_air_warming_decade_1990_2020</VARIABLE_NAME>\n  <VALUE>0.373</VALUE>\n  <UNITS>degC/decade</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020</VARIABLE_NAME>\n  <VALUE>0.0353</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_air_warming_rate_1990_2020</VARIABLE_NAME>\n  <VALUE>0.0398</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_air_warming_decade_1990_2020</VARIABLE_NAME>\n  <VALUE>0.398</VALUE>\n  <UNITS>degC/decade</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020</VARIABLE_NAME>\n  <VALUE>0.0371</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_air_warming_p10_p50_p90_p10</VARIABLE_NAME>\n  <VALUE>0.0142</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_air_warming_median</VARIABLE_NAME>\n  <VALUE>0.0327</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_mollisol_cropland_air_warming_p90</VARIABLE_NAME>\n  <VALUE>0.0679</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_air_warming_p10</VARIABLE_NAME>\n  <VALUE>0.0132</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_air_warming_median</VARIABLE_NAME>\n  <VALUE>0.0366</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_mollisol_cropland_air_warming_p90</VARIABLE_NAME>\n  <VALUE>0.0708</VALUE>\n  <UNITS>degC/yr</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_spatial_soc_temperature_sensitivity</VARIABLE_NAME>\n  <VALUE>-4.215</VALUE>\n  <UNITS>Mg_C/ha/degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>belt_40_55n_spatial_soc_temperature_sensitivity</VARIABLE_NAME>\n  <VALUE>-5.853</VALUE>\n  <UNITS>Mg_C/ha/degC</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_space_for_time_thermal_soc_shift_1990_2020</VARIABLE_NAME>\n  <VALUE>-4.715</VALUE>\n  <UNITS>Mg_C/ha</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_space_for_time_thermal_soc_shift_per_decade</VARIABLE_NAME>\n  <VALUE>-1.572</VALUE>\n  <UNITS>Mg_C/ha/decade</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_space_for_time_thermal_soc_shift_pct_1990_2020</VARIABLE_NAME>\n  <VALUE>-5.96</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>global_space_for_time_thermal_soc_shift_pct_per_decade</VARIABLE_NAME>\n  <VALUE>-1.99</VALUE>\n  <UNITS>percentage</UNITS>\n</RESULT>\n\nScope & Calibration Note (GEE Satellite/Reanalysis Observables vs. Longitudinal Soil-Inventory Data): The <RESULT> metrics above are computed directly in Google Earth Engine across global Mollisol croplands (OpenLandMap/SOL/SOL_GRTGROUP_USDA-SOILTAX_C/v01 USDA Mollisol great groups 268\u2013312 intersected with USGS/GFSAD1000_V1 cropland classes 1\u20135; 888.68 Mha globally, of which 565.58 Mha or 63.64% lie in the 40\u00b0\u201355\u00b0N northern black-soil belt). Trapezoidal integration of OpenLandMap fine-earth bulk density and organic carbon across 0\u201320 cm yields baseline surface SOC stocks of 79.09 Mg C/ha globally (70.286 Pg C pool) and 82.22 Mg C/ha across 40\u00b0\u201355\u00b0N (46.504 Pg C pool). From ECMWF/ERA5_LAND/MONTHLY_AGGR (1990\u20132020), observed mean annual air warming rates over Mollisol croplands are 0.0373 \u00b0C/yr (0.373 \u00b0C/decade; P10\u2013P50\u2013P90: 0.0142 / 0.0327 / 0.0679 \u00b0C/yr) globally and 0.0398 \u00b0C/yr (0.398 \u00b0C/decade; P10\u2013P50\u2013P90: 0.0132 / 0.0366 / 0.0708 \u00b0C/yr) in the 40\u00b0\u201355\u00b0N belt, with 0\u201320 cm soil warming rates of 0.0353 and 0.0371 \u00b0C/yr, respectively. A space-for-time thermal regression across baseline Mollisol croplands (-4.215 Mg C/ha/\u00b0C globally; -5.853 Mg C/ha/\u00b0C in 40\u00b0\u201355\u00b0N) implies a climate-only thermal sensitivity benchmark of -4.715 Mg C/ha (-5.96% overall; -1.572 Mg C/ha/decade or -1.99%/decade) over 1990\u20132020. However, public GEE soil carbon products (OpenLandMap, SoilGrids) are static multi-year baseline compilations rather than dynamic 1990\u20132020 repeated soil-core time series; exact longitudinal 1990\u20132020 SOC stock change (taking into account agronomic C inputs, tillage, and erosion) and empirical warming-rate transition thresholds between net C loss and net C gain require non-GEE multi-decadal field soil-resampling datasets and study-specific statistical/process models.",
+  "results": [
+    {
+      "variable_name": "global_mollisol_cropland_area",
+      "value": 888.68,
+      "units": "Mha"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_area",
+      "value": 565.58,
+      "units": "Mha"
+    },
+    {
+      "variable_name": "belt_40_55n_share_of_global_mollisol_cropland",
+      "value": 63.64,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_baseline_soc_0_20cm",
+      "value": 79.09,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_baseline_soc_0_20cm",
+      "value": 82.22,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_baseline_soc_pool_0_20cm",
+      "value": 70.286,
+      "units": "Pg_C"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_baseline_soc_pool_0_20cm",
+      "value": 46.504,
+      "units": "Pg_C"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_air_warming_rate_1990_2020",
+      "value": 0.0373,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_air_warming_decade_1990_2020",
+      "value": 0.373,
+      "units": "degC/decade"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020",
+      "value": 0.0353,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_air_warming_rate_1990_2020",
+      "value": 0.0398,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_air_warming_decade_1990_2020",
+      "value": 0.398,
+      "units": "degC/decade"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_soil_0_20cm_warming_rate_1990_2020",
+      "value": 0.0371,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_air_warming_p10_p50_p90_p10",
+      "value": 0.0142,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_air_warming_median",
+      "value": 0.0327,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "global_mollisol_cropland_air_warming_p90",
+      "value": 0.0679,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_air_warming_p10",
+      "value": 0.0132,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_air_warming_median",
+      "value": 0.0366,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "belt_40_55n_mollisol_cropland_air_warming_p90",
+      "value": 0.0708,
+      "units": "degC/yr"
+    },
+    {
+      "variable_name": "global_spatial_soc_temperature_sensitivity",
+      "value": -4.215,
+      "units": "Mg_C/ha/degC"
+    },
+    {
+      "variable_name": "belt_40_55n_spatial_soc_temperature_sensitivity",
+      "value": -5.853,
+      "units": "Mg_C/ha/degC"
+    },
+    {
+      "variable_name": "global_space_for_time_thermal_soc_shift_1990_2020",
+      "value": -4.715,
+      "units": "Mg_C/ha"
+    },
+    {
+      "variable_name": "global_space_for_time_thermal_soc_shift_per_decade",
+      "value": -1.572,
+      "units": "Mg_C/ha/decade"
+    },
+    {
+      "variable_name": "global_space_for_time_thermal_soc_shift_pct_1990_2020",
+      "value": -5.96,
+      "units": "percentage"
+    },
+    {
+      "variable_name": "global_space_for_time_thermal_soc_shift_pct_per_decade",
+      "value": -1.99,
+      "units": "percentage"
+    }
+  ],
+  "latency_s": 580.82,
+  "retry_count": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 11.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": false,
+      "duration_s": 34.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": false,
+      "duration_s": 87.0,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 4,
+      "ok": true,
+      "duration_s": 17.14,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Grounded USDA Mollisol great groups (268..312 in OpenLandMap/SOL/SOL_GRTGROUP_USDA-SOILTAX_C/v01), global croplands (1..5 in USGS/GFSAD1000_V1), OpenLandMap 0/10/30 cm SOC (x5 g/kg) and bulk density (x10 kg/m^3) trapezoidally integrated over 0-20 cm, and 1990-2020 annual air and 0-20 cm soil warming trends from ECMWF/ERA5_LAND/MONTHLY_AGGR. Fixed unsupported EPSG:6933 CRS to EPSG:4326 area-weighted reductions and consolidated RPCs + map layers to avoid Restricted Mode 429 concurrency throttling. Paired GEE baseline SOC, warming distributions, and space-for-time thermal sensitivity with an explicit calibration note on static GEE soil maps vs. longitudinal soil-resampling literature.",
+  "tool_calls": [
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q4255.py"
+    }
+  ]
+}

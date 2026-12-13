@@ -29,7 +29,7 @@ class ExtractedNumber(BaseModel):
 def extract_numeric_results(text: str) -> list[ExtractedNumber]:
     """Extract numeric measurements from ``text``.
 
-    Structured ``<RESULT>`` XML blocks (emitted by ``gee-analysis`` scripts) take
+    Structured ``<RESULT>`` XML blocks (emitted by ``geostars-gee-analysis`` scripts) take
     precedence whenever at least one numeric ``<RESULT>`` block is present. Otherwise,
     falls back to regular-expression extraction with common EO unit suffixes.
     """

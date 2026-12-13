@@ -1,4 +1,4 @@
-"""Native artifact ingestors for gee-analysis, geostars-litwebreview, validation, and host arms."""
+"""Native ingestors for geostars-gee-analysis, geostars-litwebreview, validation, and host arms."""
 
 from __future__ import annotations
 
@@ -365,17 +365,17 @@ def _write_ingested_timing(
     )
 
 
-def ingest_gee_analysis_dir(
+def ingest_geostars_gee_analysis_dir(
     source_dir: str | Path,
     *,
-    arm_id: str = "gee_analysis",
+    arm_id: str = "geostars_gee_analysis",
     modality: ArmModality | None = None,
     output_dir: str | Path | None = None,
     notes: str = "",
     duration_s: float | None = None,
     trace_log: str | Path | None = None,
 ) -> tuple[list[ArmResponse], SystemSnapshot]:
-    """Ingest native ``gee-analysis`` ``QuestionRecord`` JSONs (+ optional validation)."""
+    """Ingest native ``geostars-gee-analysis`` ``QuestionRecord`` JSONs (+ optional validation)."""
     root = Path(source_dir)
     arm_cfg = BUILTIN_ARMS.get(arm_id)
     eff_modality = modality or (arm_cfg.modality if arm_cfg else ArmModality.GEE_EXECUTION)
@@ -400,7 +400,7 @@ def ingest_gee_analysis_dir(
         snapshot_id=f"{arm_id}_{ts.strftime('%Y%m%dT%H%M%SZ')}",
         captured_at=ts.isoformat(),
         arm_id=arm_id,
-        provider=arm_cfg.provider if arm_cfg else "gee_analysis",
+        provider=arm_cfg.provider if arm_cfg else "geostars_gee_analysis",
         duration_s=round(duration_s, 3) if duration_s is not None else None,
         notes=notes or f"Ingested from {root}",
     )
@@ -911,8 +911,8 @@ def export_host_tasks(split: SplitManifest, *, output_path: str | Path) -> dict[
                 "Run geostars-litwebreview (--include-eve OFF) per question and "
                 "ingest via --from-litwebreview-dir."
             ),
-            "gee_analysis": (
-                "Run gee-analysis (+ optional geostars-validation) per question "
+            "geostars_gee_analysis": (
+                "Run geostars-gee-analysis (+ optional geostars-validation) per question "
                 "and ingest via --from-gee-dir."
             ),
             "host_gee_codegen": (

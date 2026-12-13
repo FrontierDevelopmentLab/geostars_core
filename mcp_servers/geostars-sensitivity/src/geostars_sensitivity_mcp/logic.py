@@ -170,8 +170,9 @@ def generate_graph_perturbations(
         "applicable_axes": applicable_axes,
         "perturbations": entries,
         "next_call": (
-            "Execute each applicable perturbed_graph (e.g., via gee-analysis) if runnable code "
-            "is available, then call evaluate_sensitivity(baseline_value=..., axis_results=...)."
+            "Execute each applicable perturbed_graph (e.g., via geostars-gee-analysis) if runnable "
+            "code is available, then call evaluate_sensitivity(baseline_value=..., "
+            "axis_results=...)."
         ),
     }
 

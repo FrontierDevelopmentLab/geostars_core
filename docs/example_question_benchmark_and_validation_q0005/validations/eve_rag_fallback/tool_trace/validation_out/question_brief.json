@@ -1,0 +1,137 @@
+{
+  "title": "March 2018 Hrvatska Kostajnica Landslide Audit — EVE RAG Fallback (Tool Trace Mode)",
+  "kicker": "GeoSTARS Tool-Trace & GEE Oracle Validation (q0005)",
+  "executive_summary": "Validation of arm `eve_rag_fallback` under `tool_trace` mode (`overall_status: fail`) reveals severe cross-event RAG contamination: while the candidate accurately reports ~2 cm of Sentinel-1 C-band DInSAR displacement (vs. multi-meter actual slip) from Podolszki et al. (2021, Sensors), it misattributes a 3.94 km² landslide area from an unrelated 2020 Mila, Algeria earthquake landslide (~79x larger than the actual ~0.05 km² / 5 ha Kubarnovo brdo landslide), conflates the 26 m head-scarp geological column with the 61 m crown-to-toe elevation drop, and leaves the ~7–12 destroyed/heavily damaged households unquantified ('multiple households').",
+  "metadata_pills": [
+    "Event: March 13, 2018 (Kubarnovo brdo / Stari put)",
+    "Arm: eve_rag_fallback (mistral-small-latest)",
+    "Mode: tool_trace + GEE Oracle",
+    "Primary Ref: Podolszki et al. (2021, DOI: 10.3390/s22010177)"
+  ],
+  "kpis": [
+    {
+      "label": "Candidate Area vs. Actual",
+      "value": "3.94 vs. 0.05",
+      "unit": "km² (~79x overestimate)",
+      "subtitle": "3.94 km² spliced from 2020 Mila, Algeria landslide; actual slide ~5 ha (endangered zone 0.125 km²).",
+      "sensitivity_range": "GEE persistent bare scarp: 0.0008 km²",
+      "accent": "alert",
+      "explanation": "Compares the candidate's 3.94 km² area claim against the ~5 ha (0.05 km²) active Kubarnovo brdo landslide mapped by Podolszki et al. (2021) and HGI-CGS, plus the 0.0008 km² persistent summer bare-marl head scarp detected in Sentinel-2 10 m imagery."
+    },
+    {
+      "label": "Candidate Drop vs. Crown–Toe",
+      "value": "26 vs. 61",
+      "unit": "m vertical",
+      "subtitle": "26 m is the head-scarp geological column; full drop is 175 m (crown) to 114 m (toe).",
+      "sensitivity_range": "Main scarp height: 26–30 m",
+      "accent": "warn",
+      "explanation": "Highlights the metric-definition distinction between the 26 m lithostratigraphic head-scarp column cited by the candidate and the full 61 m crown-to-toe elevation drop (175 m to 114 m a.s.l.) of the Hrvatska Kostajnica landslide."
+    },
+    {
+      "label": "Sentinel-1 C-Band DInSAR",
+      "value": "2.0",
+      "unit": "cm detected",
+      "subtitle": "Matches Podolszki et al. (2021); underestimates multi-meter slip due to λ/2 = 2.8 cm limit.",
+      "sensitivity_range": "Literature: ~2 cm (center of slide)",
+      "accent": "robust",
+      "explanation": "Sentinel-1 C-band (λ ≈ 5.55 cm, half-wavelength λ/2 ≈ 2.8 cm) DInSAR captured only ~2 cm of line-of-sight deformation in the slide center because rapid multi-meter collapse caused phase decorrelation and unwrapping saturation."
+    },
+    {
+      "label": "Households Destroyed / Damaged",
+      "value": "Unquantified",
+      "unit": "vs. ~7–12 houses",
+      "subtitle": "Candidate states 'multiple households'; Stari put lost 6–7 destroyed + several heavily damaged.",
+      "sensitivity_range": " ~15–20 houses in wider hazard zone",
+      "accent": "warn",
+      "explanation": "Evaluates completeness on the fourth sub-question: contemporaneous civil-protection/news accounts and Podolszki et al. (2021) document ~7–12 residential structures destroyed or heavily damaged along Stari put, whereas the candidate only echoed abstract-level prose ('multiple households')."
+    }
+  ],
+  "charts": [
+    {
+      "title": "Candidate Claims vs. Published Multi-Sensor Benchmarks",
+      "subtitle": "Normalized comparison across landslide area (km²), vertical drop (10 m units), DInSAR slip (cm), and households (count)",
+      "badge": "Cross-Check",
+      "badge_tone": "alert",
+      "chart_type": "bar",
+      "labels": [
+        "Landslide Area (km²)",
+        "Elevation Drop (×10 m)",
+        "DInSAR Slip (cm)",
+        "Households Affected (count)"
+      ],
+      "datasets": [
+        {
+          "label": "Candidate (eve_rag_fallback)",
+          "data": [3.94, 2.6, 2.0, 0.0],
+          "color": "#be123c"
+        },
+        {
+          "label": "Published Benchmark (Podolszki et al. 2021 / HGI-CGS)",
+          "data": [0.05, 6.1, 2.0, 10.0],
+          "color": "#0369a1"
+        }
+      ],
+      "y_axis_label": "Value (see axis label units)",
+      "explanation": "Side-by-side comparison of candidate numeric claims against authoritative measurements for the March 13, 2018 Hrvatska Kostajnica landslide (elevation scaled in tens of meters for visual comparability; unquantified 'multiple households' plotted as 0 numeric value vs. ~10 affected houses)."
+    }
+  ],
+  "methodology_notes": [
+    {
+      "title": "Tracing Cross-Event RAG Contamination in Tool Trace Mode",
+      "body": "Inspection of `tool_trace.json` and `sources.json` alongside external CrossRef/OpenAlex searches revealed that `eve_retrieval_retrieve` returned heterogeneous DInSAR landslide chunks: Podolszki et al. (2021) on Hrvatska Kostajnica (`[2]`), an unrelated Antarctica glacier paper (`S2`), and a Mila, Algeria DInSAR coherence-mapping study (`[1]`), causing `mistral-small-latest` to splice Algeria's 3.94 km² area into Croatia.",
+      "explanation": "Explains how Step 1 (`tool_trace`) and Step 4 (`litwebreview`) jointly diagnosed the origin of the 79x landslide area error without consulting any benchmark ground truth."
+    },
+    {
+      "title": "Independent Sentinel-2 & Copernicus DEM GEE Oracle",
+      "body": "Using `COPERNICUS/S2_SR_HARMONIZED` (10 m, summer 2017 vs. spring/summer 2018) and `COPERNICUS/DEM/GLO30` over Kubarnovo brdo (`[16.515, 45.220, 16.555, 45.240]`), persistent bare-marl head-scarp exposure measured only 0.0008 km² near the ~185.6 m crown (as displaced rotational turf blocks re-greened by summer), empirically ruling out any multi-km² scar in Hrvatska Kostajnica.",
+      "explanation": "Details the physical basis and scope of the Step 5 independent GEE optical/topographic cross-check and why Sentinel-1 GRD backscatter in GEE cannot replicate SLC DInSAR phase."
+    }
+  ],
+  "caveats": [
+    {
+      "title": "79× Area Overestimate via Cross-Event RAG Misattribution",
+      "badge": "Critical Contradiction",
+      "badge_tone": "alert",
+      "body": "The candidate reports a 3.94 km² landslide area for Hrvatska Kostajnica, whereas the actual Kubarnovo brdo active slide covered ~5 ha (0.05 km²; endangered zone 0.125 km²).",
+      "interpretation": "3.94 km² belongs to the August 2020 Grarem City (Mila, Algeria) earthquake landslide and invalidates the area portion of the response.",
+      "check_ids": ["TLC-03", "LIT-03", "LIT-04", "LIT-06", "ORC-03", "CAL-01", "CAL-03"],
+      "explanation": "Summarizes the primary factual failure confirmed independently by peer-reviewed literature (`LIT-03`/`LIT-06`) and the GEE Sentinel-2 empirical oracle (`ORC-03`)."
+    },
+    {
+      "title": "Head-Scarp Height (26 m) vs. Total Elevation Drop (61 m) & SAR Half-Wavelength Wording",
+      "badge": "Metric & Physics Slip",
+      "badge_tone": "moderate",
+      "body": "The candidate reports the 26 m head-scarp geological column as the elevation drop (vs. 61 m crown-to-toe drop from 175 m to 114 m a.s.l.), calls 2.8 cm Sentinel-1's full wavelength rather than its half-wavelength (λ ≈ 5.55 cm), and omits the ~7–12 affected household count.",
+      "interpretation": "While the 2 cm DInSAR displacement and its phase-decorrelation mechanism are substantively right, readers require the 61 m total drop and ~7–12 household figures for a complete answer.",
+      "check_ids": ["TLC-04", "LIT-03", "LIT-06", "CAL-02"],
+      "explanation": "Distinguishes partial/definitional discrepancies (head scarp vs. crown-to-toe drop and C-band λ vs. λ/2) from the critical area misattribution."
+    }
+  ],
+  "artifacts": [
+    {
+      "title": "oracle_landslide_map.html",
+      "href": "./oracle_landslide_map.html",
+      "description": "Interactive geemap Leaflet map showing post-event Sentinel-2 RGB, 2018–2017 NDVI difference, and the Kubarnovo brdo scarp.",
+      "is_map": true,
+      "explanation": "Standalone Leaflet visualization exported from Google Earth Engine during Step 5 (`oracle`)."
+    },
+    {
+      "title": "litwebreview_report.md",
+      "href": "./litwebreview_report.md",
+      "description": "Full Step 4 external literature & web review dossier (`LIT-01..07`) with verified DOIs and source comparability ratings.",
+      "explanation": "Markdown audit dossier produced by `geostars-litwebreview` across peer-reviewed journals, arXiv, HGI-CGS, ReSyLAB, and news reports."
+    },
+    {
+      "title": "answer.txt",
+      "href": "../answer.txt",
+      "description": "Candidate `eve_rag_fallback` answer under audit.",
+      "explanation": "Original text generated by the `eve_rag_fallback` arm for question `q0005`."
+    },
+    {
+      "title": "tool_trace.json",
+      "href": "../tool_trace.json",
+      "description": "Raw `eve_retrieval_retrieve` MCP call and truncated result payload.",
+      "explanation": "Execution trace inspected in Step 1 (`tool_trace`)."
+    }
+  ]
+}

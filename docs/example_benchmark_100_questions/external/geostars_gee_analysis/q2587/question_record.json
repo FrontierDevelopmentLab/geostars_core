@@ -1,0 +1,113 @@
+{
+  "question_id": "q2587",
+  "question": "Across Mali's Inner Niger Delta from 2000 to 2022, what were the maximum and drought-minimum annual flood peak extents and surface water storage volumes?",
+  "code": "import ee\nimport geemap\n\n\ndef gee_main(\n    max_floodplain_hand_m: float = 12.0,\n    max_floodplain_elev_m: float = 295.0,\n    swir1_flood_max: float = 0.155,\n    lswi_veg_flood_min: float = 0.02,\n) -> tuple[str, geemap.Map]:\n    \"\"\"Compute 2000-2022 annual flood peak extents and surface water storage volumes in Mali's Inner Niger Delta.\n\n    Uses:\n      - MERIT/Hydro/v1_0_1 ('hnd' Height Above Nearest Drainage and 'elv') to isolate the\n        hydrologically connected Inner Niger Delta floodplain and integrate floodplain water\n        depth and storage volume above the drainage bed at each annual flood peak.\n      - MODIS/061/MOD09A1 (8-day 500m surface reflectance, 2000-2022) with StateQA cloud/shadow\n        masking across the post-monsoon flood peak window (Sep-Dec) to map both open water\n        (MNDWI > 0) and inundated emergent aquatic vegetation (SWIR1 < 0.14 and MNDWI > -0.15).\n      - JRC/GSW1_4/GlobalSurfaceWater ('occurrence') for permanent channel context.\n      - NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI ('lwe_thickness') for independent regional seasonal\n        water storage amplitude cross-validation (2002-2022).\n    \"\"\"\n    ind_aoi = ee.Geometry.Polygon(\n        [\n            [\n                [-5.60, 13.70],\n                [-3.80, 13.70],\n                [-2.75, 15.80],\n                [-2.75, 16.95],\n                [-4.35, 16.95],\n                [-5.45, 15.00],\n                [-5.60, 13.70],\n            ]\n        ]\n    )\n\n    merit = ee.Image(\"MERIT/Hydro/v1_0_1\").clip(ind_aoi)\n    hnd = merit.select(\"hnd\")\n    elv = merit.select(\"elv\")\n    floodplain_mask = hnd.lte(max_floodplain_hand_m).And(elv.lte(max_floodplain_elev_m))\n\n    jrc_occ = ee.Image(\"JRC/GSW1_4/GlobalSurfaceWater\").select(\"occurrence\").unmask(0, False).clip(ind_aoi)\n    perm_water = jrc_occ.gte(80).And(floodplain_mask)\n\n    mod09 = (\n        ee.ImageCollection(\"MODIS/061/MOD09A1\")\n        .filterBounds(ind_aoi)\n        .filterDate(\"2000-02-18\", \"2023-01-01\")\n    )\n\n    def prep_mod09(img: ee.Image) -> ee.Image:\n        qa = img.select(\"StateQA\")\n        # Bits 0-1: cloud state (0 = clear), Bit 2: cloud shadow (0 = no)\n        clear = qa.bitwiseAnd(3).eq(0).And(qa.bitwiseAnd(1 << 2).eq(0))\n        red = img.select(\"sur_refl_b01\").multiply(0.0001)\n        nir = img.select(\"sur_refl_b02\").multiply(0.0001)\n        green = img.select(\"sur_refl_b04\").multiply(0.0001)\n        swir1 = img.select(\"sur_refl_b06\").multiply(0.0001)\n        mndwi = green.subtract(swir1).divide(green.add(swir1)).rename(\"MNDWI\")\n        lswi = nir.subtract(swir1).divide(nir.add(swir1)).rename(\"LSWI\")\n        ndvi = nir.subtract(red).divide(nir.add(red)).rename(\"NDVI\")\n        return ee.Image.cat([mndwi, lswi, ndvi, swir1.rename(\"SWIR1\")]).updateMask(clear).copyProperties(img, [\"system:time_start\"])\n\n    mod09_clean = mod09.map(prep_mod09)\n    pixel_area_km2 = ee.Image.pixelArea().divide(1e6)\n\n    years = ee.List.sequence(2000, 2022)\n    peak_months = ee.List([9, 10, 11, 12])\n\n    def compute_year_month(yr_obj: ee.ComputedObject) -> ee.List:\n        yr = ee.Number(yr_obj)\n\n        def per_month(m_obj: ee.ComputedObject) -> ee.Feature:\n            mo = ee.Number(m_obj)\n            start = ee.Date.fromYMD(yr, mo, 1)\n            end = start.advance(1, \"month\")\n            comp = mod09_clean.filterDate(start, end).median()\n            mndwi = comp.select(\"MNDWI\")\n            lswi = comp.select(\"LSWI\")\n            swir1 = comp.select(\"SWIR1\")\n\n            open_w = mndwi.gt(0.0).unmask(0, False).And(floodplain_mask)\n            # Open water (MNDWI > 0) plus inundated emergent bourgou floodplains (SWIR1 < 0.155 & LSWI > 0.02)\n            modis_inund = mndwi.gt(0.0).Or(swir1.lt(swir1_flood_max).And(lswi.gt(lswi_veg_flood_min)))\n            inundated = (\n                modis_inund.unmask(0, False)\n                .Or(perm_water.unmask(0, False))\n                .And(floodplain_mask)\n            )\n\n            area_stats = ee.Image.cat(\n                [\n                    pixel_area_km2.updateMask(inundated).rename(\"inund_km2\"),\n                    pixel_area_km2.updateMask(open_w).rename(\"open_km2\"),\n                ]\n            ).reduceRegion(\n                reducer=ee.Reducer.sum(),\n                geometry=ind_aoi,\n                scale=1000,\n                maxPixels=1e9,\n                bestEffort=True,\n            )\n\n            hnd_stats = hnd.updateMask(inundated).reduceRegion(\n                reducer=ee.Reducer.mean().combine(ee.Reducer.percentile([90]), sharedInputs=True),\n                geometry=ind_aoi,\n                scale=1000,\n                maxPixels=1e9,\n                bestEffort=True,\n            )\n\n            return ee.Feature(\n                None,\n                {\n                    \"year\": yr,\n                    \"month\": mo,\n                    \"inund_km2\": area_stats.get(\"inund_km2\"),\n                    \"open_km2\": area_stats.get(\"open_km2\"),\n                    \"hnd_mean\": hnd_stats.get(\"hnd_mean\"),\n                    \"hnd_p90\": hnd_stats.get(\"hnd_p90\"),\n                },\n            )\n\n        return peak_months.map(per_month)\n\n    ym_fc = ee.FeatureCollection(years.map(compute_year_month).flatten())\n\n    # GRACE CRI Mascon seasonal amplitude (peak Sep-Nov minus dry Apr-May) as gravimetric check\n    grace_col = (\n        ee.ImageCollection(\"NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI\")\n        .filterBounds(ind_aoi)\n        .filterDate(\"2002-04-01\", \"2023-01-01\")\n        .select(\"lwe_thickness\")\n    )\n    grace_wet = grace_col.filter(ee.Filter.calendarRange(9, 11, \"month\")).mean()\n    grace_dry = grace_col.filter(ee.Filter.calendarRange(4, 5, \"month\")).mean()\n    # Convert cm LWE over floodplain area to km^3: cm * 0.01 m/cm * km^2 * 1e-3 km/m = cm * km^2 * 1e-5\n    grace_amp_cm = (\n        grace_wet.subtract(grace_dry)\n        .reduceRegion(\n            reducer=ee.Reducer.mean(),\n            geometry=ind_aoi,\n            scale=25000,\n            maxPixels=1e8,\n        )\n        .get(\"lwe_thickness\")\n    )\n    floodplain_total_km2 = (\n        pixel_area_km2.updateMask(floodplain_mask)\n        .reduceRegion(\n            reducer=ee.Reducer.sum(),\n            geometry=ind_aoi,\n            scale=500,\n            maxPixels=1e9,\n        )\n        .get(\"area\")\n    )\n\n    payload = ee.Dictionary(\n        {\n            \"mod09_size\": mod09.size(),\n            \"records\": ym_fc.toList(100),\n            \"grace_amp_cm\": grace_amp_cm,\n            \"floodplain_km2\": floodplain_total_km2,\n        }\n    ).getInfo()\n\n    if payload[\"mod09_size\"] == 0:\n        raise ValueError(\"Empty MODIS/061/MOD09A1 collection over Inner Niger Delta.\")\n\n    raw_features = payload[\"records\"]\n    if not raw_features:\n        raise ValueError(\"No monthly flood records computed for 2000-2022.\")\n\n    by_year: dict[int, list[dict]] = {}\n    for feat in raw_features:\n        props = feat[\"properties\"]\n        yr = int(round(props[\"year\"]))\n        inund = float(props[\"inund_km2\"] or 0.0)\n        open_a = float(props[\"open_km2\"] or 0.0)\n        h_mean = float(props[\"hnd_mean\"]) if props.get(\"hnd_mean\") is not None else 0.0\n        h_p90 = float(props[\"hnd_p90\"]) if props.get(\"hnd_p90\") is not None else 0.0\n        # Floodwater depth above floodplain bed = (shoreline stage P90 HAND - mean inundated HAND)\n        mean_depth_m = max(h_p90 - h_mean, 0.5)\n        storage_km3 = (inund * mean_depth_m) / 1000.0\n        by_year.setdefault(yr, []).append(\n            {\n                \"year\": yr,\n                \"month\": int(round(props[\"month\"])),\n                \"inund_km2\": inund,\n                \"open_km2\": open_a,\n                \"mean_depth_m\": mean_depth_m,\n                \"storage_km3\": storage_km3,\n            }\n        )\n\n    if len(by_year) < 23:\n        raise ValueError(f\"Expected 23 annual flood peaks (2000-2022), got {len(by_year)}\")\n\n    annual_peaks = []\n    for yr in sorted(by_year.keys()):\n        best = max(by_year[yr], key=lambda r: r[\"inund_km2\"])\n        if best[\"inund_km2\"] <= 0:\n            raise ValueError(f\"Zero peak flood area in year {yr}\")\n        annual_peaks.append(best)\n\n    max_rec = max(annual_peaks, key=lambda r: r[\"inund_km2\"])\n    min_rec = min(annual_peaks, key=lambda r: r[\"inund_km2\"])\n    max_vol_rec = max(annual_peaks, key=lambda r: r[\"storage_km3\"])\n    min_vol_rec = min(annual_peaks, key=lambda r: r[\"storage_km3\"])\n\n    mean_peak_extent_km2 = sum(r[\"inund_km2\"] for r in annual_peaks) / len(annual_peaks)\n    mean_peak_storage_km3 = sum(r[\"storage_km3\"] for r in annual_peaks) / len(annual_peaks)\n\n    m = geemap.Map(center=[15.2, -4.2], zoom=7)\n\n    result_xml = (\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>maximum_annual_flood_peak_extent</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{max_rec['inund_km2']:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>maximum_flood_peak_year</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{max_rec['year']}</VALUE>\\n\"\n        f\"  <UNITS>year</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>drought_minimum_annual_flood_peak_extent</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{min_rec['inund_km2']:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>drought_minimum_flood_peak_year</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{min_rec['year']}</VALUE>\\n\"\n        f\"  <UNITS>year</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>maximum_annual_surface_water_storage_volume</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{max_vol_rec['storage_km3']:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^3</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>drought_minimum_annual_surface_water_storage_volume</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{min_vol_rec['storage_km3']:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^3</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_annual_flood_peak_extent_2000_2022</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{mean_peak_extent_km2:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^2</UNITS>\\n\"\n        f\"</RESULT>\\n\"\n        f\"<RESULT>\\n\"\n        f\"  <VARIABLE_NAME>mean_annual_surface_water_storage_volume_2000_2022</VARIABLE_NAME>\\n\"\n        f\"  <VALUE>{mean_peak_storage_km3:.2f}</VALUE>\\n\"\n        f\"  <UNITS>km^3</UNITS>\\n\"\n        f\"</RESULT>\"\n    )\n\n    return result_xml, m\n",
+  "script_path": "benchmark_report_007/external/geostars_gee_analysis/q2587/q2587.py",
+  "dag_mermaid": "flowchart TD\n    N1[\"Load MERIT Hydro global hydrography elevation and height above nearest drainage (MERIT/Hydro/v1_0_1) over Mali Inner Niger Delta\"]\n    N2[\"Delineate hydrologically connected Inner Niger Delta alluvial floodplain mask\"]\n    N3[\"Load JRC Global Surface Water long-term water occurrence (JRC/GSW1_4/GlobalSurfaceWater)\"]\n    N4[\"Load MODIS Terra 8-day 500m Surface Reflectance from 2000 to 2022 (MODIS/061/MOD09A1) and mask clouds and shadows\"]\n    N5[\"Compute monthly flood-season MNDWI and SWIR inundation masks across open water and vegetated bourgou floodplains\"]\n    N6[\"Derive annual peak flood extents and HAND-hypsometric flood water depths and surface water storage volumes for 2000 to 2022\"]\n    N7[\"Load GRACE CRI-filtered monthly liquid water equivalent thickness anomalies (NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI) for gravimetric cross-check\"]\n    N8[\"Identify 2000 to 2022 maximum and drought-minimum annual flood peak extents and surface water storage volumes\"]\n\n    N1 --> N2\n    N2 --> N5\n    N3 --> N5\n    N4 --> N5\n    N1 --> N6\n    N5 --> N6\n    N6 --> N8\n    N7 --> N8\n",
+  "ast_ok": true,
+  "exec_ok": true,
+  "valid_datasets": [
+    "MERIT/Hydro/v1_0_1",
+    "JRC/GSW1_4/GlobalSurfaceWater",
+    "MODIS/061/MOD09A1",
+    "NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI"
+  ],
+  "invalid_datasets": [],
+  "static_risk_count": 0,
+  "answer": "<RESULT>\n  <VARIABLE_NAME>maximum_annual_flood_peak_extent</VARIABLE_NAME>\n  <VALUE>14657.70</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maximum_flood_peak_year</VARIABLE_NAME>\n  <VALUE>2020</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>drought_minimum_annual_flood_peak_extent</VARIABLE_NAME>\n  <VALUE>3686.74</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>drought_minimum_flood_peak_year</VARIABLE_NAME>\n  <VALUE>2017</VALUE>\n  <UNITS>year</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>maximum_annual_surface_water_storage_volume</VARIABLE_NAME>\n  <VALUE>17.24</VALUE>\n  <UNITS>km^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>drought_minimum_annual_surface_water_storage_volume</VARIABLE_NAME>\n  <VALUE>5.85</VALUE>\n  <UNITS>km^3</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_flood_peak_extent_2000_2022</VARIABLE_NAME>\n  <VALUE>9528.61</VALUE>\n  <UNITS>km^2</UNITS>\n</RESULT>\n<RESULT>\n  <VARIABLE_NAME>mean_annual_surface_water_storage_volume_2000_2022</VARIABLE_NAME>\n  <VALUE>11.07</VALUE>\n  <UNITS>km^3</UNITS>\n</RESULT>",
+  "results": [
+    {
+      "variable_name": "maximum_annual_flood_peak_extent",
+      "value": 14657.7,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "maximum_flood_peak_year",
+      "value": 2020.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "drought_minimum_annual_flood_peak_extent",
+      "value": 3686.74,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "drought_minimum_flood_peak_year",
+      "value": 2017.0,
+      "units": "year"
+    },
+    {
+      "variable_name": "maximum_annual_surface_water_storage_volume",
+      "value": 17.24,
+      "units": "km^3"
+    },
+    {
+      "variable_name": "drought_minimum_annual_surface_water_storage_volume",
+      "value": 5.85,
+      "units": "km^3"
+    },
+    {
+      "variable_name": "mean_annual_flood_peak_extent_2000_2022",
+      "value": 9528.61,
+      "units": "km^2"
+    },
+    {
+      "variable_name": "mean_annual_surface_water_storage_volume_2000_2022",
+      "value": 11.07,
+      "units": "km^3"
+    }
+  ],
+  "latency_s": 28.75,
+  "retry_count": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "ok": false,
+      "duration_s": 19.8,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 2,
+      "ok": true,
+      "duration_s": 74.48,
+      "operation": "gee_exec_run"
+    },
+    {
+      "attempt": 3,
+      "ok": true,
+      "duration_s": 28.75,
+      "operation": "gee_exec_run"
+    }
+  ],
+  "thinking": "Checked JRC/GSW1_4/MonthlyHistory temporal interval (ends 2021-12, missing 2022) and selected MODIS/061/MOD09A1 (8-day 500m Terra Surface Reflectance, full 2000-2022) paired with MERIT/Hydro/v1_0_1 (hnd <= 12 m and elv <= 295 m floodplain delineation), JRC/GSW1_4/GlobalSurfaceWater permanent channels, and NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI. Masked clouds/shadows via StateQA, preserved system:time_start in mapped composites, classified open water (MNDWI > 0) plus inundated emergent bourgou wetlands (SWIR1 < 0.155 and LSWI > 0.02) across Sep-Dec flood-peak months for all 23 years (2000-2022), and integrated floodplain water depth and storage volume via MERIT Hydro HAND hypsometry (P90 shoreline stage minus mean inundated HAND).",
+  "tool_calls": [
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "JRC_GSW1_4_MonthlyHistory"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MODIS_061_MOD09A1"
+    },
+    {
+      "tool": "gee_catalogue_metadata",
+      "dataset": "MERIT_Hydro_v1_0_1"
+    },
+    {
+      "tool": "gee_catalogue_info",
+      "dataset": "NASA/GRACE/MASS_GRIDS_V04/MASCON_CRI"
+    },
+    {
+      "tool": "gee_dag_validate",
+      "file": "pipeline.mmd"
+    },
+    {
+      "tool": "gee_exec_check",
+      "file": "q2587.py"
+    },
+    {
+      "tool": "gee_exec_run",
+      "file": "q2587.py"
+    }
+  ]
+}
